@@ -133,17 +133,28 @@ class Condition(Policy):
             json_condition["message"] = self.message
         return json_condition
 
-    def _identity(self):
-        raise NotImplementedError()
+    @property
+    def identity(self):
+        """What makes two conditions the same condition: their kind, the canonical
+        JSON of their value (so JSON types count: ``1``, ``1.0`` and ``true``
+        differ) and their message."""
+        return (self.kind, _canonical_json(self.condition_json()), self.message)
 
     def __eq__(self, other):
-        if type(other) is not type(self):
+        if not isinstance(other, Condition):
             return NotImplemented
-        return self._identity() == other._identity()
+        return self.identity == other.identity
 
     def __hash__(self):
-        value = self._identity()[0]
-        return hash((type(self).__name__, value if isinstance(value, str) else None))
+        return hash(self.identity)
+
+
+def _canonical_json(value):
+    """`value` as JSON with sorted keys, or its repr if it is not JSON."""
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return repr(value)
 
 
 def _condition_parts(json_condition, value_type):
@@ -162,6 +173,8 @@ class Expression(Condition):
     undetermined when it cannot be evaluated (such as a missing value) or is not a
     boolean.
     """
+
+    kind = "cel"
 
     def __init__(self, expression, message=None):
         self.expression = expression
@@ -184,9 +197,6 @@ class Expression(Condition):
     def condition_json(self):
         return self.expression
 
-    def _identity(self):
-        return (self.expression, self.message)
-
     def __repr__(self):
         if self.message is None:
             return f"Expression {self.expression!r}"
@@ -206,6 +216,8 @@ class Operator(Condition):
     falsy one denies.
     """
 
+    kind = "operator"
+
     def __init__(self, configuration, message=None):
         self.configuration = configuration
         self.message = message
@@ -221,9 +233,6 @@ class Operator(Condition):
 
     def condition_json(self):
         return self.configuration
-
-    def _identity(self):
-        return (self.operator_name, self.configuration, self.message)
 
     def __repr__(self):
         if self.message is None:
