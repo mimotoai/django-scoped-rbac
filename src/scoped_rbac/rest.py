@@ -19,10 +19,13 @@ from scrudful.rest_framework import scrudful_viewset
 from .filters import RbacFilter
 from .models import Role, RoleAssignment, UserResourceType
 from .permissions import IsAuthorized, policy_for
+from .policy import ANY
 from .rbac_contexts import SOME_CONTEXT
 from .serializers import RoleAssignmentSerializer, RoleSerializer, UserSerializer
 
 _RESERVED_CONTEXT_PREFIX = "__"
+# The key that matches any context in a policy (scoped_rbac.policy.ANY).
+_ANY_CONTEXT = ANY
 
 
 # Characters that render as nothing but are not in the removed categories.
@@ -35,7 +38,8 @@ def _is_reserved_context(context):
     True if `context` is in the reserved namespace: after NFKC normalisation,
     removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
     filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
-    with `_RESERVED_CONTEXT_PREFIX`. Non-string contexts are never reserved.
+    with `_RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). Non-string contexts
+    are never reserved.
     """
     if not isinstance(context, str):
         return False
@@ -46,7 +50,8 @@ def _is_reserved_context(context):
         if c not in _INVISIBLE_FILLERS
         and unicodedata.category(c) not in _INVISIBLE_CATEGORIES
     )
-    return visible.strip().startswith(_RESERVED_CONTEXT_PREFIX)
+    visible = visible.strip()
+    return visible.startswith(_RESERVED_CONTEXT_PREFIX) or visible == _ANY_CONTEXT
 
 
 def _created_items(result):
@@ -335,13 +340,14 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     def check_not_reserved_context(self, instance):
         """
         Raise a `ValidationError` (400, code `reserved_rbac_context`) if any of
-        `instance`'s contexts is reserved (starts with `__`, see
+        `instance`'s contexts is reserved (starts with `__` or is `*`, see
         `_is_reserved_context`).
         """
         if any(_is_reserved_context(c) for c in self._written_contexts(instance)):
             raise ValidationError(
                 f"rbac contexts starting with {_RESERVED_CONTEXT_PREFIX!r} (such as "
-                f"{SOME_CONTEXT!r}) are reserved and cannot be assigned to an object.",
+                f"{SOME_CONTEXT!r}) and the context {_ANY_CONTEXT!r} are reserved and "
+                "cannot be assigned to an object.",
                 code="reserved_rbac_context",
             )
 

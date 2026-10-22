@@ -40,6 +40,17 @@ from .models import (
 )
 from .rest import ExampleDerivedContextModelViewSet
 
+# "*" means any context in a policy, so it is reserved too.
+ANY_CONTEXT_VARIANTS = {
+    "any": "*",
+    "any-padded": " * ",
+    "any-newline": "*\n",
+    "any-fullwidth": "\uff0a",  # NFKC-equivalent to "*"
+    "any-small": "\ufe61",  # small asterisk, NFKC-equivalent to "*"
+    "any-zwsp": "*\u200b",
+    "any-hangul-filler": "\u3164*",
+}
+
 
 @pytest.mark.django_db
 def test_patch_into_reserved_some_context_is_rejected(user, ra_patcher_in_a):
@@ -101,14 +112,16 @@ def test_patch_adding_reserved_m2m_context_is_rejected(user):
         "__\uff33OME_CONTEXT__",  # fullwidth S, NFKC-equivalent
         " __SOME_CONTEXT__ ",
         "__SOME_CONTEXT__\n",
+        *ANY_CONTEXT_VARIANTS.values(),
     ],
 )
 @pytest.mark.django_db
 def test_patch_into_reserved_context_variant_is_rejected(
     user, ra_patcher_in_a, variant
 ):
-    # A grant in the variant context, so only the reserved-context check can refuse.
-    grant(user, {"http.PATCH": [RA]}, variant)
+    # A grant in the variant context (and in it as DRF saves it, without the
+    # whitespace), so only the reserved-context check can refuse.
+    grant(user, {"http.PATCH": [RA]}, variant, variant.strip())
 
     response = client_for(user).patch(
         RA_URL.format(ra_patcher_in_a.pk), {"rbac_context": variant}, format="json"
@@ -117,6 +130,26 @@ def test_patch_into_reserved_context_variant_is_rejected(
     assert_reserved_context_rejected(response)
     ra_patcher_in_a.refresh_from_db()
     assert ra_patcher_in_a.rbac_context == "A"
+
+
+@pytest.mark.parametrize("variant", ["*", "\uff0a"])
+@pytest.mark.django_db
+def test_post_into_any_context_is_rejected(user, variant):
+    grant(user, {"http.POST": [RA]}, variant)
+    count_before = RoleAssignment.objects.count()
+
+    response = client_for(user).post(
+        RA_LIST_URL,
+        {
+            "user": user_link(user),
+            "role": role_link(make_role(True)),
+            "rbac_context": variant,
+        },
+        format="json",
+    )
+
+    assert_reserved_context_rejected(response)
+    assert RoleAssignment.objects.count() == count_before
 
 
 class RoleContextIsAuthorized(IsAuthorized):
@@ -173,11 +206,16 @@ INVISIBLE_PREFIXES = {
 RESERVED_VARIANTS.update(
     {f"{name}-prefix": f"{p}__SOME_CONTEXT__" for name, p in INVISIBLE_PREFIXES.items()}
 )
+RESERVED_VARIANTS.update(ANY_CONTEXT_VARIANTS)
 ALLOWED_LOOKALIKES = {
     "interior": "a__b",
     "single": "_x",
     "trailing": "x__",
     "decomposed-e-acute": "e\u0301__",
+    "two-stars": "**",
+    "star-prefix": "*a",
+    "star-suffix": "a*",
+    "asterisk-operator": "\u2217",
 }
 
 
