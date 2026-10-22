@@ -89,3 +89,13 @@ result is `undetermined`; otherwise a truthy result is `allowed` and a falsy one
   else `denied`.
 
 Either form may have a `"message"` string, which is part of the condition.
+
+`{"invalid": <value>, "kind": "cel" | "operator"}` (with an optional `"message"`):
+a condition the policy JSON grammar does not allow, kept so that a policy keeps its
+meaning: a CEL expression that is not a string (`"kind": "cel"`), or an operator
+configuration whose `"operator"` is not a string (`"kind": "operator"`; the value is
+the whole configuration). The server raises an error when it evaluates one. An
+implementation must treat evaluating an invalid condition as an error, and never as
+`allowed`. Because the outcome is an error rather than a decision, the fixtures
+(`invalid.json`, `wire.json`) include invalid conditions only where no probe
+evaluates them: they test that an implementation reads and writes them unchanged.

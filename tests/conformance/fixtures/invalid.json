@@ -1,0 +1,140 @@
+{
+  "description": "Conditions the grammar does not allow.",
+  "cases": [
+    {
+      "name": "invalid_conditions_are_kept",
+      "description": "Conditions the grammar does not allow are kept, marked invalid; evaluating one is an error, so no probe reaches one.",
+      "assignments": [
+        {
+          "definition": {
+            "http.GET": [
+              "app.Thing"
+            ]
+          },
+          "context": "c1"
+        },
+        {
+          "definition": {
+            "condition": {
+              "operator": 5
+            }
+          },
+          "context": "c1"
+        },
+        {
+          "definition": [
+            {
+              "http.DELETE": {
+                "operator": "istrue"
+              }
+            }
+          ],
+          "context": "c2"
+        },
+        {
+          "definition": {
+            "http.PUT": {
+              "app.Thing": {
+                "condition": 42,
+                "message": "m"
+              }
+            }
+          },
+          "context": "c2"
+        }
+      ],
+      "wire": {
+        "__SOME_CONTEXT__": {
+          "*": {
+            "*": {
+              "conditions": [
+                {
+                  "invalid": {
+                    "operator": 5
+                  },
+                  "kind": "operator"
+                }
+              ]
+            }
+          },
+          "http.DELETE": {
+            "*": {
+              "conditions": [
+                {
+                  "invalid": {
+                    "operator": "istrue"
+                  },
+                  "kind": "cel"
+                }
+              ]
+            }
+          },
+          "http.GET": {
+            "app.Thing": true
+          },
+          "http.PUT": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": 42,
+                  "kind": "cel",
+                  "message": "m"
+                }
+              ]
+            }
+          }
+        },
+        "c1": {
+          "*": {
+            "*": {
+              "conditions": [
+                {
+                  "invalid": {
+                    "operator": 5
+                  },
+                  "kind": "operator"
+                }
+              ]
+            }
+          },
+          "http.GET": {
+            "app.Thing": true
+          }
+        },
+        "c2": {
+          "http.DELETE": {
+            "*": {
+              "conditions": [
+                {
+                  "invalid": {
+                    "operator": "istrue"
+                  },
+                  "kind": "cel"
+                }
+              ]
+            }
+          },
+          "http.PUT": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": 42,
+                  "kind": "cel",
+                  "message": "m"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {}, "expected": "allowed", "conditions": []},
+        {"context": "__SOME_CONTEXT__", "action": "http.GET", "resource_type": "app.Thing", "resource": {}, "expected": "allowed", "conditions": []},
+        {"context": "c2", "action": "http.GET", "resource_type": "app.Thing", "resource": {}, "expected": "denied", "conditions": []},
+        {"context": "c2", "action": "http.GET", "resource_type": "app.Other", "resource": {}, "expected": "denied", "conditions": []},
+        {"context": "c3", "action": "http.GET", "resource_type": "app.Thing", "resource": {}, "expected": "denied", "conditions": []},
+        {"context": "c3", "action": "http.GET", "resource_type": "app.Other", "resource": {}, "expected": "denied", "conditions": []}
+      ]
+    }
+  ]
+}

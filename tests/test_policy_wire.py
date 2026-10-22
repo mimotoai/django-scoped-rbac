@@ -178,8 +178,20 @@ def outcome(policy, probe):
     permission, context, resource = probe
     try:
         return policy.explain(permission, context, resource)
-    except TypeError as e:
-        return repr(e)
+    except Exception as e:
+        return f"raises {type(e).__name__}"
+
+
+# Conditions that are neither a CEL string nor an operator configuration with a
+# string name (issue #17): they raise when evaluated.
+INVALID_ROLES = {
+    "list form bare operator": [{"x": {"operator": "istrue"}}],
+    "list form other object": [{"y": {"condition": "true", "r": False}}],
+    "number": {"x": {"y": {"condition": 42, "message": "m"}}},
+    "null": {"condition": None},
+    "object without operator": {"condition": {"x": 1}},
+    "operator name not a string": {"condition": {"operator": 5}},
+}
 
 
 def round_trip_cases():
@@ -189,11 +201,27 @@ def round_trip_cases():
             f"role {name}",
             lambda build=build: RootPolicy().add_policy_for_context(build(), "x"),
         )
+    for name, role in INVALID_ROLES.items():
+        yield (
+            f"invalid {name}",
+            lambda role=role: (
+                RootPolicy()
+                .add_policy(
+                    policy_from_json({"x": {"x": ["y"]}, "y": {"condition": "a == 1"}})
+                )
+                .add_json_policy_for_context(role, "x")
+                .add_json_policy_for_context(role, "*")
+            ),
+        )
+    yield (
+        "invalid in a default",
+        lambda: RootPolicy().add_policy(policy_from_json({"x": {"y": {"z": [1]}}})),
+    )
     for (a, (build_a, _)), (b, (build_b, _)) in itertools.combinations(
         MERGE_POOL.items(), 2
     ):
         yield (
-            f"{a} in x, {b} in y and *",
+            f"{a} as a default, {b} in y and *",
             lambda build_a=build_a, build_b=build_b: (
                 RootPolicy()
                 .add_policy(build_a())
@@ -220,3 +248,73 @@ def test_round_trip(name):
         if (expected := outcome(policy, probe)) != (actual := outcome(copy, probe))
     ]
     assert not mismatches, mismatches[:3]
+
+
+@pytest.mark.parametrize(
+    "role, kind, value",
+    [
+        (
+            [{"a1": {"operator": "istrue", "v": 1}}],
+            "cel",
+            {"operator": "istrue", "v": 1},
+        ),
+        ({"a1": {"r1": {"condition": 42}}}, "cel", 42),
+        ({"condition": None}, "cel", None),
+        ({"condition": {"x": 1}}, "cel", {"x": 1}),
+        ({"condition": {"operator": 5}}, "operator", {"operator": 5}),
+    ],
+    ids=repr,
+)
+def test_an_invalid_condition_is_marked_and_still_raises(role, kind, value):
+    policy = RootPolicy().add_json_policy_for_context(role, "c1")
+    probe = (Permission("a1", "r1"), "c1", {"x": 1})
+
+    wire = policy.to_json()
+    copy = RootPolicy.from_json(json.loads(json.dumps(wire)))
+
+    assert {"invalid": value, "kind": kind} in json_conditions(wire)
+    assert {"condition": value} not in json_conditions(wire)
+    for p in (policy, copy):
+        with pytest.raises(TypeError):
+            p.should_allow(*probe)
+        with pytest.raises(TypeError):
+            p.evaluate(*probe)
+    assert copy.to_json() == wire
+
+
+def test_an_invalid_condition_keeps_its_message():
+    policy = RootPolicy().add_json_policy_for_context(
+        {"a1": {"r1": {"condition": 42, "message": "m"}}}, "c1"
+    )
+
+    assert policy.to_json()["c1"]["a1"]["r1"] == {
+        "conditions": [{"invalid": 42, "kind": "cel", "message": "m"}]
+    }
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        {"invalid": "a == 1", "kind": "cel"},
+        {"invalid": {"operator": "istrue"}, "kind": "operator"},
+        {"invalid": 42, "kind": "operator"},
+        {"invalid": 42, "kind": "other"},
+        {"invalid": 42},
+        {"invalid": 42, "kind": "cel", "other": 1},
+        {"invalid": 42, "kind": "cel", "message": 5},
+        {"invalid": 42, "kind": "cel", "condition": "true"},
+    ],
+    ids=repr,
+)
+def test_from_json_rejects_a_malformed_invalid_marker(condition):
+    with pytest.raises(ValueError, match="Invalid policy wire format"):
+        RootPolicy.from_json({"c": {"a": {"r": {"conditions": [condition]}}}})
+
+
+def json_conditions(wire):
+    """Every condition in `wire`."""
+    if isinstance(wire, dict) and "conditions" in wire:
+        return list(wire["conditions"])
+    if isinstance(wire, dict):
+        return [c for value in wire.values() for c in json_conditions(value)]
+    return []

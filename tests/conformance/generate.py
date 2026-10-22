@@ -147,6 +147,22 @@ GRAMMAR_CASES = [
     },
 ]
 
+INVALID_CASES = [
+    {
+        "name": "invalid_conditions_are_kept",
+        "description": "Conditions the grammar does not allow are kept, marked "
+        "invalid; evaluating one is an error, so no probe reaches one.",
+        "assignments": [
+            role({GET: [THING]}, "c1"),
+            role({"condition": {"operator": 5}}, "c1"),
+            role([{DELETE: {"operator": "istrue"}}], "c2"),
+            role({PUT: {THING: {"condition": 42, "message": "m"}}}, "c2"),
+        ],
+        "probes": grid(["c1", SOME_CONTEXT], [GET], [THING], [{}])
+        + grid(["c2", "c3"], [GET], [THING, OTHER], [{}]),
+    },
+]
+
 WILDCARD_CASES = [
     {
         "name": "any_action",
@@ -380,6 +396,28 @@ WIRE_CASES = [
         },
         "probes": grid(["c1", "c2", "c3"], [GET, PUT], [THING], [{"a": 1}, {}]),
     },
+    {
+        "name": "wire_invalid_conditions",
+        "description": "Invalid conditions, which no probe reaches.",
+        "wire_input": {
+            "c1": {
+                GET: {THING: True},
+                "*": {"*": {"conditions": [{"invalid": None, "kind": "cel"}]}},
+            },
+            "c2": {
+                PUT: {
+                    THING: {
+                        "conditions": [
+                            {"invalid": {"operator": 5}, "kind": "operator"},
+                            {"invalid": [1], "kind": "cel", "message": "m"},
+                        ]
+                    }
+                }
+            },
+        },
+        "probes": grid(["c1"], [GET], [THING], [{}])
+        + grid(["c2"], [GET], [THING], [{}]),
+    },
 ]
 
 FIXTURE_FILES = {
@@ -390,6 +428,7 @@ FIXTURE_FILES = {
     ),
     "grammar.json": ("The policy JSON grammar.", GRAMMAR_CASES),
     "wildcards.json": ('The "*" key.', WILDCARD_CASES),
+    "invalid.json": ("Conditions the grammar does not allow.", INVALID_CASES),
     "messages.json": ("Condition messages.", MESSAGE_CASES),
     "operators.json": ("The fixture operators istrue and a_at_least.", OPERATOR_CASES),
     "undetermined.json": ("Conditions that cannot be decided.", UNDETERMINED_CASES),

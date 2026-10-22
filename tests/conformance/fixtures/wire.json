@@ -257,6 +257,90 @@
         {"context": "c3", "action": "http.PUT", "resource_type": "app.Thing", "resource": {"a": 1}, "expected": "denied", "conditions": []},
         {"context": "c3", "action": "http.PUT", "resource_type": "app.Thing", "resource": {}, "expected": "denied", "conditions": []}
       ]
+    },
+    {
+      "name": "wire_invalid_conditions",
+      "description": "Invalid conditions, which no probe reaches.",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": true
+          },
+          "*": {
+            "*": {
+              "conditions": [
+                {
+                  "invalid": null,
+                  "kind": "cel"
+                }
+              ]
+            }
+          }
+        },
+        "c2": {
+          "http.PUT": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": {
+                    "operator": 5
+                  },
+                  "kind": "operator"
+                },
+                {
+                  "invalid": [
+                    1
+                  ],
+                  "kind": "cel",
+                  "message": "m"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "wire": {
+        "c1": {
+          "*": {
+            "*": {
+              "conditions": [
+                {
+                  "invalid": null,
+                  "kind": "cel"
+                }
+              ]
+            }
+          },
+          "http.GET": {
+            "app.Thing": true
+          }
+        },
+        "c2": {
+          "http.PUT": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": {
+                    "operator": 5
+                  },
+                  "kind": "operator"
+                },
+                {
+                  "invalid": [
+                    1
+                  ],
+                  "kind": "cel",
+                  "message": "m"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {}, "expected": "allowed", "conditions": []},
+        {"context": "c2", "action": "http.GET", "resource_type": "app.Thing", "resource": {}, "expected": "denied", "conditions": []}
+      ]
     }
   ]
 }

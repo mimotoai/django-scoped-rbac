@@ -125,10 +125,21 @@ class Condition(Policy):
         """The value of the ``"condition"`` key of :meth:`to_json`."""
         raise NotImplementedError()
 
+    @property
+    def is_valid(self):
+        """False for a condition the grammar does not allow (issue #17), which
+        raises when it is evaluated: a CEL expression that is not a string, or an
+        operator configuration whose ``"operator"`` is not a string."""
+        raise NotImplementedError()
+
     def to_json(self):
         """The condition as in policy JSON: ``{"condition": ...}``, with its
-        ``"message"`` if it has one."""
-        json_condition = {"condition": self.condition_json()}
+        ``"message"`` if it has one. An invalid condition (see :attr:`is_valid`) is
+        ``{"invalid": <its value>, "kind": "cel" | "operator"}`` instead."""
+        if self.is_valid:
+            json_condition = {"condition": self.condition_json()}
+        else:
+            json_condition = {"invalid": self.condition_json(), "kind": self.kind}
         if self.message is not None:
             json_condition["message"] = self.message
         return json_condition
@@ -208,6 +219,10 @@ class Expression(Condition):
     def condition_json(self):
         return self.expression
 
+    @property
+    def is_valid(self):
+        return isinstance(self.expression, str)
+
     def __repr__(self):
         if self.message is None:
             return f"Expression {self.expression!r}"
@@ -244,6 +259,10 @@ class Operator(Condition):
 
     def condition_json(self):
         return self.configuration
+
+    @property
+    def is_valid(self):
+        return isinstance(self.operator_name, str)
 
     def __repr__(self):
         if self.message is None:
@@ -444,20 +463,30 @@ def as_node(policy):
 
 def condition_from_json(json_condition):
     """The condition for a condition dict ``{"condition": <CEL string or operator
-    configuration>, "message": <string>}`` (the message is optional). Raises
-    ``ValueError`` for anything else."""
-    if (
-        isinstance(json_condition, dict)
-        and "condition" in json_condition
-        and set(json_condition) <= {"condition", "message"}
-        and isinstance(json_condition.get("message", ""), str)
+    configuration>, "message": <string>}`` (the message is optional), or for an
+    invalid condition's ``{"invalid": ..., "kind": ..., "message": ...}`` (see
+    :meth:`Condition.to_json`). Raises ``ValueError`` for anything else."""
+    if isinstance(json_condition, dict) and isinstance(
+        json_condition.get("message", ""), str
     ):
-        value = json_condition["condition"]
         message = json_condition.get("message")
-        if isinstance(value, str):
-            return Expression(value, message)
-        if isinstance(value, dict) and isinstance(value.get("operator"), str):
-            return Operator(value, message)
+        keys = set(json_condition) - {"message"}
+        if keys == {"condition"}:
+            value = json_condition["condition"]
+            if isinstance(value, str):
+                return Expression(value, message)
+            if isinstance(value, dict) and isinstance(value.get("operator"), str):
+                return Operator(value, message)
+        if keys == {"invalid", "kind"}:
+            value, kind = json_condition["invalid"], json_condition["kind"]
+            if kind == Expression.kind:
+                condition = Expression(value, message)
+            elif kind == Operator.kind and isinstance(value, dict):
+                condition = Operator(value, message)
+            else:
+                condition = None
+            if condition is not None and not condition.is_valid:
+                return condition
     raise ValueError(f"Invalid condition {json_condition!r}")
 
 
