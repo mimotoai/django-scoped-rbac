@@ -34,8 +34,9 @@ A condition is a CEL expression string, or an operator configuration such as
 Messages
 --------
 
-A condition object may carry a ``"message"`` describing the condition, for example
-for a client to show when it is not met:
+A condition object may carry a ``"message"`` string describing the condition, for
+example for a client to show when it is not met (a message that is not a string is
+ignored):
 
 .. code-block:: json
 
@@ -46,8 +47,18 @@ for a client to show when it is not met:
    }
 
 The value of an item in the list form may be such an object too:
-``[{"http.DELETE": {"condition": "status == 'draft'", "message": "..."}}]``. The same
-condition with a different message is a different condition.
+``[{"http.DELETE": {"condition": "status == 'draft'", "message": "..."}}]``; only an
+object with exactly these keys counts as one. The same condition with a different
+message is a different condition, as are operator configurations whose values differ
+in JSON type (``1``, ``1.0`` and ``true`` differ).
+
+Invalid conditions
+------------------
+
+A condition the grammar does not allow, such as ``{"condition": 42}``, an operator
+configuration whose ``"operator"`` is not a string, or an object in the list form
+that is not a condition object, is kept as an *invalid* condition. Evaluating it
+raises an error; it never allows.
 
 Any key: ``"*"``
 ----------------
@@ -56,8 +67,13 @@ The key ``"*"`` matches any key at its level: any context in a settings default,
 action, or any resource type. ``{"http.GET": {"*": true}}`` is the same as
 ``{"http.GET": true}``, and ``{"*": ["app.Thing"]}`` allows every action on
 ``app.Thing``. ``"*"`` is therefore reserved and cannot name a context, action or
-resource type. A list request is not restricted to particular contexts when the
-user's policy has grants in any context (``"*"``), as when it allows everything.
+resource type, and writing an object into the context ``"*"`` is rejected (as for
+contexts starting with ``__``).
+
+A GET list is restricted to the contexts the user's policy names. It is not
+restricted when the policy allows everything, or grants the listed permission in
+any context (``"*"``) without conditions. Other grants in any context, like
+top-level conditions, are ignored when filtering, so they never widen a list.
 
 
 Evaluation
@@ -126,13 +142,24 @@ condition is written as in policy JSON, with its message if it has one.
   a superuser's policy is ``{"*": {"*": {"*": true}}}``, and a role
   ``[{"http.DELETE": "status == 'draft'"}]`` assigned in ``ctx`` gives
   ``{"ctx": {"http.DELETE": {"*": {"conditions": [{"condition": "status == 'draft'"}]}}}}``.
-- An entry for a name does not repeat what the ``"*"`` entry grants.
+- Entries for names are not expanded with what the ``"*"`` entry at their level
+  grants: a client must union the named entry and the ``"*"`` entry at each level.
+- An invalid condition is ``{"invalid": <its value>, "kind": "cel"}`` (a CEL
+  expression that is not a string) or ``{"invalid": <the configuration>, "kind":
+  "operator"}`` (an operator whose name is not a string), with its message if it
+  has one. A client must treat evaluating one as an error, never as allowing.
 - Leaves that grant nothing, and then empty objects, are left out; a user with no
   grants gets ``{}``.
 - Keys are sorted. ``__SOME_CONTEXT__`` appears as an ordinary context.
 
 ``RootPolicy.from_json(wire)`` reads the format back into a policy that evaluates
-and explains every request as the original does.
+and explains every request as the original does (and raises where the original
+raises), for clients and tests. GET list filtering of such a policy may be stricter
+than the original's: top-level conditions are under ``"*"`` in the wire format.
+
+``/policy`` is available to every user, and shows them their policy in full,
+including the configuration of every operator condition in it: do not put secrets
+in operator configurations.
 
 For example, an editor role assigned in ``project-1``:
 

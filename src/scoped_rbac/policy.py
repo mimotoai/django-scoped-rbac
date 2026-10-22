@@ -815,8 +815,11 @@ class RootPolicy:
 
     @classmethod
     def from_json(cls, wire):
-        """The RootPolicy for :meth:`to_json`'s wire format. Raises ``ValueError``
-        if `wire` is not in that format."""
+        """The RootPolicy for :meth:`to_json`'s wire format, for clients and tests:
+        it evaluates and explains every request as the original policy did. Its
+        :meth:`get_contexts_for` may be stricter, since top-level conditions are
+        under :data:`ANY` in the wire format. Raises ``ValueError`` if `wire` is
+        not in that format."""
         root = cls()
         root.policy = _node_from_wire(wire, ())
         return root

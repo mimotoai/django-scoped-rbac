@@ -17,7 +17,8 @@ new *Policies* documentation page.
   ``children`` (a read-only mapping of key to node) and ``conditions`` (a tuple of
   ``Expression``/``Operator``, the new ``Condition`` base class). ``sum_with``
   returns a new node: allow-all is or-ed, children are merged key by key, and
-  conditions are concatenated left then right without exact duplicates.
+  conditions are concatenated left then right without exact duplicates (the same
+  kind, the same JSON value, JSON types included, and the same message).
   ``policy_from_json`` returns a ``PolicyNode`` for every input.
 * Three-valued evaluation: ``Decision`` (``ALLOWED``, ``DENIED``,
   ``UNDETERMINED``), ``evaluate(*keys, resource=None)`` on policies and
@@ -31,13 +32,18 @@ new *Policies* documentation page.
 * ``scoped_rbac.cel.evaluate(compiled_expression, data)``, returning ``True``,
   ``False`` or ``None`` (undetermined). The existing ``scoped_rbac.cel`` functions
   are unchanged.
-* Policy JSON: a condition object may carry a ``"message"``
-  (``{"condition": "...", "message": "..."}``), and a condition in the list form
-  (``[{"http.DELETE": ...}]``) may be such an object.
+* Policy JSON: a condition object may carry a ``"message"`` string
+  (``{"condition": "...", "message": "..."}``; a message that is not a string is
+  ignored), and a condition in the list form (``[{"http.DELETE": ...}]``) may be
+  exactly such an object, which is now evaluated (0.9.2 raised ``TypeError`` for
+  it). Any other object there is still taken as a CEL expression, which raises
+  when evaluated.
 * Policy JSON: the key ``"*"`` matches any context, action or resource type at its
   level (``{"http.GET": {"*": true}}`` is ``{"http.GET": true}``).
 * ``RootPolicy.from_json``, reading the ``/policy`` wire format back into a policy
-  that evaluates and explains every request as the original.
+  that evaluates and explains every request as the original, for clients and
+  tests. (Its GET list filtering may be stricter: top-level conditions are under
+  ``"*"`` in the wire format.)
 * Conformance fixtures in ``tests/conformance`` for other implementations of the
   policy engine.
 
@@ -56,7 +62,12 @@ new *Policies* documentation page.
 
 * ``"*"`` is reserved in policies: it no longer names a context, action or resource
   type. A GET list is not restricted to particular contexts when the user's policy
-  grants something in any context (``"*"``), as when it allows everything.
+  grants the listed permission in any context (``"*"``) without conditions, as when
+  it allows everything; other grants in any context are ignored when filtering, so
+  they do not widen a list.
+* Writes that would put an object in the context ``"*"`` (after the same
+  normalisation as for ``__``-prefixed contexts, so e.g. ``" *"`` and the
+  fullwidth ``"＊"`` too) are rejected with 400, code ``reserved_rbac_context``.
 * A settings default that is only a context name or a list of context names (e.g.
   ``"ctx1"`` or ``["ctx1", "ctx2"]``) is treated like any other context grant: GET
   lists are restricted to those contexts (0.9.2 left them unfiltered), and the
@@ -73,6 +84,14 @@ new *Policies* documentation page.
   (``{"condition": ..., "message": ...}``).
 * Only ``PolicyNode``, ``Expression`` and ``Operator`` can be merged; any other
   ``Policy`` subclass raises ``NotImplementedError``.
+* A condition the grammar does not allow, such as ``{"condition": 42}`` (issue
+  #17), is kept as a condition that raises when evaluated (0.9.2 stored ``None``,
+  which raised when reached or merged), and appears in ``/policy`` as
+  ``{"invalid": 42, "kind": "cel"}``. A client must treat it as an error, never as
+  allowing.
+* Building a policy with the deprecated ``ExpressionList(...)`` or
+  ``CompoundPolicy(expressions=...)`` from members that are not conditions now
+  keeps those members' grants (0.9.2 ignored them).
 
 **Deprecated:**
 
@@ -82,13 +101,22 @@ new *Policies* documentation page.
   first two). They are no longer classes, so ``isinstance`` checks against them
   raise ``TypeError``, and their results do not have the old attributes and methods
   (``policies``, ``allowed``, ``expressions``, ``policy_dict``, ``keys()``,
-  ``add_*``); use ``allow_all``, ``children`` and ``conditions``.
+  ``add_*``); use ``allow_all``, ``children`` and ``conditions``. They cannot be
+  subclassed.
 
 **Fixed:**
 
 * ``RootPolicy.to_json`` and ``/policy`` no longer fail for policies with operator
   conditions (``Operator.to_json`` raised), and the output round-trips through
   ``RootPolicy.from_json``; ``Operator.from_json`` returns an ``Operator`` (#28).
+
+**Upgrade notes:**
+
+* Check for existing rows whose ``rbac_context`` is ``"*"``, which are not changed
+  or rejected: a ``RoleAssignment`` there now applies in every context.
+* ``/policy`` shows a user the configuration of every operator condition in their
+  policy (the view allows any user), so do not put secrets in operator
+  configurations.
 
 v0.9.2
 ====================
