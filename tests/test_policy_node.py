@@ -135,6 +135,14 @@ class TestNode:
             ],
         }
         assert PolicyNode.from_json(n.to_json()) == n
+        assert list(
+            node(b=POLICY_TRUE, a=node(z=POLICY_TRUE, y=node(A1))).to_json()["children"]
+        ) == ["a", "b"]
+        assert list(
+            node(a=node(z=POLICY_TRUE, y=node(A1))).to_json()["children"]["a"][
+                "children"
+            ]
+        ) == ["y", "z"]
         assert PolicyNode.from_json(True) is POLICY_TRUE
         assert PolicyNode.from_json(False) is POLICY_FALSE
 

@@ -154,6 +154,18 @@ def test_from_json_builds_the_tree():
         {"ctx": {"GET": {"Thing": {"conditions": [{"condition": {"x": 1}}]}}}},
         {"ctx": {"GET": {"Thing": {"conditions": [{**A1, "message": 1}]}}}},
         {"ctx": {"GET": {"Thing": {"conditions": [{**A1, "other": 1}]}}}},
+        # A leaf above the resource type level.
+        {"conditions": [A1]},
+        {"ctx": {"conditions": [A1]}},
+        {"ctx": {"GET": {"conditions": [A1]}}},
+        {"ctx": {"GET": True}, "c2": {"conditions": []}},
+        # Conditions that are not a list.
+        {"ctx": {"GET": {"Thing": {"conditions": {}}}}},
+        {"ctx": {"GET": {"Thing": {"conditions": ""}}}},
+        # Keys that are not strings.
+        {1: {"GET": {"Thing": True}}},
+        {"ctx": {None: {"Thing": True}}},
+        {"ctx": {"GET": {2: True}}},
     ],
     ids=repr,
 )
@@ -318,3 +330,12 @@ def json_conditions(wire):
     if isinstance(wire, dict):
         return [c for value in wire.values() for c in json_conditions(value)]
     return []
+
+
+def test_an_empty_leaf_grants_nothing():
+    policy = RootPolicy.from_json({"ctx": {"GET": {"Thing": {"conditions": []}}}})
+
+    assert policy.evaluate(Permission("GET", "Thing"), "ctx", {"a": 1}).value == (
+        "denied"
+    )
+    assert policy.to_json() == {}
