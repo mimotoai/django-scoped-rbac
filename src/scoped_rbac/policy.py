@@ -154,6 +154,12 @@ class Condition(Policy):
         return hash(self.identity)
 
 
+def _message(message):
+    if message is not None and not isinstance(message, str):
+        raise TypeError(f"A condition's message must be a string, not {message!r}")
+    return message
+
+
 def _canonical_json(value):
     """`value` as JSON with sorted keys, or its repr if it is not JSON."""
     try:
@@ -183,7 +189,7 @@ class Expression(Condition):
 
     def __init__(self, expression, message=None):
         self.expression = expression
-        self.message = message
+        self.message = _message(message)
         self.compiled_expression_ = None
 
     @property
@@ -225,7 +231,7 @@ class Operator(Condition):
 
     def __init__(self, configuration, message=None):
         self.configuration = configuration
-        self.message = message
+        self.message = _message(message)
         self.operator_name = configuration.get("operator", None)
         self.operator = None
 
@@ -631,7 +637,7 @@ def policy_from_action_condition(action_condition):
     """
 
     def as_condition(value):
-        if isinstance(value, dict) and "condition" in value:
+        if _is_condition_object(value):
             return policy_from_condition(value)
         return Expression(value)
 
@@ -694,9 +700,20 @@ def policy_from_condition(condition):
     """
     condition_value = condition.get("condition")
     message = condition.get("message")
+    if not isinstance(message, str):
+        message = None  # As before messages, a message that is not a string is ignored.
     if isinstance(condition_value, dict) and "operator" in condition_value:
         return Operator(condition_value, message)
     return Expression(condition_value, message)
+
+
+def _is_condition_object(value):
+    """True for exactly ``{"condition": ...}``, optionally with ``"message"``."""
+    return (
+        isinstance(value, dict)
+        and "condition" in value
+        and set(value) <= {"condition", "message"}
+    )
 
 
 def policy_from_bool(b):

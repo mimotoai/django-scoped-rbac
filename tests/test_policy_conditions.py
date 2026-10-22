@@ -1,6 +1,8 @@
 """Which conditions are the same condition (and so merged into one): only those with
 the same kind, the same JSON (including JSON types) and the same message."""
 
+import json
+
 import pytest
 
 from scoped_rbac import policy
@@ -88,3 +90,66 @@ def test_merged_role_conditions_of_other_json_types_both_apply(typed_operator):
         )
 
         assert merged.should_allow(resource={}) is True
+
+
+class TestConditionObjects:
+    """`{"condition": ..., "message": ...}` in policy JSON."""
+
+    @pytest.mark.parametrize(
+        "json_policy, path",
+        [
+            ({"condition": "true", "message": 5}, ()),
+            ({"GET": {"T": {"condition": "true", "message": ["m"]}}}, ("GET", "T")),
+            ([{"GET": {"condition": "true", "message": None}}], ("GET",)),
+            ([{"GET": {"condition": "true", "message": {"m": 1}}}], ("GET",)),
+        ],
+        ids=repr,
+    )
+    def test_a_message_that_is_not_a_string_is_ignored(self, json_policy, path):
+        node = policy_from_json(json_policy)
+        for key in path:
+            node = node.children[key]
+
+        assert node.conditions == (Expression("true"),)
+        root = RootPolicy().add_policy_for_context(node, "c")
+        assert RootPolicy.from_json(root.to_json()).to_json() == root.to_json()
+        assert "message" not in json.dumps(root.to_json())
+
+    @pytest.mark.parametrize("message", [5, ["m"], {"m": 1}, b"m"])
+    def test_conditions_have_string_messages(self, message):
+        with pytest.raises(TypeError, match="message"):
+            Expression("true", message)
+        with pytest.raises(TypeError, match="message"):
+            Operator({"operator": "o"}, message)
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            {"condition": "true", "r": False},
+            {"condition": "true", "message": "m", "x": 1},
+            {"operator": "istrue"},
+            {"conditions": "true"},
+        ],
+        ids=repr,
+    )
+    def test_only_an_exact_condition_object_is_a_condition_in_the_list_form(
+        self, value
+    ):
+        """As in 0.9.2, anything else is taken as a CEL expression, which fails
+        when it is evaluated."""
+        node = policy_from_json([{"a": value}])
+
+        assert node == PolicyNode(
+            children={"a": PolicyNode(conditions=[Expression(value)])}
+        )
+        with pytest.raises(TypeError):
+            node.evaluate("a", "r", resource={})
+
+    def test_extra_keys_are_ignored_elsewhere_as_before(self):
+        """At the top level and under a resource type, a dict with "condition" is
+        a condition whatever its other keys (0.9.2 behaviour; issue #17)."""
+        top = policy_from_json({"condition": "true", "DELETE": True, "x": 1})
+        under_type = policy_from_json({"GET": {"T": {"condition": "true", "r": False}}})
+
+        assert top == PolicyNode(conditions=[Expression("true")])
+        assert under_type == policy_from_json({"GET": {"T": {"condition": "true"}}})
