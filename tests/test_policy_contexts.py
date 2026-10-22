@@ -124,3 +124,66 @@ def test_sum_policies_does_not_copy_any_context():
     assert set(total.policy.children) == {"*", "ctx1", SOME_CONTEXT}
     assert total.policy.children[SOME_CONTEXT] == policy_from_json({"PUT": ["Thing"]})
     assert total.should_allow(GET_THING, SOME_CONTEXT) is True
+
+
+@pytest.mark.parametrize(
+    "any_context",
+    [
+        {"GET": ["Thing"]},
+        {"GET": True},
+        {"GET": {"*": True}},
+        {"*": ["Thing"]},
+        {"*": {"*": True}},
+        True,
+        ["GET"],
+    ],
+    ids=repr,
+)
+def test_get_contexts_for_a_permission_granted_in_any_context(any_context):
+    """Unrestricted, like allow-all, when "*" grants the permission outright."""
+    root = root_of({"ctx1": {"PUT": True}, "*": any_context})
+
+    assert root.get_contexts_for(GET_THING) is None
+
+
+@pytest.mark.parametrize(
+    "any_context",
+    [
+        {"GET": ["Other"]},
+        {"PUT": True},
+        # An operator that raises if it is called.
+        {"GET": [{"operator": "unregistered"}]},
+        {"GET": {"Thing": {"condition": "true"}}},
+        [{"GET": "true"}],
+        CONDITION,
+        {"*": {"Other": True}},
+    ],
+    ids=repr,
+)
+def test_get_contexts_for_ignores_other_or_conditional_any_context_grants(
+    any_context,
+):
+    """Otherwise "*" is ignored, as top-level conditions are (filtering fails
+    closed), and no condition is evaluated."""
+    with_context = root_of({"ctx1": {"PUT": True}, "*": any_context})
+    alone = root_of({"*": any_context})
+
+    assert with_context.get_contexts_for(GET_THING) == ["ctx1"]
+    assert alone.get_contexts_for(GET_THING) == []
+
+
+def test_get_contexts_for_lists_every_named_context():
+    root = RootPolicy()
+    sum_policies(root, policy_from_json({"c1": True, "c2": {"GET": ["Thing"]}}))
+
+    assert root.get_contexts_for(GET_THING) == ["c1", "c2", SOME_CONTEXT]
+
+
+def test_get_contexts_for_a_round_tripped_policy_may_be_stricter():
+    """In the wire format top-level conditions are under "*"."""
+    root = root_of(CONDITION)
+
+    copy = RootPolicy.from_json(root.to_json())
+
+    assert root.get_contexts_for(GET_THING) is None
+    assert copy.get_contexts_for(GET_THING) == []

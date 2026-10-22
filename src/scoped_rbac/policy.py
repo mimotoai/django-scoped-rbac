@@ -396,6 +396,16 @@ class PolicyNode(Policy):
             undetermined = undetermined or decision is Decision.UNDETERMINED
         return Decision.UNDETERMINED if undetermined else Decision.DENIED
 
+    def _grants_outright(self, keys):
+        """True if `keys` reach an allow-all node through the children for them
+        (named or :data:`ANY`), whatever the resource: no condition is
+        evaluated."""
+        if self.allow_all:
+            return True
+        return bool(keys) and any(
+            child._grants_outright(keys[1:]) for child in self._children_for(keys[0])
+        )
+
     def sum_with(self, other_policy):
         other = as_node(other_policy)
         if self.allow_all or other.is_empty:
@@ -812,16 +822,24 @@ class RootPolicy:
         return root
 
     def get_contexts_for(self, permission):
-        """The contexts a GET list is restricted to, or ``None`` for no
-        restriction. Top-level conditions are ignored, so filtering fails closed
-        when there are also context grants (issue #5). Grants in any context
-        (:data:`ANY`) are not restricted, like allow-all."""
-        # FIXME This ignores `permission` (issue #5).
-        if self.policy.allow_all or not self.policy.children:
+        """The contexts a GET list for `permission` is restricted to, or ``None``
+        for no restriction.
+
+        - ``None`` if the policy allows everything, has no context grants at all
+          (e.g. only top-level conditions; issue #5), or grants `permission` in
+          any context (:data:`ANY`) without conditions.
+        - Otherwise the named contexts (including ``__SOME_CONTEXT__``), which may
+          be none. Top-level conditions and conditional or other grants in any
+          context are ignored, so filtering fails closed.
+        """
+        # FIXME Named contexts are not filtered by `permission` (issue #5).
+        root = self.policy
+        if root.allow_all or not root.children:
             return None
-        if ANY in self.policy.children:
+        any_context = root.children.get(ANY)
+        if any_context is not None and any_context._grants_outright(tuple(permission)):
             return None
-        return list(self.policy.children)
+        return [context for context in root.children if context != ANY]
 
 
 WIRE_DEPTH = 3
