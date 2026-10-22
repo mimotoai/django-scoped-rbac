@@ -137,8 +137,13 @@ class Condition(Policy):
     def identity(self):
         """What makes two conditions the same condition: their kind, the canonical
         JSON of their value (so JSON types count: ``1``, ``1.0`` and ``true``
-        differ) and their message."""
-        return (self.kind, _canonical_json(self.condition_json()), self.message)
+        differ) and their message. Computed once: conditions are not to be changed
+        once made."""
+        identity = self.__dict__.get("_identity")
+        if identity is None:
+            identity = (self.kind, _canonical_json(self.condition_json()), self.message)
+            self.__dict__["_identity"] = identity
+        return identity
 
     def __eq__(self, other):
         if not isinstance(other, Condition):
@@ -245,14 +250,18 @@ class Operator(Condition):
         return cls(*_condition_parts(json_policy, dict))
 
 
-def _without_duplicates(conditions):
-    unique = []
+def _without_duplicates(conditions, seen=frozenset()):
+    """The `conditions` whose identities are not in `seen`, without duplicates,
+    and the identities of `seen` and of those conditions."""
+    unique, added = [], set()
     for condition in conditions:
         if not isinstance(condition, Condition):
             raise TypeError(f"Not a condition: {condition!r}")
-        if condition not in unique:
+        identity = condition.identity
+        if identity not in seen and identity not in added:
+            added.add(identity)
             unique.append(condition)
-    return tuple(unique)
+    return tuple(unique), (seen | added if added else seen)
 
 
 class PolicyNode(Policy):
@@ -271,16 +280,28 @@ class PolicyNode(Policy):
     those was, else ``DENIED``.
     """
 
-    __slots__ = ("allow_all", "children", "conditions")
+    __slots__ = ("allow_all", "children", "conditions", "_condition_identities")
 
     def __init__(self, allow_all=False, children=None, conditions=()):
         allow_all = bool(allow_all)
         if allow_all:
             children, conditions = {}, ()
         children = {key: as_node(child) for key, child in (children or {}).items()}
+        self._set(allow_all, children, *_without_duplicates(conditions))
+
+    def _set(self, allow_all, children, conditions, identities):
         object.__setattr__(self, "allow_all", allow_all)
         object.__setattr__(self, "children", MappingProxyType(children))
-        object.__setattr__(self, "conditions", _without_duplicates(conditions))
+        object.__setattr__(self, "conditions", conditions)
+        object.__setattr__(self, "_condition_identities", identities)
+
+    @classmethod
+    def _make(cls, children, conditions, identities):
+        """A node that does not allow all, from children that are nodes and
+        distinct conditions with their identities, which are not checked."""
+        node = cls.__new__(cls)
+        node._set(False, children, conditions, identities)
+        return node
 
     def __setattr__(self, name, value):
         raise AttributeError(f"{type(self).__name__} is immutable")
@@ -313,10 +334,10 @@ class PolicyNode(Policy):
         evaluated = []
         decision = self._evaluate(keys, resource, evaluated)
         results = []
-        seen = []
+        seen = set()
         for condition, condition_decision in evaluated:
-            if condition not in seen:
-                seen.append(condition)
+            if condition.identity not in seen:
+                seen.add(condition.identity)
                 results.append(
                     ConditionResult(
                         condition.to_json(), condition_decision, condition.message
@@ -356,10 +377,15 @@ class PolicyNode(Policy):
             return self
         if other.allow_all or self.is_empty:
             return other
-        children = dict(self.children)
+        children = self.children.copy()  # a dict: the mapping proxy's copy
         for key, child in other.children.items():
-            children[key] = children[key].sum_with(child) if key in children else child
-        return PolicyNode(False, children, self.conditions + other.conditions)
+            mine = children.get(key)
+            children[key] = child if mine is None else mine.sum_with(child)
+        conditions, identities = self.conditions, self._condition_identities
+        if other.conditions:
+            added, identities = _without_duplicates(other.conditions, identities)
+            conditions = conditions + added
+        return PolicyNode._make(children, conditions, identities)
 
     def __repr__(self):
         return f"PolicyNode {self.to_json()!r}"
@@ -443,10 +469,29 @@ def _warn_deprecated(name):
 
 
 def _merged(policies):
-    total = POLICY_FALSE
-    for p in policies:
-        total = total.sum_with(p)
-    return total
+    """The merge of `policies`, in order: the same as merging them one by one,
+    but in one pass."""
+    nodes = [as_node(p) for p in policies]
+    nodes = [node for node in nodes if not node.is_empty]
+    if not nodes:
+        return POLICY_FALSE
+    for node in nodes:
+        if node.allow_all:
+            return node
+    if len(nodes) == 1:
+        return nodes[0]
+    grouped = {}
+    for node in nodes:
+        for key, child in node.children.items():
+            grouped.setdefault(key, []).append(child)
+    conditions, identities = _without_duplicates(
+        condition for node in nodes for condition in node.conditions
+    )
+    return PolicyNode._make(
+        {key: _merged(children) for key, children in grouped.items()},
+        conditions,
+        identities,
+    )
 
 
 def PolicyTrue():
@@ -551,10 +596,7 @@ def policy_from_action_policy_list(policy_list):
         else:
             return policy_from_action_condition(x)
 
-    total = POLICY_FALSE
-    for p in policy_list:
-        total = total.sum_with(as_policy(p))
-    return total
+    return _merged([as_policy(p) for p in policy_list])
 
 
 def policy_from_action_policy_dict(policy_dict):
@@ -609,10 +651,7 @@ def policy_from_resource_policy_list(policy_list):
         else:
             return policy_from_resource_condition(x)
 
-    total = POLICY_FALSE
-    for p in policy_list:
-        total = total.sum_with(as_policy(p))
-    return total
+    return _merged([as_policy(p) for p in policy_list])
 
 
 def policy_from_resource_policy_dict(policy_dict):
