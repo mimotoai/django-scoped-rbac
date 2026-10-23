@@ -4,6 +4,7 @@ pickling) gets a fresh copy, and its attributes cannot be assigned. Settings
 defaults are shared by every request of a process, so a change would affect other
 users' decisions."""
 
+import json
 import pickle
 
 import pytest
@@ -95,14 +96,20 @@ def test_editing_what_a_policy_returns_changes_no_decision(
 ):
     policy_for_user = shared_default(monkeypatch)
     before = policy_for_user()
-    wire = before.to_json()
+    wire = json.dumps(before.to_json(), sort_keys=True)
+    explained = json.dumps(before.explain(PERMISSION, "c", {"id": 1}).to_json())
 
     edit(policy_for_user())
 
     after = policy_for_user()
     assert after.should_allow(PERMISSION, "c", {"id": 13}) is False
     assert after.should_allow(PERMISSION, "c", {"id": 1}) is True
-    assert after.to_json() == wire
+    assert json.dumps(after.to_json(), sort_keys=True) == wire
+    assert json.dumps(after.explain(PERMISSION, "c", {"id": 1}).to_json()) == explained
+    assert (
+        pickle.loads(pickle.dumps(after)).should_allow(PERMISSION, "c", {"id": 13})
+        is False
+    )
     assert after.policy == before.policy
 
 
@@ -167,3 +174,69 @@ def test_a_policy_built_from_json_is_not_changed_by_changing_the_json(operators)
             )
         }
     )
+
+
+def snapshot(value):
+    """JSON text, so that a snapshot shares nothing with what it was taken of."""
+    return json.dumps(value, sort_keys=True)
+
+
+def scribble(value):
+    """Change every list and dict in `value`."""
+    if isinstance(value, dict):
+        value["scribbled"] = True
+        for item in list(value.values()):
+            scribble(item)
+    elif isinstance(value, list):
+        value.append("scribbled")
+        for item in list(value):
+            scribble(item)
+
+
+@pytest.mark.parametrize(
+    "condition, key",
+    [
+        (Operator({"operator": "unknown", "deny": [13]}, "m"), "condition"),
+        (Expression([1, {"a": [2]}], "m"), "invalid"),
+    ],
+    ids=["operator", "invalid-expression"],
+)
+def test_every_reader_gets_its_own_copy(condition, key, monkeypatch):
+    monkeypatch.setattr(policy, "operators", lambda: {"unknown": lambda r, c: None})
+    root = RootPolicy().add_policy_for_context(
+        policy_from_json({"GET": {"T": True}}).sum_with(
+            PolicyNode(
+                children={
+                    "GET": PolicyNode(
+                        children={"T2": PolicyNode(conditions=[condition])}
+                    )
+                }
+            )
+        ),
+        "c",
+    )
+    probe = (Permission("GET", "T2"), "c", {})
+    wire, own, pickled = (
+        snapshot(root.to_json()),
+        snapshot(condition.to_json()),
+        pickle.dumps(condition),
+    )
+    explained = None if key == "invalid" else root.explain(*probe)
+
+    scribble(condition.condition_json())
+    scribble(condition.to_json()[key])
+    scribble(root.to_json())
+    if explained is not None:
+        for result in explained.conditions:
+            scribble(result.condition)
+            scribble(result.to_json())
+
+    assert snapshot(condition.to_json()) == own
+    assert snapshot(root.to_json()) == wire
+    assert snapshot(RootPolicy.from_json(root.to_json()).to_json()) == wire
+    assert pickle.dumps(condition) == pickled
+    assert snapshot(pickle.loads(pickled).to_json()) == own
+    if explained is not None:
+        again = root.explain(*probe)
+        assert again.decision is Decision.UNDETERMINED
+        assert [snapshot(c.condition) for c in again.conditions] == [own]
