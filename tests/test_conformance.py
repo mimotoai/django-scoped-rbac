@@ -17,8 +17,13 @@ from .test_policy_merge_properties import POLICIES as MERGE_POOL
 FIXTURES = Path(__file__).parent / "conformance" / "fixtures"
 
 
+REJECT_FILE = FIXTURES / "reject.json"
+
+
 def load_cases():
     for path in sorted(FIXTURES.glob("*.json")):
+        if path == REJECT_FILE:
+            continue
         for case in json.loads(path.read_text())["cases"]:
             yield f"{path.stem}/{case['name']}", case
 
@@ -99,3 +104,16 @@ def test_engine_matches_fixture(name):
             assert policy.should_allow(permission, context, resource) is (
                 probe["expected"] == "allowed"
             )
+
+
+REJECTED = {case["name"]: case for case in json.loads(REJECT_FILE.read_text())["cases"]}
+
+
+def test_there_are_documents_to_reject():
+    assert len(REJECTED) > 30
+
+
+@pytest.mark.parametrize("name", REJECTED)
+def test_engine_rejects_malformed_wire_documents(name):
+    with pytest.raises(ValueError, match="Invalid policy wire format"):
+        RootPolicy.from_json(REJECTED[name]["wire_input"])

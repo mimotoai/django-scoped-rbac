@@ -35,6 +35,16 @@ A case is an object with:
   decision, in order, each distinct condition once, as the condition's wire JSON
   plus its `"decision"`.
 
+`fixtures/reject.json` is different: `{"description", "cases": [{"name",
+"wire_input"}, ...]}`, where each `wire_input` is a malformed wire document that an
+implementation must reject (raise an error, not build a policy): wrong depth, a
+leaf-shaped object above the resource type level, a leaf other than `true` or
+`{"conditions": [...]}` (including `false`, numbers, `"true"` and `null`), extra
+keys, `"conditions"` that is not a list, a condition of the wrong shape, a message
+that is not a string, and an invalid marker that is malformed or holds a valid
+condition. (Object keys that are not strings cannot be written in JSON; an
+implementation reading another representation must reject them too.)
+
 ## Building the policy from authoring inputs
 
 As the server builds a user's policy:

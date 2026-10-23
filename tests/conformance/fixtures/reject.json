@@ -1,0 +1,554 @@
+{
+  "description": "Wire documents that must be rejected as malformed.",
+  "cases": [
+    {
+      "name": "document_true",
+      "wire_input": true
+    },
+    {
+      "name": "document_list",
+      "wire_input": []
+    },
+    {
+      "name": "document_string",
+      "wire_input": "c1"
+    },
+    {
+      "name": "document_null",
+      "wire_input": null
+    },
+    {
+      "name": "true_at_context_level",
+      "wire_input": {
+        "c1": true
+      }
+    },
+    {
+      "name": "true_at_action_level",
+      "wire_input": {
+        "c1": {
+          "http.GET": true
+        }
+      }
+    },
+    {
+      "name": "object_below_leaf_level",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "x": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_object_at_root",
+      "wire_input": {
+        "conditions": [
+          {
+            "condition": "a == 1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "leaf_object_at_context_level",
+      "wire_input": {
+        "c1": {
+          "conditions": [
+            {
+              "condition": "a == 1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "leaf_object_at_action_level",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "conditions": [
+              {
+                "condition": "a == 1"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_false",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": false
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_one",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_one_point_zero",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": 1.0
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_zero",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_string_true",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": "true"
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_null",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": null
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_list",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": [
+              {
+                "condition": "a == 1"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_empty_object",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {}
+          }
+        }
+      }
+    },
+    {
+      "name": "leaf_extra_key",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": "a == 1"
+                }
+              ],
+              "x": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "conditions_object",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": {}
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "conditions_string",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": ""
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "conditions_null",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "conditions_one_condition",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": {
+                "condition": "a == 1"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_string",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                "a == 1"
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_null",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                null
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_empty",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {}
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_number",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_null_value",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": null
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_object_without_operator",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": {
+                    "x": 1
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_operator_not_string",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": {
+                    "operator": 5
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_extra_key",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": "a == 1",
+                  "x": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_message_number",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": "a == 1",
+                  "message": 5
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_message_null",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": "a == 1",
+                  "message": null
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_and_invalid",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": "a == 1",
+                  "invalid": 1,
+                  "kind": "cel"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid_valid_cel",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": "a == 1",
+                  "kind": "cel"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid_valid_operator",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": {
+                    "operator": "istrue"
+                  },
+                  "kind": "operator"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid_operator_not_object",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": 5,
+                  "kind": "operator"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid_unknown_kind",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": 1,
+                  "kind": "bogus"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid_unknown_kind_object",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": {
+                    "operator": 5
+                  },
+                  "kind": "bogus"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid_without_kind",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid_extra_key",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": 1,
+                  "kind": "cel",
+                  "x": 1
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "invalid_message_number",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "invalid": 1,
+                  "kind": "cel",
+                  "message": 5
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

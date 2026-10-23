@@ -420,6 +420,76 @@ WIRE_CASES = [
     },
 ]
 
+
+def leaf(value):
+    """A wire document with `value` as its only leaf."""
+    return {"c1": {GET: {THING: value}}}
+
+
+def with_condition(condition):
+    return leaf({"conditions": [condition]})
+
+
+# Wire documents that RootPolicy.from_json must reject, by name.
+REJECTED = {
+    # The document is not an object.
+    "document_true": True,
+    "document_list": [],
+    "document_string": "c1",
+    "document_null": None,
+    # Leaves at the wrong depth.
+    "true_at_context_level": {"c1": True},
+    "true_at_action_level": {"c1": {GET: True}},
+    "object_below_leaf_level": leaf({"x": True}),
+    "leaf_object_at_root": {"conditions": [A1]},
+    "leaf_object_at_context_level": {"c1": {"conditions": [A1]}},
+    "leaf_object_at_action_level": {"c1": {GET: {"conditions": [A1]}}},
+    # Leaves that are neither true nor a conditions object.
+    "leaf_false": leaf(False),
+    "leaf_one": leaf(1),
+    "leaf_one_point_zero": leaf(1.0),
+    "leaf_zero": leaf(0),
+    "leaf_string_true": leaf("true"),
+    "leaf_null": leaf(None),
+    "leaf_list": leaf([A1]),
+    "leaf_empty_object": leaf({}),
+    "leaf_extra_key": leaf({"conditions": [A1], "x": 1}),
+    # "conditions" that is not a list.
+    "conditions_object": leaf({"conditions": {}}),
+    "conditions_string": leaf({"conditions": ""}),
+    "conditions_null": leaf({"conditions": None}),
+    "conditions_one_condition": leaf({"conditions": A1}),
+    # Conditions of the wrong shape.
+    "condition_string": with_condition("a == 1"),
+    "condition_null": with_condition(None),
+    "condition_empty": with_condition({}),
+    "condition_number": with_condition({"condition": 1}),
+    "condition_null_value": with_condition({"condition": None}),
+    "condition_object_without_operator": with_condition({"condition": {"x": 1}}),
+    "condition_operator_not_string": with_condition({"condition": {"operator": 5}}),
+    "condition_extra_key": with_condition({"condition": "a == 1", "x": 1}),
+    "condition_message_number": with_condition({"condition": "a == 1", "message": 5}),
+    "condition_message_null": with_condition({"condition": "a == 1", "message": None}),
+    "condition_and_invalid": with_condition(
+        {"condition": "a == 1", "invalid": 1, "kind": "cel"}
+    ),
+    # Invalid markers that are malformed or hold a valid condition.
+    "invalid_valid_cel": with_condition({"invalid": "a == 1", "kind": "cel"}),
+    "invalid_valid_operator": with_condition(
+        {"invalid": {"operator": "istrue"}, "kind": "operator"}
+    ),
+    "invalid_operator_not_object": with_condition({"invalid": 5, "kind": "operator"}),
+    "invalid_unknown_kind": with_condition({"invalid": 1, "kind": "bogus"}),
+    "invalid_unknown_kind_object": with_condition(
+        {"invalid": {"operator": 5}, "kind": "bogus"}
+    ),
+    "invalid_without_kind": with_condition({"invalid": 1}),
+    "invalid_extra_key": with_condition({"invalid": 1, "kind": "cel", "x": 1}),
+    "invalid_message_number": with_condition(
+        {"invalid": 1, "kind": "cel", "message": 5}
+    ),
+}
+
 FIXTURE_FILES = {
     "pool.json": (
         "The merge property tests' policy pool, as settings defaults and as roles "
@@ -520,6 +590,25 @@ def render():
         )
         + "\n"
         for file_name, (description, specs) in FIXTURE_FILES.items()
+    } | {"reject.json": dumps(rejected()) + "\n"}
+
+
+def rejected():
+    """The reject.json fixture: wire documents that must be rejected, checked
+    here with the Python engine."""
+    from scoped_rbac.policy import RootPolicy
+
+    for name, wire in REJECTED.items():
+        try:
+            RootPolicy.from_json(wire)
+        except ValueError:
+            continue
+        raise AssertionError(f"{name} is not rejected")
+    return {
+        "description": "Wire documents that must be rejected as malformed.",
+        "cases": [
+            {"name": name, "wire_input": wire} for name, wire in REJECTED.items()
+        ],
     }
 
 
