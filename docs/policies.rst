@@ -75,16 +75,24 @@ may have at most 64 levels of lists and objects (an operator configuration being
 the first). A ``float`` that is not finite, an ``int`` out of range, or a value
 nested more deeply (as is one that contains itself) raises ``ValueError``.
 
+Strings, including keys, must not have lone surrogates (code points U+D800 to
+U+DFFF, which JSON text and UTF-8 cannot carry); one raises ``ValueError``.
+
 A message must be a ``str`` (in policy JSON, a message that is not exactly a
-``str`` is ignored). The keys of a policy (contexts, actions, resource types) must
-be ``str`` too, or making the policy raises ``TypeError``.
+``str``, or has a lone surrogate, is ignored). The keys of a policy (contexts,
+actions, resource types) must be ``str`` too, or making the policy raises
+``TypeError``; policy JSON's keys are checked as it is parsed, and the error names
+the key's place. Parsing reads a role's values only to the depth limit, so a role
+nested more deeply (or one containing itself) fails at once.
 
 Conditions cannot be changed once made: their attributes cannot be assigned, and
 everything that reads a condition's value (its ``expression`` or
 ``configuration``, ``to_json``, ``explain``, and the operator function, which is
 called with the configuration) gets a fresh copy, so changing what it gets changes
-no condition. A subclass of ``Expression`` or ``Operator`` must not evaluate
-differently from its base class: the wire format carries only the base condition.
+no condition. Policies and conditions have no instance ``__dict__`` (only slots),
+so nothing can be stored in one to override their values or methods. A subclass
+of ``Expression`` or ``Operator`` must not evaluate differently from its base
+class: the wire format carries only the base condition.
 
 Invalid conditions
 ------------------

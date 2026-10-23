@@ -101,13 +101,18 @@ new *Policies* documentation page.
   must be within ±(2**53 − 1), and an integral ``float`` within that range is
   stored as an ``int``. Values are nested at most 64 levels deep. Tuples are
   stored as lists. A CEL expression that is a JSON value but not a string is
-  still kept as an invalid condition. Policy keys (contexts, actions, resource
-  types) must be ``str``. A message in policy JSON that is not exactly a ``str``
-  is ignored.
+  still kept as an invalid condition. Strings and keys must not have lone
+  surrogates. Policy keys (contexts, actions, resource types) must be ``str``,
+  checked as policy JSON is parsed (only to the depth limit, so a deep or
+  self-containing value fails at once with ``ValueError``). A message in policy
+  JSON that is not exactly a ``str``, or has a lone surrogate, is ignored. A role
+  definition stored with such values (e.g. a ``"\ud800"`` escape) now raises when
+  it is parsed, like other malformed definitions (#17).
 * Conditions are immutable: their attributes cannot be assigned, and their
   ``expression``, ``configuration``, ``condition_json()``, ``to_json()``,
   ``explain()`` results and the configuration an operator function is called
-  with are fresh copies, so changing them changes no decision. An
+  with are fresh copies, so changing them changes no decision. Policies and
+  conditions have slots and no instance ``__dict__``. An
   ``Operator``'s configuration that is not a ``dict`` is named by its type in the
   error.
 * ``RootPolicy.from_json`` raises ``ValueError`` for any input that is not in the
