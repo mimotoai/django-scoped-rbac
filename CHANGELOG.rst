@@ -19,7 +19,7 @@ new *Policies* documentation page.
   returns a new node: allow-all is or-ed, children are merged key by key, and
   conditions are concatenated left then right without exact duplicates (the same
   class and kind, the same JSON value, JSON types included but not key order, and
-  the same message; a value with no JSON form is the same only as itself).
+  the same message).
   ``policy_from_json`` returns a ``PolicyNode`` for every input.
 * Three-valued evaluation: ``Decision`` (``ALLOWED``, ``DENIED``,
   ``UNDETERMINED``), ``evaluate(*keys, resource=None)`` on policies and
@@ -89,6 +89,15 @@ new *Policies* documentation page.
   (``true``, ``false`` or ``{"children": ..., "conditions": [...]}``), and that of
   an ``Expression`` or ``Operator`` its condition object
   (``{"condition": ..., "message": ...}``).
+* Policies are portable, and JSON is their serialisation format: a condition may
+  hold only JSON values. A CEL expression, operator configuration or message
+  given in Python that is not made of exactly ``dict`` (with ``str`` keys),
+  ``list``, ``str``, ``int``, finite ``float``, ``bool`` and ``None`` raises
+  ``TypeError`` or ``ValueError`` when the condition is made, naming the
+  offending value (0.9.2 accepted any value, and some, such as ``bytes``, behaved
+  differently on the server and in a client). Tuples are stored as lists, and an
+  operator's configuration is copied. A CEL expression that is a JSON value but
+  not a string is still kept as an invalid condition.
 * Only ``PolicyNode``, ``Expression`` and ``Operator`` can be merged; any other
   ``Policy`` subclass raises ``NotImplementedError``.
 * A condition the grammar does not allow, such as ``{"condition": 42}`` (issue
@@ -116,13 +125,16 @@ new *Policies* documentation page.
 * ``RootPolicy.to_json`` and ``/policy`` no longer fail for policies with operator
   conditions (``Operator.to_json`` raised), and the output round-trips through
   ``RootPolicy.from_json``; ``Operator.from_json`` returns an ``Operator`` (#28).
-  An expression given as UTF-8 bytes, and lazy translation strings in an
-  operator configuration, are written as JSON strings.
 
 **Upgrade notes:**
 
 * Check for existing rows whose ``rbac_context`` is ``"*"``, which are not changed
   or rejected: a ``RoleAssignment`` there now applies in every context.
+* Conditions built in Python in ``SCOPED_RBAC`` settings (``Expression(...)``,
+  ``Operator(...)``, or values in a JSON-style default) must use JSON values only
+  (see **Changed**); otherwise resolving the setting now raises ``TypeError`` or
+  ``ValueError``. Replace e.g. ``Decimal``, ``datetime``, enum members and lazy
+  translation strings with plain strings or numbers.
 * ``/policy`` shows a user the configuration of every operator condition in their
   policy (the view allows any user), so do not put secrets in operator
   configurations.

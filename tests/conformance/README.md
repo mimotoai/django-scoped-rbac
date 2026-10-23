@@ -13,6 +13,11 @@ The policy JSON grammar, the wire format and the evaluation rules are described 
 `docs/policies.rst`. This file covers what an implementation needs to run the
 fixtures.
 
+Policies are portable, and JSON is their serialisation format: a policy holds only
+JSON values (the Python engine rejects anything else when a condition is made), so
+what an implementation reads from the wire format is exactly what the server
+evaluates.
+
 ## Files
 
 Each `fixtures/*.json` file is `{"description": <string>, "cases": [<case>, ...]}`.

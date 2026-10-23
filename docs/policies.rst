@@ -51,9 +51,24 @@ The value of an item in the list form may be such an object too:
 object with exactly these keys counts as one. The same condition with a different
 message is a different condition, as are operator configurations whose values differ
 in JSON type (``1``, ``1.0`` and ``true`` differ). Configurations that differ only
-in the order of their keys, or in a tuple written where a list is, are the same
-condition, so an operator must not depend on the order of its configuration's
-keys.
+in the order of their keys are the same condition, so an operator must not depend
+on the order of its configuration's keys.
+
+JSON values only
+----------------
+
+Policies are portable, and JSON is their serialisation format: the server and a
+client must see the same policy. So a condition may hold only JSON values: a CEL
+expression, operator configuration or message given in Python (for example in a
+``SCOPED_RBAC`` settings default built with ``Operator(...)``) must be made of
+dicts with ``str`` keys, lists, ``str``, ``int``, finite ``float``, ``bool`` and
+``None``, of exactly those types. Tuples are stored as lists. Anything else, such as
+``bytes``, a ``Decimal``, a ``datetime``, a set, an enum member, a ``str`` subclass
+or a lazy translation string, raises ``TypeError`` when the condition is made, and a
+``float`` that is not finite, an ``int`` too large for JSON or a value that contains
+itself raises ``ValueError``; the message names the offending value's place. A
+message must be a ``str`` (in policy JSON a message that is not a string is
+ignored).
 
 Invalid conditions
 ------------------
@@ -75,11 +90,13 @@ contexts starting with ``__``).
 
 A GET list is restricted to the contexts the user's policy names (all of them,
 whatever they grant; issue #5). It is not restricted when the policy allows
-everything, when it names no contexts at all (for example when it is only top-level
-conditions; issue #5), or when it grants the listed permission in any context
-(``"*"``) without conditions. Otherwise grants in any context and top-level
+everything, when it has no context entries at all (for example when it is only
+top-level conditions; issue #5), or when it grants the listed permission in any
+context (``"*"``) without conditions. Otherwise grants in any context and top-level
 conditions are ignored when filtering, so they do not widen a list that is
-restricted to named contexts.
+restricted to named contexts. A ``"*"`` entry counts as a context entry: a policy
+whose only context entry is a conditional grant in ``"*"`` is filtered to no
+contexts.
 
 Listing and reading an object are different permissions (e.g. ``http.GET`` on
 ``app.Thing/list`` and on ``app.Thing``). A grant of only the list permission in any
