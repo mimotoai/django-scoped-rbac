@@ -1,10 +1,18 @@
 """The cost of parsing and merging policies, counted rather than timed.
 
-- Parsing a role and building a user's policy merge everything in one pass: the
-  number of node merges does not grow with the number of list items or role
-  assignments.
-- Each condition's identity is looked up a bounded number of times per merge it
-  takes part in, and conditions are never compared pairwise.
+Covered:
+
+- Parsing a role (list forms at the action and resource type levels) and building
+  a user's policy merge everything in one pass: the number of node merges does not
+  grow with the number of list items or role assignments.
+- Conditions are never compared pairwise: neither the conditions themselves nor
+  their identities (by counting comparisons).
+- The work done (Python bytecodes executed) grows linearly with the number of
+  list items and role assignments.
+
+Not covered: a single quadratic copy done in C (e.g. concatenating tuples or
+lists one item at a time), which executes no more bytecodes; such regressions
+are only visible in timings.
 
 (0.10.0's first draft compared conditions pairwise on every merge and merged a
 user's role assignments one by one, so a role with a few hundred conditions slowed
@@ -12,6 +20,7 @@ every request of a user assigned it.)"""
 
 import itertools
 import random
+import sys
 
 import pytest
 
@@ -196,3 +205,126 @@ def test_build_policy_of_a_superuser_like_default():
 
     assert built.policy is policy.POLICY_TRUE
     assert permissions.sum_policies is sum_policies
+
+
+def test_parsing_a_resource_list_is_one_pass(counted):
+    definition = {
+        "http.GET": {
+            "T": [f"x{i}" for i in range(500)]
+            + [{"operator": "istrue", "i": i} for i in range(500)]
+        }
+    }
+
+    counts = counts_for(counted, lambda: policy_from_json(definition))
+
+    leaf = policy_from_json(definition).children["http.GET"].children["T"]
+    assert len(leaf.children) == 500
+    assert len(leaf.conditions) == 500
+    assert counts["sum_with"] == 0
+
+
+@pytest.fixture
+def identity_comparisons(monkeypatch):
+    """Counts comparisons of condition identities (which a list scan makes and a
+    set look-up does not, except on a hash match)."""
+    counts = {"eq": 0}
+
+    class CountedIdentity(tuple):
+        def __eq__(self, other):
+            counts["eq"] += 1
+            return tuple.__eq__(self, other)
+
+        __hash__ = tuple.__hash__
+
+    identity = Condition.identity.fget
+
+    def counted_identity(self):
+        value = identity(self)
+        if isinstance(value, CountedIdentity):
+            return value
+        value = CountedIdentity(value)
+        self.__dict__["_identity"] = value
+        return value
+
+    monkeypatch.setattr(Condition, "identity", property(counted_identity))
+    return counts
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        lambda n: [{"http.GET": f"a == {i}"} for i in range(n)],
+        lambda n: {
+            "http.GET": {"T": [{"operator": "istrue", "i": i} for i in range(n)]}
+        },
+    ],
+    ids=["action-list", "resource-list"],
+)
+def test_condition_identities_are_not_compared_pairwise(
+    identity_comparisons, definition
+):
+    def comparisons(n):
+        role = policy_from_json(definition(n))
+        identity_comparisons["eq"] = 0
+        build_policy([], [(role, f"c{i}") for i in range(3)])
+        policy_from_json(definition(n))
+        return identity_comparisons["eq"]
+
+    small, large = comparisons(200), comparisons(800)
+
+    # Linear: about 4 times as many for 4 times the conditions; a list scan makes
+    # about 16 times as many.
+    assert large <= 5 * max(small, 1)
+
+
+def bytecodes(function):
+    """The number of Python bytecodes `function()` executes."""
+    count = 0
+
+    def tracer(frame, event, arg):
+        nonlocal count
+        frame.f_trace_opcodes = True
+        if event == "opcode":
+            count += 1
+        return tracer
+
+    previous = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        function()
+    finally:
+        sys.settrace(previous)
+    return count
+
+
+WORK = {
+    "assignments": lambda n: (
+        lambda roles: (
+            lambda: build_policy([], [(role, f"c{i}") for i, role in enumerate(roles)])
+        )
+    )([distinct_role(i) for i in range(n)]),
+    "assignments-one-context": lambda n: (
+        lambda roles: lambda: build_policy([], [(role, "c") for role in roles])
+    )([distinct_role(i) for i in range(n)]),
+    "action-list": lambda n: (lambda d: lambda: policy_from_json(d))(
+        [{"http.GET": f"a == {i}"} for i in range(n)]
+    ),
+    "resource-list": lambda n: (lambda d: lambda: policy_from_json(d))(
+        {"http.GET": {"T": [f"x{i}" for i in range(n)]}}
+    ),
+    "resource-list-operators": lambda n: (lambda d: lambda: policy_from_json(d))(
+        {"http.GET": {"T": [{"operator": "istrue", "i": i} for i in range(n)]}}
+    ),
+    "names": lambda n: (lambda d: lambda: policy_from_json(d))(
+        [f"x{i}" for i in range(n)]
+    ),
+}
+
+
+@pytest.mark.parametrize("case", WORK)
+def test_work_is_linear(case):
+    bytecodes(lambda: None)  # The first trace of a process counts nothing.
+    small, large = bytecodes(WORK[case](200)), bytecodes(WORK[case](1600))
+
+    # 8 times the items: about 8 times the work.
+    assert large <= 9 * small, (small, large)
