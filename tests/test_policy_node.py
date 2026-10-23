@@ -661,3 +661,23 @@ class TestCopying:
         assert pickle.loads(pickle.dumps(POLICY_TRUE)) == POLICY_TRUE
         root = RootPolicy().add_policy_for_context(n, "c")
         assert pickle.loads(pickle.dumps(root)).to_json() == root.to_json()
+
+    def test_conditions_copy_and_pickle(self):
+        import copy
+        import pickle
+
+        for condition in (
+            Expression("a == 1", "m"),
+            Operator({"operator": "o", "v": [1]}),
+        ):
+            identity = condition.identity  # Computed and cached.
+
+            state = condition.__getstate__()
+            copied = pickle.loads(pickle.dumps(condition))
+
+            assert copy.copy(condition) is condition
+            assert copy.deepcopy(condition) is condition
+            assert "_identity" not in state and "compiled_expression_" not in state
+            assert "_identity" not in vars(copied)
+            assert copied == condition
+            assert copied.identity == identity
