@@ -181,3 +181,50 @@ def test_the_same_value_as_an_expression_and_as_an_operator_are_both_kept(
     # As in 0.9.2, the invalid expression raises when it is evaluated.
     with pytest.raises(TypeError):
         root.evaluate(Permission("GET", "Thing"), "c", {})
+
+
+class Negated(Expression):
+    """A subclass that evaluates differently from Expression."""
+
+    def evaluate_condition(self, resource):
+        decision = super().evaluate_condition(resource)
+        return {
+            policy.Decision.ALLOWED: policy.Decision.DENIED,
+            policy.Decision.DENIED: policy.Decision.ALLOWED,
+        }.get(decision, decision)
+
+
+class TestIdentityOfPythonValues:
+    """Conditions built in Python (e.g. in settings) are the same condition only if
+    they are of the same class and have the same JSON value."""
+
+    def test_a_subclass_is_not_its_base(self):
+        base, subclass = Expression("false"), Negated("false")
+
+        merged = PolicyNode(conditions=[base]).sum_with(subclass)
+
+        assert base != subclass
+        assert merged.conditions == (base, subclass)
+        assert merged.evaluate() is policy.Decision.ALLOWED
+
+    @pytest.mark.parametrize(
+        "a, b",
+        [
+            # JSON would write both keys as "1".
+            ({"operator": "o", 1: "x"}, {"operator": "o", "1": "x"}),
+            # Values with no JSON form are never the same as another value.
+            ({"operator": "o", "v": object()}, {"operator": "o", "v": object()}),
+            ({"operator": "o", "v": {1, 2}}, {"operator": "o", "v": {1, 2}}),
+            ({"operator": "o", "v": [{1, 2}]}, {"operator": "o", "v": [{1, 2}]}),
+        ],
+        ids=["int-key", "object", "set", "nested-set"],
+    )
+    def test_values_without_a_json_form_differ(self, a, b):
+        assert Operator(a) != Operator(b)
+        assert len(PolicyNode(conditions=[Operator(a), Operator(b)]).conditions) == 2
+
+    def test_a_tuple_is_the_same_as_a_list(self):
+        """They are the same in JSON."""
+        assert Operator({"operator": "o", "v": (1, 2)}) == Operator(
+            {"operator": "o", "v": [1, 2]}
+        )

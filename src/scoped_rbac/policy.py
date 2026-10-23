@@ -146,13 +146,20 @@ class Condition(Policy):
 
     @property
     def identity(self):
-        """What makes two conditions the same condition: their kind, the canonical
-        JSON of their value (so JSON types count: ``1``, ``1.0`` and ``true``
-        differ) and their message. Computed once: conditions are not to be changed
-        once made."""
+        """What makes two conditions the same condition: their class and kind, the
+        canonical JSON of their value (so JSON types count: ``1``, ``1.0`` and
+        ``true`` differ; a tuple is the same as a list; a value with no JSON form is
+        the same only as itself) and their message. Computed once: conditions are
+        not to be changed once made. The keys of an operator configuration are
+        sorted, so operators must not depend on their order."""
         identity = self.__dict__.get("_identity")
         if identity is None:
-            identity = (self.kind, _canonical_json(self.condition_json()), self.message)
+            identity = (
+                type(self),
+                self.kind,
+                _canonical_json(self.condition_json()),
+                self.message,
+            )
             self.__dict__["_identity"] = identity
         return identity
 
@@ -172,11 +179,29 @@ def _message(message):
 
 
 def _canonical_json(value):
-    """`value` as JSON with sorted keys, or its repr if it is not JSON."""
-    try:
+    """`value` as JSON with sorted keys, if it has a JSON form (tuples are written
+    as lists). Otherwise a marker of the object itself, so that a value with no
+    JSON form is never the same as another object."""
+    if _has_json_form(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"))
-    except (TypeError, ValueError):
-        return repr(value)
+    return ("object", id(value))
+
+
+def _has_json_form(value):
+    """True if `value` is made of JSON values only: None, booleans, numbers,
+    strings, lists or tuples, and dicts with string keys."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if item is None or isinstance(item, bool | int | float | str):
+            continue
+        if isinstance(item, list | tuple):
+            pending.extend(item)
+        elif isinstance(item, dict) and all(isinstance(k, str) for k in item):
+            pending.extend(item.values())
+        else:
+            return False
+    return True
 
 
 def _condition_parts(json_condition, value_type):
