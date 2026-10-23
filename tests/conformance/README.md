@@ -46,8 +46,9 @@ implementation must reject (raise an error, not build a policy): wrong depth, a
 leaf-shaped object above the resource type level, a leaf other than `true` or
 `{"conditions": [...]}` (including `false`, numbers, `"true"` and `null`), extra
 keys, `"conditions"` that is not a list, a condition of the wrong shape, a message
-that is not a string, and an invalid marker that is malformed or holds a valid
-condition. (Object keys that are not strings cannot be written in JSON; an
+that is not a string, an invalid marker that is malformed or holds a valid
+condition, and values outside I-JSON (integers out of range, nesting deeper than
+64 levels, lone surrogates; see **Conditions**). (Object keys that are not strings cannot be written in JSON; an
 implementation reading another representation must reject them too.)
 
 ## Building the policy from authoring inputs
@@ -105,11 +106,21 @@ result is `undetermined`; otherwise a truthy result is `allowed` and a falsy one
 
 Either form may have a `"message"` string, which is part of the condition.
 
-Values follow I-JSON (RFC 7493): integers are within ±(2**53 − 1), an integral
-number is written as an integer (`1`, not `1.0`; `0`, not `-0.0`), and values have
-at most 64 levels of arrays and objects (an operator configuration being the
-first). Operators must treat numbers by value and must not depend on the order of
-an object's keys: conditions that differ only in those are the same condition (the
+Values follow I-JSON (RFC 7493):
+
+- Integers are within ±(2**53 − 1). A reader must reject an integral number
+  outside that range.
+- Numbers are values: a writer writes an integral number within that range as an
+  integer (`1`, not `1.0`; `0`, not `-0.0`), and a reader must accept one written
+  otherwise (`1.0`, `1e0`, `-0.0`) and read it as that integer, as the Python
+  engine does.
+- Values have at most 64 levels of arrays and objects (an operator configuration
+  being the first); a reader must reject a deeper one.
+- Strings, including object keys, have no lone surrogates (an escape such as
+  `"\ud800"` that is not half of a pair); a reader must reject one.
+
+Operators must treat numbers by value and must not depend on the order of an
+object's keys: conditions that differ only in those are the same condition (the
 Python engine keeps one). A wire document never has duplicate keys in an object;
 what a reader does with one is undefined.
 

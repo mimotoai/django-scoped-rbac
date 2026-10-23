@@ -426,6 +426,14 @@ def leaf(value):
     return {"c1": {GET: {THING: value}}}
 
 
+def nested_lists(levels):
+    """`levels` lists, one in another."""
+    value = []
+    for _ in range(levels - 1):
+        value = [value]
+    return value
+
+
 def with_condition(condition):
     return leaf({"conditions": [condition]})
 
@@ -487,6 +495,27 @@ REJECTED = {
     "invalid_extra_key": with_condition({"invalid": 1, "kind": "cel", "x": 1}),
     "invalid_message_number": with_condition(
         {"invalid": 1, "kind": "cel", "message": 5}
+    ),
+    # Values outside I-JSON (RFC 7493).
+    "int_above_range": with_condition({"condition": {"operator": "o", "v": 2**53}}),
+    "int_below_range": with_condition({"condition": {"operator": "o", "v": -(2**53)}}),
+    "invalid_int_out_of_range": with_condition({"invalid": 2**53, "kind": "cel"}),
+    "nested_65_levels": with_condition(
+        {"condition": {"operator": "o", "v": nested_lists(64)}}
+    ),
+    "invalid_nested_65_levels": with_condition(
+        {"invalid": nested_lists(65), "kind": "cel"}
+    ),
+    "lone_surrogate_in_key": {"c1": {GET: {"\ud800": True}}},
+    "lone_surrogate_in_expression": with_condition({"condition": "x == '\udfff'"}),
+    "lone_surrogate_in_configuration": with_condition(
+        {"condition": {"operator": "o", "v": ["\ud800"]}}
+    ),
+    "lone_surrogate_in_configuration_key": with_condition(
+        {"condition": {"operator": "o", "\ud800": 1}}
+    ),
+    "lone_surrogate_in_message": with_condition(
+        {"condition": "a == 1", "message": "\ud800"}
     ),
 }
 
