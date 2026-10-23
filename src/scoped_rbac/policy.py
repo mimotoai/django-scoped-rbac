@@ -200,7 +200,19 @@ class Condition(Policy):
 def _message(message):
     if message is not None and type(message) is not str:
         raise TypeError(f"A condition's message must be a string, not {message!r}")
+    if message is not None and _has_surrogate(message):
+        raise ValueError(f"The message {message!r} has a lone surrogate")
     return message
+
+
+def _has_surrogate(text):
+    """True if the str `text` has a surrogate code point (U+D800 to U+DFFF),
+    which JSON text cannot carry (I-JSON)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return True
+    return False
 
 
 MAX_SAFE_INTEGER = 2**53 - 1
@@ -232,7 +244,13 @@ def _json_value(value, name):
 
 def _json_copy(item, path, depth):
     kind = type(item)
-    if item is None or kind is bool or kind is str:
+    if kind is str:
+        if _has_surrogate(item):
+            raise ValueError(
+                f"{_path_text(path)} has a lone surrogate, which is not JSON"
+            )
+        return item
+    if item is None or kind is bool:
         return item
     if kind is int:
         if not -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
@@ -262,6 +280,10 @@ def _json_copy(item, path, depth):
                 raise TypeError(
                     f"{_path_text(path)} has the key {k!r}, a {type(k).__name__}, "
                     "which is not a str"
+                )
+            if _has_surrogate(k):
+                raise ValueError(
+                    f"{_path_text(path)} has the key {k!r}, which has a lone surrogate"
                 )
         return {k: _json_copy(v, (*path, k), depth + 1) for k, v in item.items()}
     raise TypeError(
@@ -301,6 +323,8 @@ class Expression(Condition):
         ``ValueError`` (see :func:`_json_value`) for a value that is not JSON, and
         ``TypeError`` for a `message` that is not a string."""
         is_text = type(expression) is str
+        if is_text and _has_surrogate(expression):
+            raise ValueError(f"The expression {expression!r} has a lone surrogate")
         object.__setattr__(self, "_is_text", is_text)
         object.__setattr__(self, "compiled_expression_", None)
         self._store(
@@ -437,6 +461,8 @@ class PolicyNode(Policy):
                 raise TypeError(
                     f"A policy key must be a str, not {key!r}, a {type(key).__name__}"
                 )
+            if _has_surrogate(key):
+                raise ValueError(f"The policy key {key!r} has a lone surrogate")
         allow_all = bool(allow_all)
         if allow_all:
             items, conditions = [], ()
@@ -736,9 +762,10 @@ def _dict(policy_dict):
     return PolicyNode(children=policy_dict)
 
 
-class _InvalidPolicyKey(TypeError):
-    """A key of policy JSON that is not a str; its path is filled in by the parser
-    as the error leaves each level, and written only when shown."""
+class _InvalidPolicyKey(Exception):
+    """A key of policy JSON that is not a str, or has a lone surrogate; its path is
+    filled in by the parser as the error leaves each level, and written only when
+    shown."""
 
     def __init__(self, key):
         super().__init__(key)
@@ -747,15 +774,27 @@ class _InvalidPolicyKey(TypeError):
 
     def __str__(self):
         path = _path_text(("policy JSON", *reversed(self.path)))
+        if type(self.key) is str:
+            return f"{path} has the key {self.key!r}, which has a lone surrogate"
         return (
             f"{path} has the key {self.key!r}, a {type(self.key).__name__}, which is "
             "not a str"
         )
 
 
+class _PolicyKeyTypeError(_InvalidPolicyKey, TypeError):
+    pass
+
+
+class _PolicyKeyValueError(_InvalidPolicyKey, ValueError):
+    pass
+
+
 def _check_key(key):
     if type(key) is not str:
-        raise _InvalidPolicyKey(key)
+        raise _PolicyKeyTypeError(key)
+    if _has_surrogate(key):
+        raise _PolicyKeyValueError(key)
 
 
 def _parsed(items, parse):
@@ -938,7 +977,7 @@ def policy_from_condition(condition):
     """
     condition_value = condition.get("condition")
     message = condition.get("message")
-    if type(message) is not str:
+    if type(message) is not str or _has_surrogate(message):
         message = None  # As before messages, a message that is not a string is ignored.
     if isinstance(condition_value, dict) and "operator" in condition_value:
         return Operator(condition_value, message)
@@ -1115,8 +1154,8 @@ def _node_from_wire(wire, path):
             invalid(str(e))
     if type(wire) is not dict:
         invalid("expected an object")
-    if not all(type(key) is str for key in wire):
-        invalid("keys must be strings")
+    if not all(type(key) is str and not _has_surrogate(key) for key in wire):
+        invalid("keys must be strings, without lone surrogates")
     return PolicyNode(
         children={
             key: _node_from_wire(value, (*path, key)) for key, value in wire.items()

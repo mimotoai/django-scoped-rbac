@@ -546,3 +546,48 @@ def test_a_cyclic_settings_default_raises_when_resolved(monkeypatch, default):
 
     with deadline(5), pytest.raises(ValueError, match="more than 64 levels"):
         conf.policy_for_staff()
+
+
+LONE = "\ud800"
+PAIR_AS_CODE_POINTS = chr(0xD83D) + chr(0xDE00)  # Two code points, not U+1F600.
+
+
+@pytest.mark.parametrize("text", [LONE, "a" + "\udfff", PAIR_AS_CODE_POINTS], ids=repr)
+def test_strings_with_surrogates_are_not_json(text):
+    """JSON text cannot carry a lone surrogate (I-JSON), and its UTF-8 cannot
+    either."""
+    with pytest.raises(ValueError, match=r"configuration\['v'\]\[0\] .*surrogate"):
+        Operator({"operator": "o", "v": [text]})
+    with pytest.raises(ValueError, match=r"configuration has the key .*surrogate"):
+        Operator({"operator": "o", text: 1})
+    with pytest.raises(ValueError, match="expression .*surrogate"):
+        Expression(f"x == '{text}'")
+    with pytest.raises(ValueError, match="message .*surrogate"):
+        Expression("true", text)
+    with pytest.raises(ValueError, match="key .*surrogate"):
+        PolicyNode(children={text: policy.POLICY_TRUE})
+    with pytest.raises(ValueError, match=r"policy JSON\['c'\] has the key .*surrogate"):
+        policy_from_json({"c": {text: True}})
+    with pytest.raises(ValueError, match="Invalid policy wire format"):
+        RootPolicy.from_json({"c": {"a": {text: True}}})
+    with pytest.raises(ValueError, match="Invalid policy wire format"):
+        RootPolicy.from_json(
+            {
+                "c": {
+                    "a": {"r": {"conditions": [{"condition": "true", "message": text}]}}
+                }
+            }
+        )
+
+
+def test_policy_json_drops_a_message_with_a_surrogate():
+    assert policy_from_json({"condition": "true", "message": LONE}) == PolicyNode(
+        conditions=[Expression("true")]
+    )
+
+
+def test_characters_beyond_the_basic_plane_are_json():
+    condition = Expression("x == '\U0001f600'", "\U0001f600")
+
+    assert condition.message == "\U0001f600"
+    assert PolicyNode(children={"\U0001f600": policy.POLICY_TRUE})
