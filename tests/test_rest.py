@@ -174,7 +174,8 @@ def test_get_user_rbac_policy(superuser, editor_user):
     Given.http.force_authenticate(user=superuser.instance)
     When.get_user_rbac_policy()
     Then.http.status_code_is(200)
-    And.http.response_json_is({"*": {"*": {"*": True}}})
+    # Exactly: response_json_is would only check the keys given.
+    assert http_response.json() == {"*": {"*": {"*": True}}}
 
     # TODO more comprehensive testing
     context1_name = fake.pystr(min_chars=10, max_chars=20)
@@ -195,12 +196,11 @@ def test_get_user_rbac_policy(superuser, editor_user):
     role_in_context2_json = http_response.json()
     When.http.force_authenticate(user=editor_user.instance)
     And.get_user_rbac_policy()
-    Then.http.response_json_is(
-        {
-            context: wire_json_of_grants(role_in_context1_json["definition"])
-            for context in (context1_name, context2_name, SOME_CONTEXT)
-        }
-    )
+    Then.http.status_code_is(200)
+    assert http_response.json() == {
+        context: wire_json_of_grants(role_in_context1_json["definition"])
+        for context in (context1_name, context2_name, SOME_CONTEXT)
+    }
 
 
 @pytest.mark.django_db
@@ -213,7 +213,7 @@ def test_get_unauthenticated_user_policy():
         "http.GET": {"rbac.ExampleAccessControlledModel": True},
         "http.POST": {"rbac.ExampleAccessControlledModel": True},
     }
-    And.http.response_json_is({"": grants, SOME_CONTEXT: grants})
+    assert http_response.json() == {"": grants, SOME_CONTEXT: grants}
 
 
 @pytest.mark.django_db

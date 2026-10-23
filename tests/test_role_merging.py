@@ -250,3 +250,16 @@ def test_merging_roles_does_not_change_conditional_default_policies(
             )
         )
     ]
+
+
+@pytest.mark.django_db
+def test_the_staff_default_applies_to_staff_only(django_user_model):
+    staff = django_user_model.objects.create(username="staff", is_staff=True)
+    plain = django_user_model.objects.create(username="plain")
+    # Granted by tests.policy.policy_for_staff only.
+    staff_only = get("rbac.ExampleAccessControlledModel/list")
+
+    assert policy_for_user(staff).should_allow(staff_only, DEFAULT_CONTEXT)
+    assert policy_for_user(staff).should_allow(staff_only, SOME_CONTEXT)
+    for rbac_context in (DEFAULT_CONTEXT, SOME_CONTEXT):
+        assert not policy_for_user(plain).should_allow(staff_only, rbac_context)
