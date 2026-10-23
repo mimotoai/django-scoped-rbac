@@ -340,3 +340,78 @@ def test_numbers_are_stored_as_javascript_reads_them(value, stored):
 def test_true_is_not_the_number_one():
     assert Operator({"operator": "o", "v": True}) != Operator({"operator": "o", "v": 1})
     assert type(Operator({"operator": "o", "v": True}).configuration["v"]) is bool
+
+
+class Text2(str):
+    """A str subclass that equals every string."""
+
+    def __eq__(self, other):
+        return True
+
+    def __hash__(self):
+        return hash("b")
+
+
+@pytest.mark.parametrize("key", [7, None, True, 2.0, Text("x"), Text2("x")], ids=repr)
+def test_policy_keys_must_be_strings(key):
+    with pytest.raises(TypeError, match="key"):
+        PolicyNode(children={key: policy.POLICY_TRUE})
+    with pytest.raises(TypeError, match="key"):
+        RootPolicy().add_policy_for_context(policy.POLICY_TRUE, key)
+
+
+@pytest.mark.parametrize(
+    "json_policy, path",
+    [
+        ({7: True}, r"policy JSON has the key 7"),
+        ({"c": {None: True}}, r"policy JSON\['c'\] has the key None"),
+        ({"c": {"a": {True: True}}}, r"policy JSON\['c'\]\['a'\] has the key True"),
+        ([{"c": {Text("a"): "true"}}], r"policy JSON\[0\]\['c'\] has the key 'a'"),
+    ],
+    ids=repr,
+)
+def test_policy_json_keys_must_be_strings(json_policy, path):
+    with pytest.raises(TypeError, match=path):
+        policy_from_json(json_policy)
+
+
+def test_deprecated_constructors_take_string_keys_only():
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        with pytest.raises(TypeError, match="key"):
+            policy.PolicySet(1)
+        with pytest.raises(TypeError, match="key"):
+            policy.PolicyDict({1: policy.POLICY_TRUE})
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        {Text("c"): {"a": {"r": True}}},
+        {"c": {Text2("a"): {"r": True}}},
+        {"c": {"a": {"r": {"conditions": [{"condition": Text("true")}]}}}},
+        {
+            "c": {
+                "a": {
+                    "r": {"conditions": [{"condition": "true", "message": Text("m")}]}
+                }
+            }
+        },
+        {"c": {"a": {"r": {"conditions": [{"condition": {"operator": Text("o")}}]}}}},
+        {
+            "c": {
+                "a": {"r": {"conditions": [{"condition": {"operator": "o", "v": {1}}}]}}
+            }
+        },
+        {"c": {"a": {"r": {"conditions": [{"invalid": [{1}], "kind": "cel"}]}}}},
+        {"c": {"a": {"r": {"conditions": ({"condition": "true"},)}}}},
+        {"c": {"a": {"r": collections.OrderedDict(conditions=[])}}},
+        collections.OrderedDict(c={"a": {"r": True}}),
+    ],
+    ids=repr,
+)
+def test_from_json_rejects_python_values_json_never_produces(wire):
+    with pytest.raises(ValueError, match="Invalid policy wire format"):
+        RootPolicy.from_json(wire)

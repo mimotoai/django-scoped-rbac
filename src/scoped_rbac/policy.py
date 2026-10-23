@@ -426,6 +426,11 @@ class PolicyNode(Policy):
     __slots__ = ("allow_all", "children", "conditions", "_condition_identities")
 
     def __init__(self, allow_all=False, children=None, conditions=()):
+        for key in children or {}:
+            if type(key) is not str:
+                raise TypeError(
+                    f"A policy key must be a str, not {key!r}, a {type(key).__name__}"
+                )
         allow_all = bool(allow_all)
         if allow_all:
             children, conditions = {}, ()
@@ -603,28 +608,40 @@ def condition_from_json(json_condition):
     configuration>, "message": <string>}`` (the message is optional), or for an
     invalid condition's ``{"invalid": ..., "kind": ..., "message": ...}`` (see
     :meth:`Condition.to_json`). Raises ``ValueError`` for anything else."""
-    if isinstance(json_condition, dict) and isinstance(
-        json_condition.get("message", ""), str
+    try:
+        condition = _condition_from_json(json_condition)
+    except (TypeError, ValueError):  # A value that is not JSON.
+        condition = None
+    if condition is None:
+        raise ValueError(f"Invalid condition {json_condition!r}")
+    return condition
+
+
+def _condition_from_json(json_condition):
+    if (
+        type(json_condition) is not dict
+        or type(json_condition.get("message", "")) is not str
     ):
-        message = json_condition.get("message")
-        keys = set(json_condition) - {"message"}
-        if keys == {"condition"}:
-            value = json_condition["condition"]
-            if isinstance(value, str):
-                return Expression(value, message)
-            if isinstance(value, dict) and isinstance(value.get("operator"), str):
-                return Operator(value, message)
-        if keys == {"invalid", "kind"}:
-            value, kind = json_condition["invalid"], json_condition["kind"]
-            if kind == Expression.kind:
-                condition = Expression(value, message)
-            elif kind == Operator.kind and isinstance(value, dict):
-                condition = Operator(value, message)
-            else:
-                condition = None
-            if condition is not None and not condition.is_valid:
-                return condition
-    raise ValueError(f"Invalid condition {json_condition!r}")
+        return None
+    message = json_condition.get("message")
+    keys = set(json_condition) - {"message"}
+    if keys == {"condition"}:
+        value = json_condition["condition"]
+        if type(value) is str:
+            return Expression(value, message)
+        if type(value) is dict and type(value.get("operator")) is str:
+            return Operator(value, message)
+    if keys == {"invalid", "kind"}:
+        value, kind = json_condition["invalid"], json_condition["kind"]
+        if kind == Expression.kind and type(kind) is str:
+            condition = Expression(value, message)
+        elif kind == Operator.kind and type(kind) is str and type(value) is dict:
+            condition = Operator(value, message)
+        else:
+            return None
+        if not condition.is_valid:
+            return condition
+    return None
 
 
 # Deprecated constructors of the node classes before 0.10. Each returns the
@@ -711,8 +728,28 @@ def _dict(policy_dict):
     return PolicyNode(children=policy_dict)
 
 
+def _check_policy_json_keys(json_policy):
+    """Raise ``TypeError`` for a dict in `json_policy` with a key that is not a
+    str (exactly), naming its place."""
+    pending = [(json_policy, ("policy JSON",))]
+    while pending:
+        item, path = pending.pop()
+        if type(item) is dict:
+            for key, value in item.items():
+                if type(key) is not str:
+                    raise TypeError(
+                        f"{_path_text(path)} has the key {key!r}, a "
+                        f"{type(key).__name__}, which is not a str"
+                    )
+                pending.append((value, (*path, key)))
+        elif type(item) is list or type(item) is tuple:
+            pending.extend((value, (*path, index)) for index, value in enumerate(item))
+
+
 def policy_from_json(json_policy):
-    """Build a complete policy for a RBAC context"""
+    """Build a complete policy for a RBAC context. Raises ``TypeError`` for a key
+    that is not a str."""
+    _check_policy_json_keys(json_policy)
     if isinstance(json_policy, bool):
         return policy_from_bool(json_policy)
     elif isinstance(json_policy, str):
@@ -1029,9 +1066,9 @@ def _node_from_wire(wire, path):
     if len(path) == WIRE_DEPTH:
         if wire is True:
             return POLICY_TRUE
-        if not (isinstance(wire, dict) and set(wire) == {"conditions"}):
+        if not (type(wire) is dict and set(wire) == {"conditions"}):
             invalid('a leaf must be true or {"conditions": [...]}')
-        if not isinstance(wire["conditions"], list):
+        if type(wire["conditions"]) is not list:
             invalid("conditions must be a list")
         try:
             return PolicyNode(
@@ -1039,9 +1076,9 @@ def _node_from_wire(wire, path):
             )
         except ValueError as e:
             invalid(str(e))
-    if not isinstance(wire, dict):
+    if type(wire) is not dict:
         invalid("expected an object")
-    if not all(isinstance(key, str) for key in wire):
+    if not all(type(key) is str for key in wire):
         invalid("keys must be strings")
     return PolicyNode(
         children={
