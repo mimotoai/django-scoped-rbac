@@ -11,12 +11,11 @@ ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_TRUE)
 
 def _default_policies(default_policy):
     """The policies a settings default adds: itself, and the grants under each of
-    its contexts in `SOME_CONTEXT`. Only those are copied: a top-level condition
-    or allow-all, or a grant in any context, already applies in SOME_CONTEXT."""
+    its contexts (including "*", any context) in `SOME_CONTEXT`, as 0.9.2 did. A
+    top-level condition or allow-all is not copied: it already applies there."""
     yield default_policy
-    for context, p in policy.as_node(default_policy).children.items():
-        if context != policy.ANY:
-            yield policy.PolicyNode(children={SOME_CONTEXT: p})
+    for p in policy.as_node(default_policy).children.values():
+        yield policy.PolicyNode(children={SOME_CONTEXT: p})
 
 
 def _assignment_policies(role_policy, context):

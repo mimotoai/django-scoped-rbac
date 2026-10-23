@@ -176,8 +176,8 @@ WILDCARD_CASES = [
     },
     {
         "name": "any_context_default",
-        "description": 'A "*" context is not copied to __SOME_CONTEXT__, which it '
-        "already matches.",
+        "description": 'A default\'s "*" context is copied to __SOME_CONTEXT__ like '
+        "any other.",
         "defaults": [{"*": {GET: [THING]}, "c1": {DELETE: [THING]}}],
         "probes": THING_PROBES + grid(["*"], [GET, DELETE], [THING], [{}]),
     },

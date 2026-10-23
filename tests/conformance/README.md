@@ -56,8 +56,8 @@ As the server builds a user's policy:
 
 1. Start with the empty policy.
 2. For each default, in order: merge it at the top level, then merge each of its
-   context-level entries, except a `"*"` context, under the context
-   `"__SOME_CONTEXT__"`. (A default's own top-level conditions are not copied.)
+   context-level entries, in order and including a `"*"` context, under the
+   context `"__SOME_CONTEXT__"`. (A default's own top-level conditions are not copied.)
 3. For each assignment, in order: merge the role definition under its context, then
    under `"__SOME_CONTEXT__"`.
 

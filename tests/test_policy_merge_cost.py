@@ -175,16 +175,14 @@ def masters_sequential_build(defaults, assignments):
     `add_policy_for_context` only, so that it does not use the code under test.
 
     Each default is added, then each of its contexts' grants in SOME_CONTEXT, and
-    each role in its context and then in SOME_CONTEXT. The deliberate differences
-    from 0.9.2: a default's grants in "*" (any context) are not copied (it already
-    applies in SOME_CONTEXT), and a default that is only a set of contexts is
-    copied like any other (0.9.2 copied nothing for one)."""
+    each role in its context and then in SOME_CONTEXT. The one deliberate
+    difference from 0.9.2: a default that is only a set of contexts is copied like
+    any other (0.9.2 copied nothing for one)."""
     root = RootPolicy()
     for default in defaults:
         root.add_policy(default)
-        for context, grants in policy.as_node(default).children.items():
-            if context != policy.ANY:
-                root.add_policy_for_context(grants, SOME_CONTEXT)
+        for grants in policy.as_node(default).children.values():
+            root.add_policy_for_context(grants, SOME_CONTEXT)
     for role, context in assignments:
         root.add_policy_for_context(role, context)
         root.add_policy_for_context(role, SOME_CONTEXT)

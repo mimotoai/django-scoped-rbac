@@ -114,7 +114,9 @@ def test_get_contexts_for_any_context_is_unrestricted():
     assert root.get_contexts_for(GET_THING) is None
 
 
-def test_sum_policies_does_not_copy_any_context():
+def test_sum_policies_copies_any_context_too():
+    """As 0.9.2 did, so that, e.g., a default allowing everything in "*" allows
+    in SOME_CONTEXT before any other grant there is evaluated."""
     total = RootPolicy()
 
     sum_policies(
@@ -122,7 +124,9 @@ def test_sum_policies_does_not_copy_any_context():
     )
 
     assert set(total.policy.children) == {"*", "ctx1", SOME_CONTEXT}
-    assert total.policy.children[SOME_CONTEXT] == policy_from_json({"PUT": ["Thing"]})
+    assert total.policy.children[SOME_CONTEXT] == policy_from_json(
+        {"GET": ["Thing"], "PUT": ["Thing"]}
+    )
     assert total.should_allow(GET_THING, SOME_CONTEXT) is True
 
 

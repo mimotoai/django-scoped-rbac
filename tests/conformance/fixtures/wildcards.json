@@ -204,7 +204,7 @@
     },
     {
       "name": "any_context_default",
-      "description": "A \"*\" context is not copied to __SOME_CONTEXT__, which it already matches.",
+      "description": "A default's \"*\" context is copied to __SOME_CONTEXT__ like any other.",
       "defaults": [
         {
           "*": {
@@ -227,6 +227,9 @@
         },
         "__SOME_CONTEXT__": {
           "http.DELETE": {
+            "app.Thing": true
+          },
+          "http.GET": {
             "app.Thing": true
           }
         },
