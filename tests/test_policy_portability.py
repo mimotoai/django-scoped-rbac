@@ -150,20 +150,64 @@ def test_the_configuration_is_copied():
     assert condition.configuration == {"operator": "o", "v": [1]}
 
 
-def test_deep_values_are_checked_quickly_without_recursion():
-    deep = []
-    for _ in range(200_000):
-        deep = [deep]
+def nested(levels):
+    """`levels` lists, one in another."""
+    value = []
+    for _ in range(levels - 1):
+        value = [value]
+    return value
+
+
+def test_values_are_nested_at_most_64_deep():
+    # The configuration is the first level.
+    assert Operator({"operator": "o", "v": nested(63)}).configuration["v"] == nested(63)
+    assert Expression(nested(64)).expression == nested(64)
+    with pytest.raises(
+        ValueError, match=r"configuration\['v'\](\[0\]){63} is nested more"
+    ):
+        Operator({"operator": "o", "v": nested(64)})
+    with pytest.raises(ValueError, match="more than 64 levels"):
+        Expression(nested(65))
+
+
+def test_a_very_deep_value_is_rejected_quickly():
     start = time.process_time()
 
-    a, b = (
-        Operator({"operator": "o", "v": deep}),
-        Operator({"operator": "o", "v": deep}),
+    with pytest.raises(ValueError, match="more than 64 levels"):
+        Operator({"operator": "o", "v": nested(200_000)})
+
+    assert time.process_time() - start < 1
+
+
+IDENTITY_VALUES = [
+    [1, 23],
+    [12, 3],
+    {"x": 1, "y": 2},
+    {"x:1,y": 2},
+    {"b": [1.5, None, True, 'é"\\\n\u2028', {}], "a": {"z": [], "a": 0}},
+]
+
+
+@pytest.mark.parametrize("value", IDENTITY_VALUES, ids=repr)
+def test_identity_text_is_compact_sorted_json(value):
+    configuration = {"operator": "o", "v": value}
+
+    assert Operator(configuration).identity[2] == json.dumps(
+        configuration, sort_keys=True, separators=(",", ":")
     )
 
-    assert a == b
-    assert len(PolicyNode(conditions=[a, b]).conditions) == 1
-    assert time.process_time() - start < 10
+
+@pytest.mark.parametrize(
+    "a, b", [([1, 23], [12, 3]), ({"x": 1, "y": 2}, {"x:1,y": 2})], ids=repr
+)
+def test_values_that_print_alike_without_delimiters_are_different_conditions(a, b):
+    first = Operator({"operator": "o", "v": a})
+    second = Operator({"operator": "o", "v": b})
+
+    merged = PolicyNode(conditions=[first]).sum_with(PolicyNode(conditions=[second]))
+
+    assert first != second
+    assert merged.conditions == (first, second)
 
 
 def test_identity_is_the_json_value_not_the_object():

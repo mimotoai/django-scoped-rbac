@@ -193,20 +193,18 @@ def _message(message):
     return message
 
 
-_DONE = object()
-
 MAX_SAFE_INTEGER = 2**53 - 1
 """The largest integer a condition may hold: JavaScript numbers are exact only up
 to it (I-JSON, RFC 7493)."""
 
+MAX_DEPTH = 64
+"""The most levels of lists and objects a condition's value may have (an operator
+configuration being the first)."""
+
 
 def _path_text(path):
-    """The text of a `path` built by :func:`_json_value`: (parent, key) pairs."""
-    keys = []
-    while isinstance(path, tuple):
-        path, key = path
-        keys.append(f"[{key!r}]")
-    return path + "".join(reversed(keys))
+    """The text of a `path`: a name, then keys and indexes."""
+    return path[0] + "".join(f"[{key!r}]" for key in path[1:])
 
 
 def _json_value(value, name):
@@ -216,89 +214,55 @@ def _json_value(value, name):
     within ±(2**53 - 1), and an integral float within that range is stored as an
     int (1.0 as 1, -0.0 as 0). Raises ``TypeError`` for any other type (exact
     types: e.g. neither a str subclass nor a lazy translation string is a string)
-    and ``ValueError`` for a float that is not finite, an int out of range or a
-    value that contains itself. Iterative, so a deep value does not overflow the
-    stack."""
-    result = [None]
-    enclosing = set()  # The ids of the lists and dicts being copied.
-    pending = [(value, name, result, 0)]
-    while pending:
-        item, path, target, key = pending.pop()
-        if item is _DONE:
-            enclosing.discard(path)
-            continue
-        kind = type(item)
-        if item is None or kind is bool or kind is str:
-            target[key] = item
-        elif kind is int:
-            if not -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
-                raise ValueError(
-                    f"{_path_text(path)} is outside the I-JSON range of integers, "
-                    "±(2**53 - 1)"
-                )
-            target[key] = item
-        elif kind is float:
-            if not math.isfinite(item):
-                raise ValueError(f"{_path_text(path)} is {item}, which is not JSON")
-            if item.is_integer() and -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
-                item = int(item)  # As JavaScript reads it: 1.0 is 1, -0.0 is 0.
-            target[key] = item
-        elif kind is list or kind is tuple or kind is dict:
-            if id(item) in enclosing:
-                raise ValueError(f"{_path_text(path)} contains itself")
-            enclosing.add(id(item))
-            pending.append((_DONE, id(item), None, None))
-            if kind is dict:
-                copied = {}
-                for k, v in item.items():
-                    if type(k) is not str:
-                        raise TypeError(
-                            f"{_path_text(path)} has the key {k!r}, a "
-                            f"{type(k).__name__}, which is not a str"
-                        )
-                    copied[k] = None
-                    pending.append((v, (path, k), copied, k))
-            else:
-                copied = [None] * len(item)
-                for index, v in enumerate(item):
-                    pending.append((v, (path, index), copied, index))
-            target[key] = copied
-        else:
-            raise TypeError(
-                f"{_path_text(path)} is a {kind.__name__}, which is not a JSON value"
+    and ``ValueError`` for a float that is not finite, an int out of range or
+    lists and objects nested more than :data:`MAX_DEPTH` levels deep (as is a
+    value that contains itself)."""
+    return _json_copy(value, (name,), 0)
+
+
+def _json_copy(item, path, depth):
+    kind = type(item)
+    if item is None or kind is bool or kind is str:
+        return item
+    if kind is int:
+        if not -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
+            raise ValueError(
+                f"{_path_text(path)} is outside the I-JSON range of integers, "
+                "±(2**53 - 1)"
             )
-    return result[0]
+        return item
+    if kind is float:
+        if not math.isfinite(item):
+            raise ValueError(f"{_path_text(path)} is {item}, which is not JSON")
+        if item.is_integer() and -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
+            return int(item)  # As JavaScript reads it: 1.0 is 1, -0.0 is 0.
+        return item
+    if kind is list or kind is tuple or kind is dict:
+        if depth == MAX_DEPTH:
+            raise ValueError(
+                f"{_path_text(path)} is nested more than {MAX_DEPTH} levels deep (or "
+                "contains itself)"
+            )
+        if kind is not dict:
+            return [
+                _json_copy(v, (*path, index), depth + 1) for index, v in enumerate(item)
+            ]
+        for k in item:
+            if type(k) is not str:
+                raise TypeError(
+                    f"{_path_text(path)} has the key {k!r}, a {type(k).__name__}, "
+                    "which is not a str"
+                )
+        return {k: _json_copy(v, (*path, k), depth + 1) for k, v in item.items()}
+    raise TypeError(
+        f"{_path_text(path)} is a {kind.__name__}, which is not a JSON value"
+    )
 
 
 def _canonical_json(value):
-    """The JSON text of `value` (as made by :func:`_json_value`) with sorted keys
-    and no spaces, as ``json.dumps(value, sort_keys=True, separators=(",", ":"))``
-    writes it. Iterative, so a deep value does not overflow the stack."""
-    parts = []
-    pending = [(False, value)]
-    while pending:
-        is_text, item = pending.pop()
-        if is_text:
-            parts.append(item)
-        elif type(item) is list:
-            parts.append("[")
-            pending.append((True, "]"))
-            for index in range(len(item) - 1, -1, -1):
-                pending.append((False, item[index]))
-                if index:
-                    pending.append((True, ","))
-        elif type(item) is dict:
-            parts.append("{")
-            pending.append((True, "}"))
-            keys = sorted(item)
-            for position in range(len(keys) - 1, -1, -1):
-                pending.append((False, item[keys[position]]))
-                pending.append((True, json.dumps(keys[position]) + ":"))
-                if position:
-                    pending.append((True, ","))
-        else:
-            parts.append(json.dumps(item))
-    return "".join(parts)
+    """The JSON text of `value` (as made by :func:`_json_value`), with sorted keys,
+    no spaces and only ASCII characters."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def _condition_parts(json_condition, value_type):
