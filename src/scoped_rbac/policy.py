@@ -721,6 +721,8 @@ def CompoundPolicy(policy_dict=None, policy_set=None, expressions=None):
 
 
 def _set(*keys):
+    for key in keys:  # Each, before a dict can merge keys equal to it.
+        _check_key(key)
     return PolicyNode(children={key: POLICY_TRUE for key in keys})
 
 
@@ -728,28 +730,57 @@ def _dict(policy_dict):
     return PolicyNode(children=policy_dict)
 
 
-def _check_policy_json_keys(json_policy):
-    """Raise ``TypeError`` for a dict in `json_policy` with a key that is not a
-    str (exactly), naming its place."""
-    pending = [(json_policy, ("policy JSON",))]
-    while pending:
-        item, path = pending.pop()
-        if type(item) is dict:
-            for key, value in item.items():
-                if type(key) is not str:
-                    raise TypeError(
-                        f"{_path_text(path)} has the key {key!r}, a "
-                        f"{type(key).__name__}, which is not a str"
-                    )
-                pending.append((value, (*path, key)))
-        elif type(item) is list or type(item) is tuple:
-            pending.extend((value, (*path, index)) for index, value in enumerate(item))
+class _InvalidPolicyKey(TypeError):
+    """A key of policy JSON that is not a str; its path is filled in by the parser
+    as the error leaves each level, and written only when shown."""
+
+    def __init__(self, key):
+        super().__init__(key)
+        self.key = key
+        self.path = []  # From the innermost level out.
+
+    def __str__(self):
+        path = _path_text(("policy JSON", *reversed(self.path)))
+        return (
+            f"{path} has the key {self.key!r}, a {type(self.key).__name__}, which is "
+            "not a str"
+        )
+
+
+def _check_key(key):
+    if type(key) is not str:
+        raise _InvalidPolicyKey(key)
+
+
+def _parsed(items, parse):
+    """{key: parse(value)} for the (key, value) `items` of policy JSON, checking
+    each key."""
+    parsed = {}
+    for key, value in items:
+        _check_key(key)
+        try:
+            parsed[key] = parse(value)
+        except _InvalidPolicyKey as e:
+            e.path.append(key)
+            raise
+    return parsed
+
+
+def _parsed_list(items, parse):
+    """The merge of parse(item) for the `items` of a list in policy JSON."""
+    parsed = []
+    for index, item in enumerate(items):
+        try:
+            parsed.append(parse(item))
+        except _InvalidPolicyKey as e:
+            e.path.append(index)
+            raise
+    return _merged(parsed)
 
 
 def policy_from_json(json_policy):
     """Build a complete policy for a RBAC context. Raises ``TypeError`` for a key
     that is not a str."""
-    _check_policy_json_keys(json_policy)
     if isinstance(json_policy, bool):
         return policy_from_bool(json_policy)
     elif isinstance(json_policy, str):
@@ -759,9 +790,7 @@ def policy_from_json(json_policy):
     elif isinstance(json_policy, dict) and "condition" in json_policy:
         return as_node(policy_from_condition(json_policy))
     elif isinstance(json_policy, dict):
-        return _dict(
-            {key: action_policy_from_json(value) for key, value in json_policy.items()}
-        )
+        return _dict(_parsed(json_policy.items(), action_policy_from_json))
     else:
         raise Exception(f"Invalid policy content {json_policy}")
 
@@ -805,7 +834,7 @@ def policy_from_action_policy_list(policy_list):
         else:
             return policy_from_action_condition(x)
 
-    return _merged([as_policy(p) for p in policy_list])
+    return _parsed_list(policy_list, as_policy)
 
 
 def policy_from_action_policy_dict(policy_dict):
@@ -829,7 +858,7 @@ def policy_from_action_policy_dict(policy_dict):
         else:
             raise Exception(f"Invalid action policy dictionary value {x}")
 
-    return _dict({key: as_policy(value) for key, value in policy_dict.items()})
+    return _dict(_parsed(policy_dict.items(), as_policy))
 
 
 def policy_from_action_condition(action_condition):
@@ -844,7 +873,7 @@ def policy_from_action_condition(action_condition):
             return policy_from_condition(value)
         return Expression(value)
 
-    return _dict({key: as_condition(value) for key, value in action_condition.items()})
+    return _dict(_parsed(action_condition.items(), as_condition))
 
 
 def policy_from_resource_policy_list(policy_list):
@@ -860,7 +889,7 @@ def policy_from_resource_policy_list(policy_list):
         else:
             return policy_from_resource_condition(x)
 
-    return _merged([as_policy(p) for p in policy_list])
+    return _parsed_list(policy_list, as_policy)
 
 
 def policy_from_resource_policy_dict(policy_dict):
@@ -876,7 +905,7 @@ def policy_from_resource_policy_dict(policy_dict):
         else:
             return Expression(x)
 
-    return _dict({key: as_policy(value) for key, value in policy_dict.items()})
+    return _dict(_parsed(policy_dict.items(), as_policy))
 
 
 def policy_from_resource_condition(resource_condition):

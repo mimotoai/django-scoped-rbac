@@ -26,6 +26,8 @@ from scoped_rbac.policy import (
     policy_from_json,
 )
 
+from .deadline import deadline
+
 
 class Color(enum.IntEnum):
     ONE = 1
@@ -377,7 +379,13 @@ def test_policy_keys_must_be_strings(key):
         ({7: True}, r"policy JSON has the key 7"),
         ({"c": {None: True}}, r"policy JSON\['c'\] has the key None"),
         ({"c": {"a": {True: True}}}, r"policy JSON\['c'\]\['a'\] has the key True"),
-        ([{"c": {Text("a"): "true"}}], r"policy JSON\[0\]\['c'\] has the key 'a'"),
+        (["c", Text("a")], r"policy JSON\[1\] has the key 'a', a Text"),
+        (
+            {"c": {"a": ["r", Text("x")]}},
+            r"policy JSON\['c'\]\['a'\]\[1\] has the key 'x', a Text",
+        ),
+        # A condition's value is checked as a value.
+        ([{"c": {Text("a"): "true"}}], r"expression has the key 'a', a Text"),
     ],
     ids=repr,
 )
@@ -494,3 +502,47 @@ def test_policy_json_drops_a_message_that_is_not_a_str(json_policy, message):
         conditions.extend(node.conditions)
         pending.extend(node.children.values())
     assert conditions == [Expression("true")]
+
+
+def cyclic_condition():
+    value = []
+    value.append(value)
+    return value
+
+
+def cyclic_structure():
+    structure = {}
+    structure["A"] = structure
+    return structure
+
+
+@pytest.mark.parametrize(
+    "json_policy",
+    [
+        lambda: {"c1": {"a": {"r": {"condition": cyclic_condition()}}}},
+        lambda: {"a": {"r": {"condition": {"operator": "o", "v": cyclic_condition()}}}},
+        lambda: [{"a": cyclic_condition()}],
+        cyclic_structure,
+    ],
+    ids=["condition", "operator", "list-form", "structure"],
+)
+def test_a_cyclic_policy_json_raises_quickly(json_policy):
+    with deadline(5), pytest.raises(ValueError, match="more than 64 levels"):
+        policy_from_json(json_policy())
+
+
+@pytest.mark.parametrize(
+    "default",
+    [
+        {"c1": {"a": {"r": cyclic_condition()}}},
+        lambda: {"c1": {"a": {"r": cyclic_condition()}}},
+    ],
+    ids=["dict", "callable"],
+)
+def test_a_cyclic_settings_default_raises_when_resolved(monkeypatch, default):
+    monkeypatch.setattr(
+        conf, "RESOLVED_SETTINGS", conf.Settings([{"POLICY_FOR_STAFF": default}])
+    )
+
+    with deadline(5), pytest.raises(ValueError, match="more than 64 levels"):
+        conf.policy_for_staff()

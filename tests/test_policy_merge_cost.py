@@ -23,10 +23,12 @@ import itertools
 import random
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from scoped_rbac import permissions, policy
+from scoped_rbac.models import Role
 from scoped_rbac.permissions import build_policy, policy_for, sum_policies
 from scoped_rbac.policy import (
     Condition,
@@ -37,6 +39,7 @@ from scoped_rbac.policy import (
 )
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
+from .deadline import deadline
 from .helpers import assign, make_role
 from .test_policy_merge_properties import POLICIES as POOL
 from .test_policy_merge_properties import TRIPLE_POLICIES
@@ -426,3 +429,50 @@ def test_time_is_linear_including_copies_in_c(case):
     small, large = cpu_seconds(TIMED[case](5_000)), cpu_seconds(TIMED[case](40_000))
 
     assert large <= 20 * small, (small, large)
+
+
+def deep_and_wide(depth, leaves):
+    """A role whose condition value is `depth` lists, one in another, the innermost
+    holding `leaves` numbers (a body a role creator could POST)."""
+    value = [0] * leaves
+    for _ in range(depth - 1):
+        value = [value]
+    return {"http.GET": {"app.Thing": {"condition": value}}}
+
+
+@pytest.mark.django_db
+def test_a_deep_and_wide_role_fails_fast_in_policy_for(user, monkeypatch, rf):
+    """Building a user's policy reads a role's values only to the depth limit, so
+    the work does not grow with a value nested beyond it."""
+
+    def work(depth, leaves):
+        role = Role(id=1, definition=deep_and_wide(depth, leaves))
+        assignments = [SimpleNamespace(role=role, rbac_context="c1")]
+
+        class Assignments(list):
+            def prefetch_related(self, *names):
+                return self
+
+            def all(self):
+                return self
+
+        monkeypatch.setattr(
+            permissions,
+            "RoleAssignment",
+            SimpleNamespace(
+                objects=SimpleNamespace(filter=lambda **kw: Assignments(assignments))
+            ),
+        )
+        request = rf.get("/")
+        request.user = user
+
+        def build():
+            with deadline(30), pytest.raises(ValueError, match="more than 64 levels"):
+                policy_for(request)
+
+        return bytecodes(build)
+
+    bytecodes(lambda: None)
+    small, large = work(2_000, 20_000), work(16_000, 160_000)
+
+    assert large <= 2 * small, (small, large)
