@@ -38,6 +38,8 @@ def typed(v, **extra):
         (Operator(typed(1), "m1"), Operator(typed(1))),
         (Expression("a == 1", "m"), Expression("a == 1")),
         (Expression("a == 1"), Operator({"operator": "a == 1"})),
+        # The same JSON value as a CEL expression (invalid) and as an operator.
+        (Expression({"operator": "istrue"}), Operator({"operator": "istrue"})),
     ],
     ids=repr,
 )
@@ -153,3 +155,29 @@ class TestConditionObjects:
 
         assert top == PolicyNode(conditions=[Expression("true")])
         assert under_type == policy_from_json({"GET": {"T": {"condition": "true"}}})
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_same_value_as_an_expression_and_as_an_operator_are_both_kept(
+    reverse, monkeypatch
+):
+    monkeypatch.setattr(policy, "operators", lambda: {"istrue": lambda r, c: False})
+    # The list form takes an object as a CEL expression (invalid; issue #17).
+    as_expression = {"GET": [{"Thing": {"operator": "istrue"}}]}
+    as_operator = {"GET": {"Thing": [{"operator": "istrue"}]}}
+    roles = [as_operator, as_expression]
+    if reverse:
+        roles.reverse()
+    root = RootPolicy()
+    for role in roles:
+        root.add_json_policy_for_context(role, "c")
+
+    leaf = root.to_json()["c"]["GET"]["Thing"]["conditions"]
+
+    assert sorted(leaf, key=json.dumps) == [
+        {"condition": {"operator": "istrue"}},
+        {"invalid": {"operator": "istrue"}, "kind": "cel"},
+    ]
+    # As in 0.9.2, the invalid expression raises when it is evaluated.
+    with pytest.raises(TypeError):
+        root.evaluate(Permission("GET", "Thing"), "c", {})
