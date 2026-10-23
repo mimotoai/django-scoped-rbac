@@ -18,8 +18,8 @@ new *Policies* documentation page.
   ``Expression``/``Operator``, the new ``Condition`` base class). ``sum_with``
   returns a new node: allow-all is or-ed, children are merged key by key, and
   conditions are concatenated left then right without exact duplicates (the same
-  class and kind, the same JSON value, JSON types included but not key order, and
-  the same message).
+  class and kind, the same JSON value, by value for numbers but not for other
+  JSON types, and not by key order, and the same message).
   ``policy_from_json`` returns a ``PolicyNode`` for every input.
 * Three-valued evaluation: ``Decision`` (``ALLOWED``, ``DENIED``,
   ``UNDETERMINED``), ``evaluate(*keys, resource=None)`` on policies and
@@ -40,7 +40,9 @@ new *Policies* documentation page.
   it). Any other object there is still taken as a CEL expression, which raises
   when evaluated.
 * Policy JSON: the key ``"*"`` matches any context, action or resource type at its
-  level (``{"http.GET": {"*": true}}`` is ``{"http.GET": true}``).
+  level (``{"http.GET": {"*": true}}`` is ``{"http.GET": true}``). A settings
+  default's grants in ``"*"`` are also granted in ``__SOME_CONTEXT__``, like its
+  other context grants, as in 0.9.2.
 * ``RootPolicy.from_json``, reading the ``/policy`` wire format back into a policy
   that evaluates and explains every request as the original, for clients and
   tests. (Its GET list filtering may differ in either direction: top-level
@@ -95,9 +97,22 @@ new *Policies* documentation page.
   ``list``, ``str``, ``int``, finite ``float``, ``bool`` and ``None`` raises
   ``TypeError`` or ``ValueError`` when the condition is made, naming the
   offending value (0.9.2 accepted any value, and some, such as ``bytes``, behaved
-  differently on the server and in a client). Tuples are stored as lists, and an
-  operator's configuration is copied. A CEL expression that is a JSON value but
-  not a string is still kept as an invalid condition.
+  differently on the server and in a client). Numbers follow I-JSON: an ``int``
+  must be within ±(2**53 − 1), and an integral ``float`` within that range is
+  stored as an ``int``. Values are nested at most 64 levels deep. Tuples are
+  stored as lists. A CEL expression that is a JSON value but not a string is
+  still kept as an invalid condition. Policy keys (contexts, actions, resource
+  types) must be ``str``. A message in policy JSON that is not exactly a ``str``
+  is ignored.
+* Conditions are immutable: their attributes cannot be assigned, and their
+  ``expression``, ``configuration``, ``condition_json()``, ``to_json()``,
+  ``explain()`` results and the configuration an operator function is called
+  with are fresh copies, so changing them changes no decision. An
+  ``Operator``'s configuration that is not a ``dict`` is named by its type in the
+  error.
+* ``RootPolicy.from_json`` raises ``ValueError`` for any input that is not in the
+  wire format, including Python values that JSON never produces (such as ``str``
+  subclasses).
 * Only ``PolicyNode``, ``Expression`` and ``Operator`` can be merged; any other
   ``Policy`` subclass raises ``NotImplementedError``.
 * A condition the grammar does not allow, such as ``{"condition": 42}`` (issue

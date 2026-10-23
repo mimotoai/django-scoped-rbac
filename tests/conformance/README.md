@@ -105,6 +105,14 @@ result is `undetermined`; otherwise a truthy result is `allowed` and a falsy one
 
 Either form may have a `"message"` string, which is part of the condition.
 
+Values follow I-JSON (RFC 7493): integers are within ±(2**53 − 1), an integral
+number is written as an integer (`1`, not `1.0`; `0`, not `-0.0`), and values have
+at most 64 levels of arrays and objects (an operator configuration being the
+first). Operators must treat numbers by value and must not depend on the order of
+an object's keys: conditions that differ only in those are the same condition (the
+Python engine keeps one). A wire document never has duplicate keys in an object;
+what a reader does with one is undefined.
+
 `{"invalid": <value>, "kind": "cel" | "operator"}` (with an optional `"message"`):
 a condition the policy JSON grammar does not allow, kept so that a policy keeps its
 meaning: a CEL expression that is not a string (`"kind": "cel"`), or an operator

@@ -50,9 +50,10 @@ The value of an item in the list form may be such an object too:
 ``[{"http.DELETE": {"condition": "status == 'draft'", "message": "..."}}]``; only an
 object with exactly these keys counts as one. The same condition with a different
 message is a different condition, as are operator configurations whose values differ
-in JSON type (``1``, ``1.0`` and ``true`` differ). Configurations that differ only
-in the order of their keys are the same condition, so an operator must not depend
-on the order of its configuration's keys.
+in JSON type (``true`` is not ``1``). Configurations that differ only in the order
+of their keys, or in numbers that are equal (``1`` and ``1.0``), are the same
+condition, so an operator must not depend on the order of its configuration's keys,
+and must treat its numbers by value.
 
 JSON values only
 ----------------
@@ -64,11 +65,26 @@ expression, operator configuration or message given in Python (for example in a
 dicts with ``str`` keys, lists, ``str``, ``int``, finite ``float``, ``bool`` and
 ``None``, of exactly those types. Tuples are stored as lists. Anything else, such as
 ``bytes``, a ``Decimal``, a ``datetime``, a set, an enum member, a ``str`` subclass
-or a lazy translation string, raises ``TypeError`` when the condition is made, and a
-``float`` that is not finite, an ``int`` too large for JSON or a value that contains
-itself raises ``ValueError``; the message names the offending value's place. A
-message must be a ``str`` (in policy JSON a message that is not a string is
-ignored).
+or a lazy translation string, raises ``TypeError`` when the condition is made; the
+message names the offending value's place.
+
+Numbers follow I-JSON (RFC 7493), so that they mean the same in JavaScript: an
+``int`` must be within ±(2**53 − 1), and a ``float`` that is integral and within
+that range is stored as an ``int`` (``1.0`` as ``1``, ``-0.0`` as ``0``). Values
+may have at most 64 levels of lists and objects (an operator configuration being
+the first). A ``float`` that is not finite, an ``int`` out of range, or a value
+nested more deeply (as is one that contains itself) raises ``ValueError``.
+
+A message must be a ``str`` (in policy JSON, a message that is not exactly a
+``str`` is ignored). The keys of a policy (contexts, actions, resource types) must
+be ``str`` too, or making the policy raises ``TypeError``.
+
+Conditions cannot be changed once made: their attributes cannot be assigned, and
+everything that reads a condition's value (its ``expression`` or
+``configuration``, ``to_json``, ``explain``, and the operator function, which is
+called with the configuration) gets a fresh copy, so changing what it gets changes
+no condition. A subclass of ``Expression`` or ``Operator`` must not evaluate
+differently from its base class: the wire format carries only the base condition.
 
 Invalid conditions
 ------------------
