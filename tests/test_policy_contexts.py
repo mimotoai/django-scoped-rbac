@@ -191,3 +191,15 @@ def test_get_contexts_for_a_round_tripped_policy_may_be_stricter():
 
     assert root.get_contexts_for(GET_THING) is None
     assert copy.get_contexts_for(GET_THING) == []
+
+
+def test_sum_policies_adds_to_what_is_there():
+    root = RootPolicy()
+
+    sum_policies(root, policy_from_json({"c1": {"GET": ["T"]}}))
+    sum_policies(root, policy_from_json({"c2": {"PUT": ["T"]}}))
+
+    assert root.should_allow(Permission("GET", "T"), "c1")
+    assert root.should_allow(Permission("PUT", "T"), "c2")
+    assert root.should_allow(Permission("GET", "T"), SOME_CONTEXT)
+    assert root.should_allow(Permission("PUT", "T"), SOME_CONTEXT)

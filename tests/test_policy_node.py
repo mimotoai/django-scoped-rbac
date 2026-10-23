@@ -359,6 +359,16 @@ class TestPolicyFromJson:
 
 
 class TestDeprecatedConstructors:
+    def test_expression_list_merges_the_grants_of_a_member_that_is_not_a_condition(
+        self,
+    ):
+        """0.9.2 ignored them (see CHANGELOG)."""
+        with pytest.deprecated_call():
+            built = ExpressionList(Expression("false"), PolicySet("x"))
+
+        assert built.should_allow("x") is True
+        assert built.should_allow("y") is False
+
     def test_policy_true_and_false(self):
         with pytest.deprecated_call():
             assert PolicyTrue() is POLICY_TRUE

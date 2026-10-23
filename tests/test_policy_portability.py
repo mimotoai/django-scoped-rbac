@@ -35,6 +35,14 @@ class Text(str):
     pass
 
 
+class Float(float):
+    pass
+
+
+class List(list):
+    pass
+
+
 def cyclic_list():
     value = []
     value.append(value)
@@ -57,6 +65,9 @@ NOT_JSON = {
     "datetime": (datetime.datetime(2026, 1, 1), TypeError),
     "IntEnum": (Color.ONE, TypeError),
     "str subclass": (Text("x"), TypeError),
+    "float subclass": (Float(1.5), TypeError),
+    "list subclass": (List([1]), TypeError),
+    "dict subclass": (type("Dict", (dict,), {})(a=1), TypeError),
     "SafeString": (SafeString("x"), TypeError),
     "namedtuple": (collections.namedtuple("Pair", "a b")(1, 2), TypeError),
     "OrderedDict": (collections.OrderedDict(a=1), TypeError),
@@ -415,3 +426,71 @@ def test_deprecated_constructors_take_string_keys_only():
 def test_from_json_rejects_python_values_json_never_produces(wire):
     with pytest.raises(ValueError, match="Invalid policy wire format"):
         RootPolicy.from_json(wire)
+
+
+def test_a_value_shared_without_a_cycle_is_json():
+    shared = [1, {"k": "v"}]
+
+    condition = Operator({"operator": "o", "a": shared, "b": [shared, shared]})
+
+    assert condition.configuration == {
+        "operator": "o",
+        "a": [1, {"k": "v"}],
+        "b": [[1, {"k": "v"}], [1, {"k": "v"}]],
+    }
+
+
+def test_a_settings_default_that_fails_to_resolve_fails_every_time(monkeypatch):
+    def default():
+        return Operator({"operator": "min_amount", "min": Decimal(100)})
+
+    monkeypatch.setattr(
+        conf, "RESOLVED_SETTINGS", conf.Settings([{"POLICY_FOR_STAFF": default}])
+    )
+    for _ in range(2):
+        with pytest.raises(TypeError, match="Decimal"):
+            conf.policy_for_staff()
+
+
+def test_a_key_error_names_its_place():
+    with pytest.raises(TypeError, match=r"configuration\['v'\]\[0\] has the key 1"):
+        Operator({"operator": "o", "v": [{1: "x"}]})
+
+
+def test_a_cel_value_that_is_not_a_string_is_copied():
+    value = [1, {"a": 2}]
+    condition = Expression(value)
+
+    value[1]["a"] = 3
+
+    assert condition.expression == [1, {"a": 2}]
+
+
+def test_a_configuration_of_another_type_is_named():
+    with pytest.raises(TypeError, match="must be a dict, not a OrderedDict"):
+        Operator(collections.OrderedDict(operator="o"))
+
+
+@pytest.mark.parametrize(
+    "message", [SafeString("m"), gettext_lazy("m"), Text("m"), 5, None], ids=repr
+)
+@pytest.mark.parametrize(
+    "json_policy",
+    [
+        lambda m: {"condition": "true", "message": m},
+        lambda m: [{"GET": {"condition": "true", "message": m}}],
+        lambda m: {"GET": {"T": {"condition": "true", "message": m}}},
+    ],
+    ids=["top", "list", "resource"],
+)
+def test_policy_json_drops_a_message_that_is_not_a_str(json_policy, message):
+    """Exactly a str, as for other values; 0.9.2 ignored messages."""
+    parsed = policy_from_json(json_policy(message))
+
+    conditions = []
+    pending = [parsed]
+    while pending:
+        node = pending.pop()
+        conditions.extend(node.conditions)
+        pending.extend(node.children.values())
+    assert conditions == [Expression("true")]

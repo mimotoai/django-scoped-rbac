@@ -903,7 +903,7 @@ def policy_from_condition(condition):
     """
     condition_value = condition.get("condition")
     message = condition.get("message")
-    if not isinstance(message, str):
+    if type(message) is not str:
         message = None  # As before messages, a message that is not a string is ignored.
     if isinstance(condition_value, dict) and "operator" in condition_value:
         return Operator(condition_value, message)
