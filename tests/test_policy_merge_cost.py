@@ -18,9 +18,11 @@ are only visible in timings.
 user's role assignments one by one, so a role with a few hundred conditions slowed
 every request of a user assigned it.)"""
 
+import gc
 import itertools
 import random
 import sys
+import time
 
 import pytest
 
@@ -330,8 +332,10 @@ def test_condition_identities_are_not_compared_pairwise(
 
     small, large = comparisons(200), comparisons(800)
 
-    # Linear: about 4 times as many for 4 times the conditions; a list scan makes
-    # about 16 times as many.
+    # Set look-ups compare identities only when their hashes match, which these
+    # distinct conditions' never do, so both counts are 0 today; a list scan
+    # compares each with all before it (about 16 times as many at 4 times the
+    # conditions). The bound allows linear growth.
     assert large <= 5 * max(small, 1)
 
 
@@ -386,3 +390,39 @@ def test_work_is_linear(case):
 
     # 8 times the items: about 8 times the work.
     assert large <= 9 * small, (small, large)
+
+
+def cpu_seconds(function):
+    """The least CPU time of three runs of `function`, without garbage
+    collection."""
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        best = float("inf")
+        for _ in range(3):
+            start = time.process_time()
+            function()
+            best = min(best, time.process_time() - start)
+        return best
+    finally:
+        if collecting:
+            gc.enable()
+
+
+TIMED = {
+    "action-list": lambda n: (lambda d: lambda: policy_from_json(d))(
+        [{"http.GET": f"a == {i}"} for i in range(n)]
+    ),
+    "assignments-one-context": lambda n: (
+        lambda roles: lambda: build_policy([], [(role, "c") for role in roles])
+    )([distinct_role(i) for i in range(n)]),
+}
+
+
+@pytest.mark.parametrize("case", TIMED)
+def test_time_is_linear_including_copies_in_c(case):
+    """Sees the quadratic copies done in C that the bytecode count cannot: 8 times
+    the items take about 8 times as long when linear and 64 times when quadratic."""
+    small, large = cpu_seconds(TIMED[case](5_000)), cpu_seconds(TIMED[case](40_000))
+
+    assert large <= 20 * small, (small, large)
