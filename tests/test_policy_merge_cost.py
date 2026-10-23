@@ -1,87 +1,152 @@
-"""Merging and parsing policies with many conditions takes time linear in what is
-merged: a condition's identity is computed once, and conditions are never compared
-pairwise. (0.10.0's first draft compared them pairwise on every merge, so a role
-with a few hundred conditions slowed every request of a user assigned it.)"""
+"""The cost of parsing and merging policies, counted rather than timed.
+
+- Parsing a role and building a user's policy merge everything in one pass: the
+  number of node merges does not grow with the number of list items or role
+  assignments.
+- Each condition's identity is looked up a bounded number of times per merge it
+  takes part in, and conditions are never compared pairwise.
+
+(0.10.0's first draft compared conditions pairwise on every merge and merged a
+user's role assignments one by one, so a role with a few hundred conditions slowed
+every request of a user assigned it.)"""
 
 import itertools
-import time
+import random
 
 import pytest
 
-from scoped_rbac import policy
-from scoped_rbac.policy import Condition, RootPolicy, policy_from_json
+from scoped_rbac import permissions, policy
+from scoped_rbac.permissions import build_policy, policy_for, sum_policies
+from scoped_rbac.policy import (
+    Condition,
+    Permission,
+    PolicyNode,
+    RootPolicy,
+    policy_from_json,
+)
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
+from .helpers import assign, make_role
 from .test_policy_merge_properties import POLICIES as POOL
 from .test_policy_merge_properties import TRIPLE_POLICIES
 
 
 @pytest.fixture
 def counted(monkeypatch):
-    """Counts of canonical JSON computations and of condition comparisons."""
-    counts = {"identity": 0, "eq": 0}
-    canonical_json, eq = policy._canonical_json, Condition.__eq__
+    """Counts of condition identity look-ups, condition comparisons, node merges
+    (`sum_with`) and nodes made by merges (`_make`)."""
+    counts = dict.fromkeys(["identity", "eq", "sum_with", "make"], 0)
 
-    def counting_canonical_json(value):
-        counts["identity"] += 1
-        return canonical_json(value)
+    def counting(name, function):
+        def counted_function(*args, **kwargs):
+            counts[name] += 1
+            return function(*args, **kwargs)
 
-    def counting_eq(self, other):
-        counts["eq"] += 1
-        return eq(self, other)
+        return counted_function
 
-    monkeypatch.setattr(policy, "_canonical_json", counting_canonical_json)
-    monkeypatch.setattr(Condition, "__eq__", counting_eq)
+    identity = Condition.identity.fget
+    monkeypatch.setattr(Condition, "identity", property(counting("identity", identity)))
+    monkeypatch.setattr(Condition, "__eq__", counting("eq", Condition.__eq__))
+    monkeypatch.setattr(
+        PolicyNode, "sum_with", counting("sum_with", PolicyNode.sum_with)
+    )
+    make = PolicyNode._make.__func__
+    monkeypatch.setattr(PolicyNode, "_make", classmethod(counting("make", make)))
     return counts
 
 
-def assign_distinct_conditions(n, contexts):
-    root = RootPolicy()
-    for i in range(n):
-        role = policy_from_json({"http.PUT": {"app.A": {"condition": f"owner == {i}"}}})
-        root.add_policy_for_context(role, contexts(i))
-        root.add_policy_for_context(role, SOME_CONTEXT)
-    return root
+def counts_for(counted, build):
+    for key in counted:
+        counted[key] = 0
+    build()
+    return dict(counted)
+
+
+def distinct_role(i):
+    return policy_from_json({"http.PUT": {"app.A": {"condition": f"owner == {i}"}}})
 
 
 def leaf(root, context):
     return root.policy.children[context].children["http.PUT"].children["app.A"]
 
 
-@pytest.mark.parametrize("contexts", [lambda i: f"ctx{i}", lambda i: "ctx"])
-def test_merging_computes_each_identity_once(counted, contexts):
-    n = 300
+@pytest.mark.parametrize("same_context", [False, True])
+def test_building_a_policy_from_assignments_is_one_pass(counted, same_context):
+    def build(n):
+        roles = [distinct_role(i) for i in range(n)]
+        defaults = [policy_from_json({"c0": {"http.GET": ["app.A"]}})]
+        assignments = [
+            (r, "ctx" if same_context else f"ctx{i}") for i, r in enumerate(roles)
+        ]
+        return lambda: build_policy(defaults, assignments)
 
-    root = assign_distinct_conditions(n, contexts)
+    small, large = counts_for(counted, build(100)), counts_for(counted, build(800))
 
-    assert len(leaf(root, SOME_CONTEXT).conditions) == n
-    assert counted["eq"] == 0
-    assert counted["identity"] <= 2 * n
+    assert small["sum_with"] == large["sum_with"]
+    assert small["make"] == large["make"]
+    assert large["eq"] == 0
+    assert large["identity"] <= 4 * 800
 
 
-def test_parsing_a_list_computes_each_identity_once(counted):
-    n = 300
+@pytest.mark.django_db
+def test_a_users_policy_is_built_in_one_pass(counted, user, rf):
+    def build(n):
+        for i in range(n):
+            assign(
+                user,
+                make_role({"http.PUT": {"app.A": {"condition": f"a == {i}"}}}),
+                "c",
+            )
+
+        def policy():
+            request = rf.get("/")
+            request.user = user
+            return policy_for(request)
+
+        return policy
+
+    build(0)()  # Resolves (and caches) the settings defaults.
+    small = counts_for(counted, build(20))
+    large = counts_for(counted, build(140))
+
+    assert small["sum_with"] == large["sum_with"]
+    assert small["make"] == large["make"]
+
+
+@pytest.mark.parametrize("n", [100, 800])
+def test_parsing_a_list_is_one_pass(counted, n):
     definition = [{"http.GET": f"a == {i}"} for i in range(n)] + [
         {"http.GET": "a == 0"}
     ]
 
-    parsed = policy_from_json(definition)
+    counts = counts_for(counted, lambda: policy_from_json(definition))
 
-    assert len(parsed.children["http.GET"].conditions) == n
-    assert counted["eq"] == 0
-    assert counted["identity"] <= 2 * (n + 1)
+    assert len(policy_from_json(definition).children["http.GET"].conditions) == n
+    assert counts["sum_with"] == 0
+    assert counts["make"] <= 2
+    assert counts["eq"] == 0
+    assert counts["identity"] <= 2 * (n + 1)
 
 
-def test_many_conditions_merge_quickly():
-    # A generous bound: this takes about 0.3s on 0.9.2 and 0.5s now, and minutes
-    # with pairwise comparisons.
-    start = time.perf_counter()
-    root = assign_distinct_conditions(5000, lambda i: f"ctx{i}")
-    policy_from_json([{"http.GET": f"a == {i}"} for i in range(5000)])
-    elapsed = time.perf_counter() - start
+@pytest.mark.parametrize("contexts", [lambda i: f"ctx{i}", lambda i: "ctx"])
+def test_merging_one_by_one_looks_up_each_new_identity_once(counted, contexts):
+    """`RootPolicy.add_policy` merges one policy at a time: each merge looks up the
+    identities of what it adds, not of what is already there."""
+    n = 300
+    roles = [distinct_role(i) for i in range(n)]
 
-    assert len(leaf(root, SOME_CONTEXT).conditions) == 5000
-    assert elapsed < 2
+    def build():
+        root = RootPolicy()
+        for i, role in enumerate(roles):
+            root.add_policy_for_context(role, contexts(i))
+            root.add_policy_for_context(role, SOME_CONTEXT)
+        return root
+
+    counts = counts_for(counted, build)
+
+    assert len(leaf(build(), SOME_CONTEXT).conditions) == n
+    assert counts["eq"] == 0
+    assert counts["identity"] <= 3 * n
 
 
 def test_one_pass_merge_is_merging_one_by_one():
@@ -91,3 +156,43 @@ def test_one_pass_merge_is_merging_one_by_one():
 
         assert policy._merged(nodes) == one_by_one, names
         assert policy._merged(nodes).to_json() == one_by_one.to_json(), names
+
+
+def sequential_build(defaults, assignments):
+    """How `permissions.policy_for` built a policy before `build_policy`."""
+    root = RootPolicy()
+    for default in defaults:
+        sum_policies(root, default)
+    for role, context in assignments:
+        root.add_policy_for_context(role, context)
+        root.add_policy_for_context(role, SOME_CONTEXT)
+    return root
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_build_policy_is_the_sequential_build(seed):
+    rng = random.Random(seed)
+    names = list(POOL)
+    defaults = [POOL[rng.choice(names)][0]() for _ in range(rng.randint(0, 3))]
+    assignments = [
+        (POOL[rng.choice(names)][0](), rng.choice(["x", "y", "*", SOME_CONTEXT]))
+        for _ in range(rng.randint(0, 6))
+    ]
+
+    built = build_policy(defaults, assignments)
+    expected = sequential_build(defaults, assignments)
+
+    assert built.policy == expected.policy
+    assert built.to_json() == expected.to_json()
+    assert list(built.policy.children) == list(expected.policy.children)
+    for permission in (Permission("x", "y"), Permission("y", "z")):
+        assert built.get_contexts_for(permission) == expected.get_contexts_for(
+            permission
+        )
+
+
+def test_build_policy_of_a_superuser_like_default():
+    built = build_policy([policy.POLICY_TRUE], [(distinct_role(1), "c")])
+
+    assert built.policy is policy.POLICY_TRUE
+    assert permissions.sum_policies is sum_policies

@@ -793,6 +793,12 @@ class RootPolicy:
         self.policy = self.policy.sum_with(policy)
         return self
 
+    def add_policies(self, policies):
+        """Add each of `policies`, in order, in one pass: the same as
+        :meth:`add_policy` for each, but in time linear in their size."""
+        self.policy = _merged([self.policy, *policies])
+        return self
+
     def __repr__(self):
         return f"RootPolicy {repr(self.policy)}"
 
