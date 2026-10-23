@@ -18,7 +18,8 @@ new *Policies* documentation page.
   ``Expression``/``Operator``, the new ``Condition`` base class). ``sum_with``
   returns a new node: allow-all is or-ed, children are merged key by key, and
   conditions are concatenated left then right without exact duplicates (the same
-  kind, the same JSON value, JSON types included, and the same message).
+  class and kind, the same JSON value, JSON types included but not key order, and
+  the same message; a value with no JSON form is the same only as itself).
   ``policy_from_json`` returns a ``PolicyNode`` for every input.
 * Three-valued evaluation: ``Decision`` (``ALLOWED``, ``DENIED``,
   ``UNDETERMINED``), ``evaluate(*keys, resource=None)`` on policies and
@@ -42,8 +43,13 @@ new *Policies* documentation page.
   level (``{"http.GET": {"*": true}}`` is ``{"http.GET": true}``).
 * ``RootPolicy.from_json``, reading the ``/policy`` wire format back into a policy
   that evaluates and explains every request as the original, for clients and
-  tests. (Its GET list filtering may be stricter: top-level conditions are under
-  ``"*"`` in the wire format.)
+  tests. (Its GET list filtering may differ in either direction: top-level
+  conditions are under ``"*"`` in the wire format, and contexts that grant
+  nothing are left out of it.)
+* ``permissions.build_policy(defaults, assignments)`` and
+  ``RootPolicy.add_policies(policies)``, which build a user's policy in one pass;
+  ``policy_for`` uses them. Policies can be copied (a copy is the policy itself)
+  and pickled.
 * Conformance fixtures in ``tests/conformance`` for other implementations of the
   policy engine.
 
@@ -64,7 +70,8 @@ new *Policies* documentation page.
   type. A GET list is not restricted to particular contexts when the user's policy
   grants the listed permission in any context (``"*"``) without conditions, as when
   it allows everything; other grants in any context are ignored when filtering, so
-  they do not widen a list.
+  they do not widen a list restricted to named contexts. (As with named contexts,
+  a grant of only the list permission does not grant reading each object; #5.)
 * Writes that would put an object in the context ``"*"`` (after the same
   normalisation as for ``__``-prefixed contexts, so e.g. ``" *"`` and the
   fullwidth ``"＊"`` too) are rejected with 400, code ``reserved_rbac_context``.
@@ -109,6 +116,8 @@ new *Policies* documentation page.
 * ``RootPolicy.to_json`` and ``/policy`` no longer fail for policies with operator
   conditions (``Operator.to_json`` raised), and the output round-trips through
   ``RootPolicy.from_json``; ``Operator.from_json`` returns an ``Operator`` (#28).
+  An expression given as UTF-8 bytes, and lazy translation strings in an
+  operator configuration, are written as JSON strings.
 
 **Upgrade notes:**
 

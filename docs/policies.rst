@@ -50,7 +50,10 @@ The value of an item in the list form may be such an object too:
 ``[{"http.DELETE": {"condition": "status == 'draft'", "message": "..."}}]``; only an
 object with exactly these keys counts as one. The same condition with a different
 message is a different condition, as are operator configurations whose values differ
-in JSON type (``1``, ``1.0`` and ``true`` differ).
+in JSON type (``1``, ``1.0`` and ``true`` differ). Configurations that differ only
+in the order of their keys, or in a tuple written where a list is, are the same
+condition, so an operator must not depend on the order of its configuration's
+keys.
 
 Invalid conditions
 ------------------
@@ -70,10 +73,19 @@ action, or any resource type. ``{"http.GET": {"*": true}}`` is the same as
 resource type, and writing an object into the context ``"*"`` is rejected (as for
 contexts starting with ``__``).
 
-A GET list is restricted to the contexts the user's policy names. It is not
-restricted when the policy allows everything, or grants the listed permission in
-any context (``"*"``) without conditions. Other grants in any context, like
-top-level conditions, are ignored when filtering, so they never widen a list.
+A GET list is restricted to the contexts the user's policy names (all of them,
+whatever they grant; issue #5). It is not restricted when the policy allows
+everything, when it names no contexts at all (for example when it is only top-level
+conditions; issue #5), or when it grants the listed permission in any context
+(``"*"``) without conditions. Otherwise grants in any context and top-level
+conditions are ignored when filtering, so they do not widen a list that is
+restricted to named contexts.
+
+Listing and reading an object are different permissions (e.g. ``http.GET`` on
+``app.Thing/list`` and on ``app.Thing``). A grant of only the list permission in any
+context leaves lists unfiltered, so a list may include objects in contexts where
+the user may not read them one by one, as with grants in named contexts (issue
+#5).
 
 
 Evaluation
@@ -154,8 +166,15 @@ condition is written as in policy JSON, with its message if it has one.
 
 ``RootPolicy.from_json(wire)`` reads the format back into a policy that evaluates
 and explains every request as the original does (and raises where the original
-raises), for clients and tests. GET list filtering of such a policy may be stricter
-than the original's: top-level conditions are under ``"*"`` in the wire format.
+raises), for clients and tests. GET list filtering of such a policy may differ
+from the original's, in either direction: top-level conditions are under ``"*"`` in
+the wire format, so a policy of only top-level conditions (unfiltered) reads back as
+filtered to no contexts; and contexts whose entries grant nothing (such as a role
+``false``) are left out, so a policy naming only such contexts (filtered to them)
+reads back as naming none (unfiltered).
+
+Policies are immutable, so copies of them are the policies themselves; they can be
+pickled.
 
 ``/policy`` is available to every user, and shows them their policy in full,
 including the configuration of every operator condition in it: do not put secrets
