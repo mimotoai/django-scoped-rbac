@@ -6,7 +6,6 @@ import json
 import pytest
 
 from scoped_rbac import policy
-from scoped_rbac.cel import InvalidExpression
 from scoped_rbac.policy import (
     Expression,
     Operator,
@@ -201,7 +200,8 @@ class Negated(Expression):
 
 class TestIdentityOfPythonValues:
     """Conditions built in Python (e.g. in settings) are the same condition only if
-    they are of the same class and have the same JSON value."""
+    they are of the same class and have the same JSON value (see also
+    test_policy_portability.py)."""
 
     def test_a_subclass_is_not_its_base(self):
         base, subclass = Expression("false"), Negated("false")
@@ -212,87 +212,8 @@ class TestIdentityOfPythonValues:
         assert merged.conditions == (base, subclass)
         assert merged.evaluate() is policy.Decision.ALLOWED
 
-    @pytest.mark.parametrize(
-        "a, b",
-        [
-            # JSON would write both keys as "1".
-            ({"operator": "o", 1: "x"}, {"operator": "o", "1": "x"}),
-            # Values with no JSON form are never the same as another value.
-            ({"operator": "o", "v": object()}, {"operator": "o", "v": object()}),
-            ({"operator": "o", "v": {1, 2}}, {"operator": "o", "v": {1, 2}}),
-            ({"operator": "o", "v": [{1, 2}]}, {"operator": "o", "v": [{1, 2}]}),
-        ],
-        ids=["int-key", "object", "set", "nested-set"],
-    )
-    def test_values_without_a_json_form_differ(self, a, b):
-        assert Operator(a) != Operator(b)
-        assert len(PolicyNode(conditions=[Operator(a), Operator(b)]).conditions) == 2
-
     def test_a_tuple_is_the_same_as_a_list(self):
         """They are the same in JSON."""
         assert Operator({"operator": "o", "v": (1, 2)}) == Operator(
             {"operator": "o", "v": [1, 2]}
         )
-
-
-class TestValuesTheServerAccepts:
-    """A condition that the server evaluates is valid in the wire format, written
-    as JSON (issue #28)."""
-
-    @staticmethod
-    def round_trip(condition):
-        root = RootPolicy().add_policy_for_context(
-            PolicyNode(conditions=[condition]), "c"
-        )
-        wire = json.loads(json.dumps(root.to_json()))
-        return root, wire, RootPolicy.from_json(wire)
-
-    def test_a_utf8_bytes_expression(self):
-        condition = Expression(b"a == 1")
-
-        root, wire, copy = self.round_trip(condition)
-
-        assert condition.is_valid
-        assert wire == {"c": {"*": {"*": {"conditions": [{"condition": "a == 1"}]}}}}
-        for p in (root, copy):
-            assert (
-                p.evaluate(Permission("x", "y"), "c", {"a": 1})
-                is policy.Decision.ALLOWED
-            )
-            assert (
-                p.evaluate(Permission("x", "y"), "c", {"a": 2})
-                is policy.Decision.DENIED
-            )
-
-    def test_bytes_that_are_not_utf8_are_invalid(self):
-        condition = Expression(b"\xff")
-
-        assert not condition.is_valid
-        with pytest.raises(InvalidExpression):
-            condition.evaluate(resource={})
-
-    def test_lazy_strings_in_an_operator_configuration(self, monkeypatch):
-        from django.utils.translation import gettext_lazy
-
-        monkeypatch.setattr(
-            policy, "operators", lambda: {"istrue": lambda r, c: r == {"a": 3}}
-        )
-        condition = Operator(
-            {"operator": gettext_lazy("istrue"), "labels": [gettext_lazy("x")]}
-        )
-
-        root, wire, copy = self.round_trip(condition)
-
-        assert condition.is_valid
-        assert wire["c"]["*"]["*"]["conditions"] == [
-            {"condition": {"operator": "istrue", "labels": ["x"]}}
-        ]
-        for p in (root, copy):
-            assert (
-                p.evaluate(Permission("x", "y"), "c", {"a": 3})
-                is policy.Decision.ALLOWED
-            )
-            assert (
-                p.evaluate(Permission("x", "y"), "c", {"a": 2})
-                is policy.Decision.DENIED
-            )

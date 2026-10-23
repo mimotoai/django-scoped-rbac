@@ -1,0 +1,254 @@
+"""Policies are portable, and JSON is their serialisation format: a condition's
+values (a CEL expression that is not a string, an operator configuration, a
+message) must be plain JSON values, checked when the condition is made."""
+
+import collections
+import copy
+import datetime
+import enum
+import json
+import pickle
+import time
+from decimal import Decimal
+
+import pytest
+from django.utils.safestring import SafeString
+from django.utils.translation import gettext_lazy
+
+from scoped_rbac import conf, policy
+from scoped_rbac.policy import (
+    Decision,
+    Expression,
+    Operator,
+    Permission,
+    PolicyNode,
+    RootPolicy,
+    policy_from_json,
+)
+
+
+class Color(enum.IntEnum):
+    ONE = 1
+
+
+class Text(str):
+    pass
+
+
+def cyclic_list():
+    value = []
+    value.append(value)
+    return value
+
+
+def cyclic_dict():
+    value = {}
+    value["self"] = value
+    return value
+
+
+NOT_JSON = {
+    "lazy string": (gettext_lazy("x"), TypeError),
+    "bytes": (b"x", TypeError),
+    "bytearray": (bytearray(b"x"), TypeError),
+    "set": ({1}, TypeError),
+    "frozenset": (frozenset({1}), TypeError),
+    "Decimal": (Decimal(1), TypeError),
+    "datetime": (datetime.datetime(2026, 1, 1), TypeError),
+    "IntEnum": (Color.ONE, TypeError),
+    "str subclass": (Text("x"), TypeError),
+    "SafeString": (SafeString("x"), TypeError),
+    "namedtuple": (collections.namedtuple("Pair", "a b")(1, 2), TypeError),
+    "OrderedDict": (collections.OrderedDict(a=1), TypeError),
+    "object": (object(), TypeError),
+    "NaN": (float("nan"), ValueError),
+    "Infinity": (float("inf"), ValueError),
+    "-Infinity": (float("-inf"), ValueError),
+    "huge int": (10**5000, ValueError),
+    "cyclic list": (cyclic_list(), ValueError),
+    "cyclic dict": (cyclic_dict(), ValueError),
+}
+
+
+@pytest.mark.parametrize("name", NOT_JSON)
+def test_an_operator_configuration_must_be_json(name):
+    value, error = NOT_JSON[name]
+
+    for configuration in (
+        {"operator": "o", "v": value},
+        {"operator": "o", "v": [1, {"w": value}]},
+    ):
+        with pytest.raises(error, match=r"configuration\['v'\]"):
+            Operator(configuration)
+
+
+@pytest.mark.parametrize(
+    "key", [gettext_lazy("k"), 1, None, Text("k"), ("k",)], ids=repr
+)
+def test_operator_configuration_keys_must_be_strings(key):
+    with pytest.raises(TypeError, match="key"):
+        Operator({"operator": "o", "v": {key: 1}})
+
+
+def test_an_operator_configuration_must_be_an_object():
+    for configuration in (
+        [("operator", "o")],
+        "o",
+        collections.OrderedDict(operator="o"),
+    ):
+        with pytest.raises(TypeError, match="configuration"):
+            Operator(configuration)
+
+
+@pytest.mark.parametrize("name", NOT_JSON)
+def test_a_cel_expression_must_be_json(name):
+    value, error = NOT_JSON[name]
+
+    with pytest.raises(error, match="expression"):
+        Expression(value)
+
+
+@pytest.mark.parametrize("message", [gettext_lazy("m"), SafeString("m"), b"m", 1])
+def test_a_message_must_be_a_string(message):
+    with pytest.raises(TypeError, match="message"):
+        Expression("true", message)
+    with pytest.raises(TypeError, match="message"):
+        Operator({"operator": "o"}, message)
+
+
+def test_policy_json_ignores_a_message_that_is_not_a_string():
+    """As 0.9.2 ignored messages."""
+    assert policy_from_json(
+        {"condition": "true", "message": gettext_lazy("m")}
+    ) == PolicyNode(conditions=[Expression("true")])
+
+
+@pytest.mark.parametrize("value", [42, None, True, [1], {"a": 1}], ids=repr)
+def test_a_cel_expression_that_is_json_but_not_a_string_is_invalid(value):
+    condition = Expression(value)
+
+    assert not condition.is_valid
+    assert condition.to_json() == {"invalid": value, "kind": "cel"}
+    with pytest.raises(TypeError):
+        condition.evaluate(resource={})
+
+
+def test_tuples_are_stored_as_lists():
+    condition = Operator({"operator": "o", "v": (1, (2, {"w": (3,)}))})
+
+    assert condition.configuration == {"operator": "o", "v": [1, [2, {"w": [3]}]]}
+    assert type(condition.configuration["v"][1]) is list
+    assert condition == Operator({"operator": "o", "v": [1, [2, {"w": [3]}]]})
+
+
+def test_the_configuration_is_copied():
+    configuration = {"operator": "o", "v": [1]}
+    condition = Operator(configuration)
+
+    configuration["v"].append(2)
+
+    assert condition.configuration == {"operator": "o", "v": [1]}
+
+
+def test_deep_values_are_checked_quickly_without_recursion():
+    deep = []
+    for _ in range(200_000):
+        deep = [deep]
+    start = time.process_time()
+
+    a, b = (
+        Operator({"operator": "o", "v": deep}),
+        Operator({"operator": "o", "v": deep}),
+    )
+
+    assert a == b
+    assert len(PolicyNode(conditions=[a, b]).conditions) == 1
+    assert time.process_time() - start < 10
+
+
+def test_identity_is_the_json_value_not_the_object():
+    a = Operator({"operator": "o", "v": {"b": [1.5, None, True], "a": "x"}})
+    b = Operator({"operator": "o", "v": {"a": "x", "b": [1.5, None, True]}})
+
+    assert a == b and hash(a) == hash(b)
+    assert isinstance(a.identity[2], str)
+    copied = pickle.loads(pickle.dumps(a))
+    assert copied == a
+    assert copied.identity == a.identity
+
+
+VALID = [
+    Expression("a == 1"),
+    Expression("a == 1", message="m"),
+    Operator({"operator": "record"}),
+    Operator(
+        {
+            "operator": "record",
+            "v": [1, 1.0, -0.0, 1e300, True, False, None, "é ", {"x": [[]]}],
+            "t": (1, 2),
+            "nested": {"z": {}, "a": [{"b": (None,)}]},
+        },
+        message="n",
+    ),
+]
+
+
+@pytest.mark.parametrize("condition", VALID, ids=repr)
+def test_the_wire_carries_what_the_server_evaluates(condition, monkeypatch):
+    seen = []
+
+    def record(resource, configuration):
+        seen.append(configuration)
+        return False
+
+    monkeypatch.setattr(policy, "operators", lambda: {"record": record})
+    server = RootPolicy().add_policy_for_context(
+        PolicyNode(conditions=[condition]), "c"
+    )
+    client = RootPolicy.from_json(json.loads(json.dumps(server.to_json())))
+    probe = (Permission("a", "r"), "c", {"a": 2})
+
+    assert client.evaluate(*probe) is server.evaluate(*probe) is Decision.DENIED
+    assert client.to_json() == server.to_json()
+    (copied,) = client.policy.children["c"].children["*"].children["*"].conditions
+    assert copied == condition
+    if isinstance(condition, Operator):
+        server_seen, client_seen = seen
+        assert json.dumps(client_seen) == json.dumps(server_seen)
+        assert client_seen == server_seen
+    else:
+        assert copied.expression == condition.expression
+
+
+def test_a_settings_default_with_a_value_that_is_not_json_fails_when_resolved(
+    monkeypatch,
+):
+    def default():
+        return Operator({"operator": "min_amount", "min": Decimal(100)})
+
+    monkeypatch.setattr(
+        conf, "RESOLVED_SETTINGS", conf.Settings([{"POLICY_FOR_STAFF": default}])
+    )
+
+    with pytest.raises(TypeError, match=r"configuration\['min'\] is a Decimal"):
+        conf.policy_for_staff()
+
+
+def test_a_json_settings_default_with_a_value_that_is_not_json_fails_when_resolved(
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([{"POLICY_FOR_STAFF": {"ctx": {"GET": {"T": Decimal(1)}}}}]),
+    )
+
+    with pytest.raises(TypeError, match="Decimal"):
+        conf.policy_for_staff()
+
+
+def test_conditions_still_copy_as_themselves():
+    condition = Operator({"operator": "o", "v": [1]})
+
+    assert copy.copy(condition) is condition
+    assert copy.deepcopy(condition) is condition

@@ -12,12 +12,11 @@ returns a new policy.
 import enum
 import json
 import logging
+import math
 import warnings
 from collections import namedtuple
 from dataclasses import dataclass
 from types import MappingProxyType
-
-from django.utils.functional import Promise
 
 from .cel import compile_expression
 from .cel import evaluate as evaluate_cel
@@ -130,11 +129,9 @@ class Condition(Policy):
     @property
     def is_valid(self):
         """False for a condition the policy JSON grammar does not allow (issue #17),
-        which raises when it is evaluated: a CEL expression that is not text (a
-        string, or UTF-8 bytes), or an operator configuration whose
-        ``"operator"`` is not a string (or lazy translation string). A valid
-        condition is written in JSON as ``{"condition": ...}`` with such values as
-        strings."""
+        which raises when it is evaluated: a CEL expression that is a JSON value
+        but not a string, or an operator configuration whose ``"operator"`` is not
+        a string."""
         raise NotImplementedError()
 
     def to_json(self):
@@ -153,10 +150,9 @@ class Condition(Policy):
     def identity(self):
         """What makes two conditions the same condition: their class and kind, the
         canonical JSON of their value (so JSON types count: ``1``, ``1.0`` and
-        ``true`` differ; a tuple is the same as a list; a value with no JSON form is
-        the same only as itself) and their message. Computed once: conditions are
-        not to be changed once made. The keys of an operator configuration are
-        sorted, so operators must not depend on their order."""
+        ``true`` differ) and their message. Computed once: conditions are not to be
+        changed once made. The keys of an operator configuration are sorted, so
+        operators must not depend on their order."""
         identity = self.__dict__.get("_identity")
         if identity is None:
             identity = (
@@ -192,68 +188,110 @@ class Condition(Policy):
 
 
 def _message(message):
-    if message is not None and not isinstance(message, str):
+    if message is not None and type(message) is not str:
         raise TypeError(f"A condition's message must be a string, not {message!r}")
     return message
 
 
-def _canonical_json(value):
-    """`value` as JSON with sorted keys, if it has a JSON form (tuples are written
-    as lists). Otherwise a marker of the object itself, so that a value with no
-    JSON form is never the same as another object."""
-    if _has_json_form(value):
-        try:
-            return json.dumps(value, sort_keys=True, separators=(",", ":"))
-        except RecursionError:  # Too deep to write as JSON.
-            pass
-    return ("object", id(value))
+_DONE = object()
 
 
-def _without_lazy_strings(value):
-    """`value` with each lazy (translation) string, in it or in its lists, tuples
-    and dicts, as a string; `value` itself if it has none."""
-    if not _any_item(value, lambda item: isinstance(item, Promise)):
-        return value
-    if isinstance(value, Promise):
-        return str(value)
-    if isinstance(value, list | tuple):
-        return [_without_lazy_strings(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _without_lazy_strings(item) for key, item in value.items()}
-    return value
+def _path_text(path):
+    """The text of a `path` built by :func:`_json_value`: (parent, key) pairs."""
+    keys = []
+    while isinstance(path, tuple):
+        path, key = path
+        keys.append(f"[{key!r}]")
+    return path + "".join(reversed(keys))
 
 
-def _any_item(value, predicate):
-    """True if `predicate` holds for `value` or anything in its lists, tuples and
-    dicts (keys and values)."""
-    pending = [value]
+def _json_value(value, name):
+    """A copy of `value` (called `name` in errors) made only of JSON values: dicts
+    with string keys, lists, strings, ints, finite floats, booleans and None, with
+    tuples made lists. Raises ``TypeError`` for any other type (exact types: e.g.
+    neither a str subclass nor a lazy translation string is a string) and
+    ``ValueError`` for a float that is not finite, an int too large for JSON or a
+    value that contains itself. Iterative, so a deep value does not overflow the
+    stack."""
+    result = [None]
+    enclosing = set()  # The ids of the lists and dicts being copied.
+    pending = [(value, name, result, 0)]
     while pending:
-        item = pending.pop()
-        if predicate(item):
-            return True
-        if isinstance(item, list | tuple):
-            pending.extend(item)
-        elif isinstance(item, dict):
-            pending.extend(item)
-            pending.extend(item.values())
-    return False
-
-
-def _has_json_form(value):
-    """True if `value` is made of JSON values only: None, booleans, numbers,
-    strings, lists or tuples, and dicts with string keys."""
-    pending = [value]
-    while pending:
-        item = pending.pop()
-        if item is None or isinstance(item, bool | int | float | str):
+        item, path, target, key = pending.pop()
+        if item is _DONE:
+            enclosing.discard(path)
             continue
-        if isinstance(item, list | tuple):
-            pending.extend(item)
-        elif isinstance(item, dict) and all(isinstance(k, str) for k in item):
-            pending.extend(item.values())
+        kind = type(item)
+        if item is None or kind is bool or kind is str:
+            target[key] = item
+        elif kind is int:
+            try:
+                str(item)
+            except ValueError:
+                raise ValueError(
+                    f"{_path_text(path)} is an int too large for JSON"
+                ) from None
+            target[key] = item
+        elif kind is float:
+            if not math.isfinite(item):
+                raise ValueError(f"{_path_text(path)} is {item}, which is not JSON")
+            target[key] = item
+        elif kind is list or kind is tuple or kind is dict:
+            if id(item) in enclosing:
+                raise ValueError(f"{_path_text(path)} contains itself")
+            enclosing.add(id(item))
+            pending.append((_DONE, id(item), None, None))
+            if kind is dict:
+                copied = {}
+                for k, v in item.items():
+                    if type(k) is not str:
+                        raise TypeError(
+                            f"{_path_text(path)} has the key {k!r}, a "
+                            f"{type(k).__name__}, which is not a str"
+                        )
+                    copied[k] = None
+                    pending.append((v, (path, k), copied, k))
+            else:
+                copied = [None] * len(item)
+                for index, v in enumerate(item):
+                    pending.append((v, (path, index), copied, index))
+            target[key] = copied
         else:
-            return False
-    return True
+            raise TypeError(
+                f"{_path_text(path)} is a {kind.__name__}, which is not a JSON value"
+            )
+    return result[0]
+
+
+def _canonical_json(value):
+    """The JSON text of `value` (as made by :func:`_json_value`) with sorted keys
+    and no spaces, as ``json.dumps(value, sort_keys=True, separators=(",", ":"))``
+    writes it. Iterative, so a deep value does not overflow the stack."""
+    parts = []
+    pending = [(False, value)]
+    while pending:
+        is_text, item = pending.pop()
+        if is_text:
+            parts.append(item)
+        elif type(item) is list:
+            parts.append("[")
+            pending.append((True, "]"))
+            for index in range(len(item) - 1, -1, -1):
+                pending.append((False, item[index]))
+                if index:
+                    pending.append((True, ","))
+        elif type(item) is dict:
+            parts.append("{")
+            pending.append((True, "}"))
+            keys = sorted(item)
+            for position in range(len(keys) - 1, -1, -1):
+                pending.append((False, item[keys[position]]))
+                pending.append((True, json.dumps(keys[position]) + ":"))
+                if position:
+                    pending.append((True, ","))
+        else:
+            parts.append(json.dumps(item))
+    return "".join(parts)
 
 
 def _condition_parts(json_condition, value_type):
@@ -277,7 +315,15 @@ class Expression(Condition):
     compiled_expression_ = None
 
     def __init__(self, expression, message=None):
-        self.expression = expression
+        """`expression` is a CEL string; any other JSON value is kept as an invalid
+        condition, which raises when evaluated (issue #17). Raises ``TypeError`` or
+        ``ValueError`` (see :func:`_json_value`) for a value that is not JSON, and
+        ``TypeError`` for a `message` that is not a string."""
+        self.expression = (
+            expression
+            if type(expression) is str
+            else _json_value(expression, "expression")
+        )
         self.message = _message(message)
         self.compiled_expression_ = None
 
@@ -295,16 +341,11 @@ class Expression(Condition):
         return _decision(evaluate_cel(self.compiled_expression, resource))
 
     def condition_json(self):
-        if isinstance(self.expression, bytes):
-            try:
-                return self.expression.decode("utf-8")  # As CEL reads it.
-            except UnicodeDecodeError:
-                pass
         return self.expression
 
     @property
     def is_valid(self):
-        return isinstance(self.condition_json(), str)
+        return type(self.expression) is str
 
     def __repr__(self):
         if self.message is None:
@@ -328,7 +369,15 @@ class Operator(Condition):
     kind = "operator"
 
     def __init__(self, configuration, message=None):
-        self.configuration = configuration
+        """`configuration` is a JSON object (a dict) and is copied (tuples become
+        lists). Raises ``TypeError`` or ``ValueError`` (see :func:`_json_value`)
+        if it is not JSON, and ``TypeError`` for a `message` that is not a
+        string."""
+        if type(configuration) is not dict:
+            raise TypeError(
+                f"An operator configuration must be a dict, not {configuration!r}"
+            )
+        self.configuration = _json_value(configuration, "configuration")
         self.message = _message(message)
         self.operator_name = configuration.get("operator", None)
         self.operator = None
@@ -341,11 +390,11 @@ class Operator(Condition):
         return _decision(self.resolved_operator(resource, self.configuration))
 
     def condition_json(self):
-        return _without_lazy_strings(self.configuration)
+        return self.configuration
 
     @property
     def is_valid(self):
-        return isinstance(self.condition_json().get("operator"), str)
+        return type(self.operator_name) is str
 
     def __repr__(self):
         if self.message is None:
