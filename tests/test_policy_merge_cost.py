@@ -167,37 +167,97 @@ def test_one_pass_merge_is_merging_one_by_one():
         assert policy._merged(nodes).to_json() == one_by_one.to_json(), names
 
 
-def sequential_build(defaults, assignments):
-    """How `permissions.policy_for` built a policy before `build_policy`."""
+CONTEXT_KEYS = ["x", "y", policy.ANY, SOME_CONTEXT]
+
+
+def masters_sequential_build(defaults, assignments):
+    """0.9.2's `permissions.policy_for`, written with `add_policy` and
+    `add_policy_for_context` only, so that it does not use the code under test.
+
+    Each default is added, then each of its contexts' grants in SOME_CONTEXT, and
+    each role in its context and then in SOME_CONTEXT. The deliberate differences
+    from 0.9.2: a default's grants in "*" (any context) are not copied (it already
+    applies in SOME_CONTEXT), and a default that is only a set of contexts is
+    copied like any other (0.9.2 copied nothing for one)."""
     root = RootPolicy()
     for default in defaults:
-        sum_policies(root, default)
+        root.add_policy(default)
+        for context, grants in policy.as_node(default).children.items():
+            if context != policy.ANY:
+                root.add_policy_for_context(grants, SOME_CONTEXT)
     for role, context in assignments:
         root.add_policy_for_context(role, context)
         root.add_policy_for_context(role, SOME_CONTEXT)
     return root
 
 
-@pytest.mark.parametrize("seed", range(40))
-def test_build_policy_is_the_sequential_build(seed):
+def random_default(rng):
+    """A settings default: a pool policy as is, or pool policies under context
+    keys (including "*" and SOME_CONTEXT)."""
+    if rng.random() < 0.3:
+        return POOL[rng.choice(list(POOL))][0]()
+    keys = rng.sample(CONTEXT_KEYS, rng.randint(1, 4))
+    return PolicyNode(children={k: POOL[rng.choice(list(POOL))][0]() for k in keys})
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_build_policy_is_masters_sequential_build(seed):
     rng = random.Random(seed)
     names = list(POOL)
-    defaults = [POOL[rng.choice(names)][0]() for _ in range(rng.randint(0, 3))]
+    defaults = [random_default(rng) for _ in range(rng.randint(0, 3))]
     assignments = [
-        (POOL[rng.choice(names)][0](), rng.choice(["x", "y", "*", SOME_CONTEXT]))
+        (POOL[rng.choice(names)][0](), rng.choice(CONTEXT_KEYS))
         for _ in range(rng.randint(0, 6))
     ]
 
     built = build_policy(defaults, assignments)
-    expected = sequential_build(defaults, assignments)
+    expected = masters_sequential_build(defaults, assignments)
 
     assert built.policy == expected.policy
     assert built.to_json() == expected.to_json()
     assert list(built.policy.children) == list(expected.policy.children)
+    for context in CONTEXT_KEYS:
+        b, e = built.policy.children.get(context), expected.policy.children.get(context)
+        assert (b is None) == (e is None)
+        if b is not None:
+            assert b == e and list(b.children) == list(e.children)
     for permission in (Permission("x", "y"), Permission("y", "z")):
         assert built.get_contexts_for(permission) == expected.get_contexts_for(
             permission
         )
+
+
+def test_build_policy_with_the_same_condition_in_two_contexts():
+    a1 = {"condition": "a == 1"}
+    # Settings defaults start at the context level, where "T": "<CEL>" is a
+    # condition.
+    default = policy_from_json(
+        {"x": {"GET": {"T": "a == 1"}}, "y": {"GET": {"T": "a == 1"}}}
+    )
+    role = policy_from_json({"GET": {"T": a1}})
+
+    built = build_policy([default], [(role, "x"), (role, "z")])
+
+    assert (
+        built.policy
+        == masters_sequential_build([default], [(role, "x"), (role, "z")]).policy
+    )
+    for context in ("x", "y", "z", SOME_CONTEXT):
+        assert built.to_json()[context] == {"GET": {"T": {"conditions": [a1]}}}
+
+
+def test_default_copies_keep_context_order_in_some_context():
+    a1, a2 = {"condition": "a == 1"}, {"condition": "a == 2"}
+    default = PolicyNode(
+        children={
+            "x": policy_from_json({"GET": {"T": a1}}),
+            "y": policy_from_json({"GET": {"T": a2}}),
+        }
+    )
+
+    built = build_policy([default], [])
+
+    assert built.to_json()[SOME_CONTEXT]["GET"]["T"]["conditions"] == [a1, a2]
 
 
 def test_build_policy_of_a_superuser_like_default():
