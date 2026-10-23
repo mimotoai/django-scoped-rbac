@@ -460,9 +460,10 @@ BOUND = 20
 def test_time_is_linear_including_copies_in_c(case):
     """Sees the quadratic copies done in C that the bytecode count cannot: 8 times
     the items take about 8 times as long when linear and 64 times when quadratic.
-    The larger size gets a deadline, so that a quadratic regression fails fast."""
-    small = cpu_seconds(TIMED[case](5_000))
-    large = cpu_seconds(TIMED[case](40_000), limit=3 * BOUND * small + 2)
+    Runs have deadlines, so that a quadratic regression fails fast."""
+    # Each run takes well under a second when linear.
+    small = cpu_seconds(TIMED[case](5_000), limit=5)
+    large = cpu_seconds(TIMED[case](40_000), limit=min(1.5 * BOUND * small + 1, 10))
 
     assert large <= BOUND * small, (small, large)
 
