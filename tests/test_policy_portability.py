@@ -252,3 +252,47 @@ def test_conditions_still_copy_as_themselves():
 
     assert copy.copy(condition) is condition
     assert copy.deepcopy(condition) is condition
+
+
+SAFE = 2**53 - 1
+
+
+@pytest.mark.parametrize("value", [SAFE + 1, -SAFE - 1, 2**64, -(10**20)], ids=repr)
+def test_an_int_must_be_within_the_i_json_range(value):
+    """JavaScript numbers are exact only up to 2**53 - 1 (I-JSON, RFC 7493)."""
+    with pytest.raises(ValueError, match=r"configuration\['v'\]\[0\] is .*2\*\*53"):
+        Operator({"operator": "o", "v": [value]})
+    with pytest.raises(ValueError, match="2\\*\\*53"):
+        Expression(value)
+
+
+@pytest.mark.parametrize(
+    "value, stored",
+    [
+        (SAFE, SAFE),
+        (-SAFE, -SAFE),
+        (1.0, 1),
+        (-0.0, 0),
+        (0.0, 0),
+        (-3.0, -3),
+        (float(SAFE), SAFE),
+        (1.5, 1.5),
+        (1e300, 1e300),
+        (float(2**60), float(2**60)),
+    ],
+    ids=repr,
+)
+def test_numbers_are_stored_as_javascript_reads_them(value, stored):
+    """An integral float within the I-JSON range is stored as an int (so 1.0 is
+    1, and -0.0 is 0); other floats as they are."""
+    condition = Operator({"operator": "o", "v": [value]})
+
+    (kept,) = condition.configuration["v"]
+    assert kept == stored and type(kept) is type(stored)
+    assert condition == Operator({"operator": "o", "v": [stored]})
+    assert not (stored == 0 and str(kept).startswith("-"))
+
+
+def test_true_is_not_the_number_one():
+    assert Operator({"operator": "o", "v": True}) != Operator({"operator": "o", "v": 1})
+    assert type(Operator({"operator": "o", "v": True}).configuration["v"]) is bool

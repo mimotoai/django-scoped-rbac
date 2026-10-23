@@ -31,7 +31,6 @@ def typed(v, **extra):
     "a, b",
     [
         (Operator(typed(1)), Operator(typed(True))),
-        (Operator(typed(1)), Operator(typed(1.0))),
         (Operator(typed(0)), Operator(typed(False))),
         (Operator(typed("1")), Operator(typed(1))),
         (Operator(typed(1), "m1"), Operator(typed(1), "m2")),
@@ -39,7 +38,7 @@ def typed(v, **extra):
         (Expression("a == 1", "m"), Expression("a == 1")),
         (Expression("a == 1"), Operator({"operator": "a == 1"})),
         (Expression(1), Expression(True)),
-        (Expression(1), Expression(1.0)),
+        (Expression(1), Expression(1.5)),
         # The same JSON value as a CEL expression (invalid) and as an operator.
         (Expression({"operator": "istrue"}), Operator({"operator": "istrue"})),
     ],
@@ -63,6 +62,10 @@ def test_conditions_that_differ(a, b):
             Operator({"b": 2, "a": 1, "operator": "o"}),
         ),
         (Expression("a == 1", "m"), Expression("a == 1", "m")),
+        # JSON numbers are the same by value, as in JavaScript.
+        (Operator(typed(1)), Operator(typed(1.0))),
+        (Operator(typed([0, {"x": -0.0}])), Operator(typed([0.0, {"x": 0}]))),
+        (Expression(1), Expression(1.0)),
     ],
     ids=repr,
 )

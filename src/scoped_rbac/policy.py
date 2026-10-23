@@ -195,6 +195,10 @@ def _message(message):
 
 _DONE = object()
 
+MAX_SAFE_INTEGER = 2**53 - 1
+"""The largest integer a condition may hold: JavaScript numbers are exact only up
+to it (I-JSON, RFC 7493)."""
+
 
 def _path_text(path):
     """The text of a `path` built by :func:`_json_value`: (parent, key) pairs."""
@@ -208,9 +212,11 @@ def _path_text(path):
 def _json_value(value, name):
     """A copy of `value` (called `name` in errors) made only of JSON values: dicts
     with string keys, lists, strings, ints, finite floats, booleans and None, with
-    tuples made lists. Raises ``TypeError`` for any other type (exact types: e.g.
-    neither a str subclass nor a lazy translation string is a string) and
-    ``ValueError`` for a float that is not finite, an int too large for JSON or a
+    tuples made lists and numbers as I-JSON (RFC 7493) has them: an int must be
+    within ±(2**53 - 1), and an integral float within that range is stored as an
+    int (1.0 as 1, -0.0 as 0). Raises ``TypeError`` for any other type (exact
+    types: e.g. neither a str subclass nor a lazy translation string is a string)
+    and ``ValueError`` for a float that is not finite, an int out of range or a
     value that contains itself. Iterative, so a deep value does not overflow the
     stack."""
     result = [None]
@@ -225,16 +231,17 @@ def _json_value(value, name):
         if item is None or kind is bool or kind is str:
             target[key] = item
         elif kind is int:
-            try:
-                str(item)
-            except ValueError:
+            if not -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
                 raise ValueError(
-                    f"{_path_text(path)} is an int too large for JSON"
-                ) from None
+                    f"{_path_text(path)} is outside the I-JSON range of integers, "
+                    "±(2**53 - 1)"
+                )
             target[key] = item
         elif kind is float:
             if not math.isfinite(item):
                 raise ValueError(f"{_path_text(path)} is {item}, which is not JSON")
+            if item.is_integer() and -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
+                item = int(item)  # As JavaScript reads it: 1.0 is 1, -0.0 is 0.
             target[key] = item
         elif kind is list or kind is tuple or kind is dict:
             if id(item) in enclosing:
