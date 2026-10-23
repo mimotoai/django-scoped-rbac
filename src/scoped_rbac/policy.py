@@ -17,6 +17,8 @@ from collections import namedtuple
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from django.utils.functional import Promise
+
 from .cel import compile_expression
 from .cel import evaluate as evaluate_cel
 from .conf import operators
@@ -127,9 +129,12 @@ class Condition(Policy):
 
     @property
     def is_valid(self):
-        """False for a condition the grammar does not allow (issue #17), which
-        raises when it is evaluated: a CEL expression that is not a string, or an
-        operator configuration whose ``"operator"`` is not a string."""
+        """False for a condition the policy JSON grammar does not allow (issue #17),
+        which raises when it is evaluated: a CEL expression that is not text (a
+        string, or UTF-8 bytes), or an operator configuration whose
+        ``"operator"`` is not a string (or lazy translation string). A valid
+        condition is written in JSON as ``{"condition": ...}`` with such values as
+        strings."""
         raise NotImplementedError()
 
     def to_json(self):
@@ -197,8 +202,41 @@ def _canonical_json(value):
     as lists). Otherwise a marker of the object itself, so that a value with no
     JSON form is never the same as another object."""
     if _has_json_form(value):
-        return json.dumps(value, sort_keys=True, separators=(",", ":"))
+        try:
+            return json.dumps(value, sort_keys=True, separators=(",", ":"))
+        except RecursionError:  # Too deep to write as JSON.
+            pass
     return ("object", id(value))
+
+
+def _without_lazy_strings(value):
+    """`value` with each lazy (translation) string, in it or in its lists, tuples
+    and dicts, as a string; `value` itself if it has none."""
+    if not _any_item(value, lambda item: isinstance(item, Promise)):
+        return value
+    if isinstance(value, Promise):
+        return str(value)
+    if isinstance(value, list | tuple):
+        return [_without_lazy_strings(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _without_lazy_strings(item) for key, item in value.items()}
+    return value
+
+
+def _any_item(value, predicate):
+    """True if `predicate` holds for `value` or anything in its lists, tuples and
+    dicts (keys and values)."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if predicate(item):
+            return True
+        if isinstance(item, list | tuple):
+            pending.extend(item)
+        elif isinstance(item, dict):
+            pending.extend(item)
+            pending.extend(item.values())
+    return False
 
 
 def _has_json_form(value):
@@ -257,11 +295,16 @@ class Expression(Condition):
         return _decision(evaluate_cel(self.compiled_expression, resource))
 
     def condition_json(self):
+        if isinstance(self.expression, bytes):
+            try:
+                return self.expression.decode("utf-8")  # As CEL reads it.
+            except UnicodeDecodeError:
+                pass
         return self.expression
 
     @property
     def is_valid(self):
-        return isinstance(self.expression, str)
+        return isinstance(self.condition_json(), str)
 
     def __repr__(self):
         if self.message is None:
@@ -298,11 +341,11 @@ class Operator(Condition):
         return _decision(self.resolved_operator(resource, self.configuration))
 
     def condition_json(self):
-        return self.configuration
+        return _without_lazy_strings(self.configuration)
 
     @property
     def is_valid(self):
-        return isinstance(self.operator_name, str)
+        return isinstance(self.condition_json().get("operator"), str)
 
     def __repr__(self):
         if self.message is None:

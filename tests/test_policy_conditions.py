@@ -6,6 +6,7 @@ import json
 import pytest
 
 from scoped_rbac import policy
+from scoped_rbac.cel import InvalidExpression
 from scoped_rbac.policy import (
     Expression,
     Operator,
@@ -228,3 +229,66 @@ class TestIdentityOfPythonValues:
         assert Operator({"operator": "o", "v": (1, 2)}) == Operator(
             {"operator": "o", "v": [1, 2]}
         )
+
+
+class TestValuesTheServerAccepts:
+    """A condition that the server evaluates is valid in the wire format, written
+    as JSON (issue #28)."""
+
+    @staticmethod
+    def round_trip(condition):
+        root = RootPolicy().add_policy_for_context(
+            PolicyNode(conditions=[condition]), "c"
+        )
+        wire = json.loads(json.dumps(root.to_json()))
+        return root, wire, RootPolicy.from_json(wire)
+
+    def test_a_utf8_bytes_expression(self):
+        condition = Expression(b"a == 1")
+
+        root, wire, copy = self.round_trip(condition)
+
+        assert condition.is_valid
+        assert wire == {"c": {"*": {"*": {"conditions": [{"condition": "a == 1"}]}}}}
+        for p in (root, copy):
+            assert (
+                p.evaluate(Permission("x", "y"), "c", {"a": 1})
+                is policy.Decision.ALLOWED
+            )
+            assert (
+                p.evaluate(Permission("x", "y"), "c", {"a": 2})
+                is policy.Decision.DENIED
+            )
+
+    def test_bytes_that_are_not_utf8_are_invalid(self):
+        condition = Expression(b"\xff")
+
+        assert not condition.is_valid
+        with pytest.raises(InvalidExpression):
+            condition.evaluate(resource={})
+
+    def test_lazy_strings_in_an_operator_configuration(self, monkeypatch):
+        from django.utils.translation import gettext_lazy
+
+        monkeypatch.setattr(
+            policy, "operators", lambda: {"istrue": lambda r, c: r == {"a": 3}}
+        )
+        condition = Operator(
+            {"operator": gettext_lazy("istrue"), "labels": [gettext_lazy("x")]}
+        )
+
+        root, wire, copy = self.round_trip(condition)
+
+        assert condition.is_valid
+        assert wire["c"]["*"]["*"]["conditions"] == [
+            {"condition": {"operator": "istrue", "labels": ["x"]}}
+        ]
+        for p in (root, copy):
+            assert (
+                p.evaluate(Permission("x", "y"), "c", {"a": 3})
+                is policy.Decision.ALLOWED
+            )
+            assert (
+                p.evaluate(Permission("x", "y"), "c", {"a": 2})
+                is policy.Decision.DENIED
+            )
