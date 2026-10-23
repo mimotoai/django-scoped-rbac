@@ -147,6 +147,12 @@ def test_from_json_builds_the_tree():
         {"ctx": True},
         {"ctx": {"GET": True}},
         {"ctx": {"GET": {"Thing": False}}},
+        # Leaves that are true only to Python's ==, or other scalars.
+        {"ctx": {"GET": {"Thing": 1}}},
+        {"ctx": {"GET": {"Thing": 1.0}}},
+        {"ctx": {"GET": {"Thing": 0}}},
+        {"ctx": {"GET": {"Thing": "true"}}},
+        {"ctx": {"GET": {"Thing": None}}},
         {"ctx": {"GET": {"Thing": {"conditions": [A1], "other": 1}}}},
         {"ctx": {"GET": {"Thing": {"conditions": A1}}}},
         {"ctx": {"GET": {"Thing": {"conditions": ["a == 1"]}}}},
