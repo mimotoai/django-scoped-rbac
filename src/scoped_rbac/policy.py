@@ -171,6 +171,20 @@ class Condition(Policy):
     def __hash__(self):
         return hash(self.identity)
 
+    def __copy__(self):
+        return self  # Conditions are not to be changed once made.
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __getstate__(self):
+        # Without what is computed from the rest: the compiled expression and
+        # the identity.
+        state = dict(self.__dict__)
+        state.pop("compiled_expression_", None)
+        state.pop("_identity", None)
+        return state
+
 
 def _message(message):
     if message is not None and not isinstance(message, str):
@@ -222,6 +236,7 @@ class Expression(Condition):
     """
 
     kind = "cel"
+    compiled_expression_ = None
 
     def __init__(self, expression, message=None):
         self.expression = expression
@@ -352,6 +367,15 @@ class PolicyNode(Policy):
         node = cls.__new__(cls)
         node._set(False, children, conditions, identities)
         return node
+
+    def __copy__(self):
+        return self  # Immutable.
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __reduce__(self):
+        return (type(self), (self.allow_all, dict(self.children), self.conditions))
 
     def __setattr__(self, name, value):
         raise AttributeError(f"{type(self).__name__} is immutable")

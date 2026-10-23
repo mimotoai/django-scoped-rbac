@@ -620,3 +620,42 @@ class TestExplain:
         assert root.explain(Permission("DELETE", "Thing"), "other") == Explanation(
             DENIED, ()
         )
+
+
+class TestCopying:
+    """Policies are immutable: copies are the policy itself, and they pickle."""
+
+    @staticmethod
+    def example():
+        return node(
+            Expression("a == 1", message="m"),
+            Operator({"operator": "istrue", "v": [1]}, message="n"),
+            x=node(A1, y=POLICY_TRUE),
+            **{"*": node(ISTRUE)},
+        )
+
+    def test_copy_and_deepcopy(self):
+        import copy
+
+        n = self.example()
+
+        assert copy.copy(n) is n
+        assert copy.deepcopy(n) is n
+        assert copy.deepcopy(A1) is A1
+        root = RootPolicy().add_policy_for_context(n, "c")
+        assert copy.deepcopy(root).to_json() == root.to_json()
+
+    def test_pickle(self):
+        import pickle
+
+        n = self.example()
+        n.evaluate("x", "y", resource={"a": 2})  # compiles its expressions
+
+        copied = pickle.loads(pickle.dumps(n))
+
+        assert copied == n
+        assert copied.to_json() == n.to_json()
+        assert copied.evaluate("x", "z", resource={"a": 1}) is ALLOWED
+        assert pickle.loads(pickle.dumps(POLICY_TRUE)) == POLICY_TRUE
+        root = RootPolicy().add_policy_for_context(n, "c")
+        assert pickle.loads(pickle.dumps(root)).to_json() == root.to_json()
