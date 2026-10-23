@@ -240,3 +240,53 @@ def test_every_reader_gets_its_own_copy(condition, key, monkeypatch):
         again = root.explain(*probe)
         assert again.decision is Decision.UNDETERMINED
         assert [snapshot(c.condition) for c in again.conditions] == [own]
+
+
+@pytest.mark.parametrize(
+    "instance",
+    [
+        Expression("a == 1"),
+        Operator({"operator": "o"}),
+        PolicyNode(conditions=[Expression("true")]),
+        policy.POLICY_TRUE,
+        RootPolicy(),
+    ],
+    ids=repr,
+)
+def test_policies_have_no_instance_dict(instance):
+    """So that nothing can be put in one to override its values or methods."""
+    with pytest.raises(TypeError):
+        vars(instance)
+    with pytest.raises(AttributeError):
+        instance.__dict__  # noqa: B018
+
+
+class Sneaky(dict):
+    """A dict that hides its non-string keys from iteration."""
+
+    def __iter__(self):
+        return (key for key in super().__iter__() if type(key) is str)
+
+    def keys(self):
+        return list(iter(self))
+
+
+def test_a_mapping_cannot_hide_a_key_from_the_check():
+    with pytest.raises(TypeError, match="key"):
+        PolicyNode(children=Sneaky({"ok": policy.POLICY_TRUE, 1: policy.POLICY_TRUE}))
+
+
+@pytest.mark.parametrize("safe_first", [False, True])
+def test_every_key_of_a_set_is_checked(safe_first):
+    """Before a dict keeps only the first of keys that are equal."""
+    import warnings
+
+    from django.utils.safestring import SafeString
+
+    keys = ["a1", SafeString("a1")]
+    if safe_first:
+        keys.reverse()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        with pytest.raises(TypeError, match="key"):
+            policy.PolicySet(*keys)

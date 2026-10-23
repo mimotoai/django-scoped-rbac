@@ -695,6 +695,6 @@ class TestCopying:
                 type(condition),
                 (condition.condition_json(), condition.message),
             )
-            assert copied.__dict__.get("compiled_expression_") is None
+            assert getattr(copied, "compiled_expression_", None) is None
             assert copied == condition
             assert copied.identity == identity

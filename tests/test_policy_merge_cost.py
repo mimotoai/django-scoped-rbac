@@ -311,7 +311,7 @@ def identity_comparisons(monkeypatch):
         if isinstance(value, CountedIdentity):
             return value
         value = CountedIdentity(value)
-        self.__dict__["_identity"] = value
+        object.__setattr__(self, "_identity", value)
         return value
 
     monkeypatch.setattr(Condition, "identity", property(counted_identity))

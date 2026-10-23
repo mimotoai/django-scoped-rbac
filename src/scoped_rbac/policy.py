@@ -84,6 +84,8 @@ class Policy:
     """Base class of policies: :class:`PolicyNode` and the conditions
     :class:`Expression` and :class:`Operator`."""
 
+    __slots__ = ()
+
     def evaluate(self, *keys, resource=None):
         """The :class:`Decision` for a request named by `keys` (context, action IRI,
         resource type IRI) on `resource`."""
@@ -114,7 +116,7 @@ class Condition(Policy):
     is not met). As a policy it applies whatever the keys of the request.
     """
 
-    message = None
+    __slots__ = ("_text", "_identity", "message")
 
     def evaluate(self, *keys, resource=None):
         return self.evaluate_condition(resource)
@@ -168,7 +170,7 @@ class Condition(Policy):
         depend on the order of their configuration's keys; numbers by value, so
         ``1`` and ``1.0`` are the same, but ``true`` is not ``1``) and their
         message."""
-        return self.__dict__["_identity"]
+        return self._identity
 
     def __setattr__(self, name, value):
         raise AttributeError(f"{type(self).__name__} is immutable")
@@ -290,8 +292,8 @@ class Expression(Condition):
     boolean.
     """
 
+    __slots__ = ("_is_text", "compiled_expression_")
     kind = "cel"
-    compiled_expression_ = None
 
     def __init__(self, expression, message=None):
         """`expression` is a CEL string; any other JSON value is kept as an invalid
@@ -300,6 +302,7 @@ class Expression(Condition):
         ``TypeError`` for a `message` that is not a string."""
         is_text = type(expression) is str
         object.__setattr__(self, "_is_text", is_text)
+        object.__setattr__(self, "compiled_expression_", None)
         self._store(
             expression if is_text else _json_value(expression, "expression"), message
         )
@@ -347,8 +350,8 @@ class Operator(Condition):
     falsy one denies.
     """
 
+    __slots__ = ("operator_name", "operator")
     kind = "operator"
-    operator = None
 
     def __init__(self, configuration, message=None):
         """`configuration` is a JSON object (a dict) and is copied (tuples become
@@ -362,6 +365,7 @@ class Operator(Condition):
             )
         configuration = _json_value(configuration, "configuration")
         object.__setattr__(self, "operator_name", configuration.get("operator"))
+        object.__setattr__(self, "operator", None)
         self._store(configuration, message)
 
     @property
@@ -426,15 +430,17 @@ class PolicyNode(Policy):
     __slots__ = ("allow_all", "children", "conditions", "_condition_identities")
 
     def __init__(self, allow_all=False, children=None, conditions=()):
-        for key in children or {}:
+        # Checked and kept from one copy, which no mapping can make differ.
+        items = list((children or {}).items())
+        for key, _ in items:
             if type(key) is not str:
                 raise TypeError(
                     f"A policy key must be a str, not {key!r}, a {type(key).__name__}"
                 )
         allow_all = bool(allow_all)
         if allow_all:
-            children, conditions = {}, ()
-        children = {key: as_node(child) for key, child in (children or {}).items()}
+            items, conditions = [], ()
+        children = {key: as_node(child) for key, child in items}
         self._set(allow_all, children, *_without_duplicates(conditions))
 
     def _set(self, allow_all, children, conditions, identities):
@@ -958,6 +964,8 @@ def policy_from_bool(b):
 class RootPolicy:
     """A user's effective policy: :attr:`policy` is a node whose keys are contexts,
     then action IRIs, then resource type IRIs."""
+
+    __slots__ = ("policy",)
 
     def __init__(self):
         self.policy = POLICY_FALSE
