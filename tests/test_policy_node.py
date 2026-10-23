@@ -670,14 +670,21 @@ class TestCopying:
             Expression("a == 1", "m"),
             Operator({"operator": "o", "v": [1]}),
         ):
-            identity = condition.identity  # Computed and cached.
+            identity = condition.identity
+            condition.evaluate(resource={"a": 1}) if isinstance(
+                condition, Expression
+            ) else None
 
-            state = condition.__getstate__()
+            constructor, args = condition.__reduce__()
             copied = pickle.loads(pickle.dumps(condition))
 
             assert copy.copy(condition) is condition
             assert copy.deepcopy(condition) is condition
-            assert "_identity" not in state and "compiled_expression_" not in state
-            assert "_identity" not in vars(copied)
+            # Pickled as its JSON value and message, so made (and checked) again.
+            assert (constructor, args) == (
+                type(condition),
+                (condition.condition_json(), condition.message),
+            )
+            assert copied.__dict__.get("compiled_expression_") is None
             assert copied == condition
             assert copied.identity == identity

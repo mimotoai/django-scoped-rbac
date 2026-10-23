@@ -122,10 +122,6 @@ class Condition(Policy):
     def evaluate_condition(self, resource):
         raise NotImplementedError()
 
-    def condition_json(self):
-        """The value of the ``"condition"`` key of :meth:`to_json`."""
-        raise NotImplementedError()
-
     @property
     def is_valid(self):
         """False for a condition the policy JSON grammar does not allow (issue #17),
@@ -146,23 +142,39 @@ class Condition(Policy):
             json_condition["message"] = self.message
         return json_condition
 
+    def _store(self, value, message):
+        """Keep `value` (as made by :func:`_json_value`) and `message`: the
+        condition cannot be changed afterwards, and readers get fresh copies."""
+        object.__setattr__(self, "_text", json.dumps(value, allow_nan=False))
+        object.__setattr__(self, "message", _message(message))
+        object.__setattr__(
+            self,
+            "_identity",
+            (type(self), self.kind, _canonical_json(value), self.message),
+        )
+
+    def _value(self):
+        """A fresh copy of the condition's value."""
+        return json.loads(self._text)
+
+    def condition_json(self):
+        """A copy of the value of the ``"condition"`` key of :meth:`to_json`."""
+        return self._value()
+
     @property
     def identity(self):
         """What makes two conditions the same condition: their class and kind, the
-        canonical JSON of their value (so JSON types count: ``1``, ``1.0`` and
-        ``true`` differ) and their message. Computed once: conditions are not to be
-        changed once made. The keys of an operator configuration are sorted, so
-        operators must not depend on their order."""
-        identity = self.__dict__.get("_identity")
-        if identity is None:
-            identity = (
-                type(self),
-                self.kind,
-                _canonical_json(self.condition_json()),
-                self.message,
-            )
-            self.__dict__["_identity"] = identity
-        return identity
+        canonical JSON of their value (with sorted keys, so operators must not
+        depend on the order of their configuration's keys; numbers by value, so
+        ``1`` and ``1.0`` are the same, but ``true`` is not ``1``) and their
+        message."""
+        return self.__dict__["_identity"]
+
+    def __setattr__(self, name, value):
+        raise AttributeError(f"{type(self).__name__} is immutable")
+
+    def __delattr__(self, name):
+        raise AttributeError(f"{type(self).__name__} is immutable")
 
     def __eq__(self, other):
         if not isinstance(other, Condition):
@@ -173,18 +185,14 @@ class Condition(Policy):
         return hash(self.identity)
 
     def __copy__(self):
-        return self  # Conditions are not to be changed once made.
+        return self  # Immutable.
 
     def __deepcopy__(self, memo):
         return self
 
-    def __getstate__(self):
-        # Without what is computed from the rest: the compiled expression and
-        # the identity.
-        state = dict(self.__dict__)
-        state.pop("compiled_expression_", None)
-        state.pop("_identity", None)
-        return state
+    def __reduce__(self):
+        # Made again from its JSON value, so checked again.
+        return (type(self), (self.condition_json(), self.message))
 
 
 def _message(message):
@@ -290,18 +298,23 @@ class Expression(Condition):
         condition, which raises when evaluated (issue #17). Raises ``TypeError`` or
         ``ValueError`` (see :func:`_json_value`) for a value that is not JSON, and
         ``TypeError`` for a `message` that is not a string."""
-        self.expression = (
-            expression
-            if type(expression) is str
-            else _json_value(expression, "expression")
+        is_text = type(expression) is str
+        object.__setattr__(self, "_is_text", is_text)
+        self._store(
+            expression if is_text else _json_value(expression, "expression"), message
         )
-        self.message = _message(message)
-        self.compiled_expression_ = None
+
+    @property
+    def expression(self):
+        """The CEL expression (a copy, if it is not a string)."""
+        return self._value()
 
     @property
     def compiled_expression(self):
         if self.compiled_expression_ is None:
-            self.compiled_expression_ = compile_expression(self.expression)
+            object.__setattr__(
+                self, "compiled_expression_", compile_expression(self.expression)
+            )
         return self.compiled_expression_
 
     def evaluate_condition(self, resource):
@@ -311,12 +324,9 @@ class Expression(Condition):
             resource = resource.to_cel()
         return _decision(evaluate_cel(self.compiled_expression, resource))
 
-    def condition_json(self):
-        return self.expression
-
     @property
     def is_valid(self):
-        return type(self.expression) is str
+        return self._is_text
 
     def __repr__(self):
         if self.message is None:
@@ -338,6 +348,7 @@ class Operator(Condition):
     """
 
     kind = "operator"
+    operator = None
 
     def __init__(self, configuration, message=None):
         """`configuration` is a JSON object (a dict) and is copied (tuples become
@@ -346,22 +357,26 @@ class Operator(Condition):
         string."""
         if type(configuration) is not dict:
             raise TypeError(
-                f"An operator configuration must be a dict, not {configuration!r}"
+                "An operator configuration must be a dict, not a "
+                f"{type(configuration).__name__}"
             )
-        self.configuration = _json_value(configuration, "configuration")
-        self.message = _message(message)
-        self.operator_name = configuration.get("operator", None)
-        self.operator = None
+        configuration = _json_value(configuration, "configuration")
+        object.__setattr__(self, "operator_name", configuration.get("operator"))
+        self._store(configuration, message)
+
+    @property
+    def configuration(self):
+        """A copy of the operator's configuration."""
+        return self._value()
 
     @property
     def resolved_operator(self):
         return operators().get(self.operator_name)
 
     def evaluate_condition(self, resource):
+        # The operator gets a copy of the configuration, so that it cannot
+        # change the condition.
         return _decision(self.resolved_operator(resource, self.configuration))
-
-    def condition_json(self):
-        return self.configuration
 
     @property
     def is_valid(self):
