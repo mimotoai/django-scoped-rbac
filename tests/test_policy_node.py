@@ -108,6 +108,8 @@ class TestNode:
         assert node(A1, x=node(A2)) == node(A1, x=node(A2))
         assert hash(node(A1, x=node(A2))) == hash(node(A1, x=node(A2)))
         assert node(A1) != node(A2)
+        assert node(x=node(A1)) != node(x=node(A2))
+        assert node(x=POLICY_TRUE) != node(x=POLICY_FALSE)
         assert POLICY_TRUE != True and POLICY_FALSE != {}
         assert node(A1, A2) != node(A2, A1)
         assert Expression("a == 1") == A1 and hash(Expression("a == 1")) == hash(A1)

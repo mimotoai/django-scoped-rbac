@@ -317,6 +317,7 @@ def test_an_invalid_condition_keeps_its_message():
         {"invalid": {"operator": "istrue"}, "kind": "operator"},
         {"invalid": 42, "kind": "operator"},
         {"invalid": 42, "kind": "other"},
+        {"invalid": {"operator": 5}, "kind": "bogus"},
         {"invalid": 42},
         {"invalid": 42, "kind": "cel", "other": 1},
         {"invalid": 42, "kind": "cel", "message": 5},

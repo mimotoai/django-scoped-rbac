@@ -39,6 +39,8 @@ def typed(v, **extra):
         (Operator(typed(1), "m1"), Operator(typed(1))),
         (Expression("a == 1", "m"), Expression("a == 1")),
         (Expression("a == 1"), Operator({"operator": "a == 1"})),
+        (Expression(1), Expression(True)),
+        (Expression(1), Expression(1.0)),
         # The same JSON value as a CEL expression (invalid) and as an operator.
         (Expression({"operator": "istrue"}), Operator({"operator": "istrue"})),
     ],
@@ -132,6 +134,8 @@ class TestConditionObjects:
             {"condition": "true", "message": "m", "x": 1},
             {"operator": "istrue"},
             {"conditions": "true"},
+            {"message": "m"},
+            {},
         ],
         ids=repr,
     )
