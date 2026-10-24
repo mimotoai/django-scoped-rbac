@@ -770,3 +770,57 @@ def test_key_errors_are_plain_and_worded_alike(make, error, message):
 
     assert type(raised.value) is error
     assert str(raised.value) == message
+
+
+def chain(kind, levels):
+    """`levels` lists or dicts, one in another, each beginning with a shallower
+    item (so that its height is not its first item's)."""
+    value = [0] if kind == "list" else {"a": 0}
+    for _ in range(levels - 1):
+        value = [[0], value] if kind == "list" else {"a": {"x": 0}, "b": value}
+    return value
+
+
+def wrapped(kind, value, levels):
+    for _ in range(levels):
+        value = [value] if kind == "list" else {"w": value}
+    return value
+
+
+LAYOUTS = {
+    # The shared value is met shallow, then deep.
+    "shallow-then-deep": lambda kind, shared, extra: {
+        "a": shared,
+        "b": wrapped(kind, shared, extra),
+    },
+    # Deep, then shallow.
+    "deep-then-shallow": lambda kind, shared, extra: {
+        "a": wrapped(kind, shared, extra),
+        "b": shared,
+    },
+    # At several levels, the deepest last.
+    "several-levels": lambda kind, shared, extra: {
+        "a": [shared, wrapped(kind, shared, extra // 2), wrapped(kind, shared, extra)]
+    },
+}
+
+
+@pytest.mark.parametrize("total, accepted", [(64, True), (65, False)])
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("kind", ["list", "dict"])
+def test_a_shared_value_counts_its_depth_where_it_is_deepest(
+    kind, layout, total, accepted
+):
+    """The configuration is level 1; its deepest use of the shared value decides."""
+    shared_levels_, extra = 20, total - 1 - 20
+    if layout == "several-levels":
+        extra -= 1  # Within the list "a".
+    configuration = {"operator": "o"} | LAYOUTS[layout](
+        kind, chain(kind, shared_levels_), extra
+    )
+
+    if accepted:
+        assert Operator(configuration).configuration == configuration
+    else:
+        with pytest.raises(ValueError, match="more than 64 levels"):
+            Operator(configuration)
