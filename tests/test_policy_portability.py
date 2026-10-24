@@ -551,7 +551,7 @@ def cyclic_structure():
     ids=["condition", "operator", "list-form", "structure"],
 )
 def test_a_cyclic_policy_json_raises_quickly(json_policy):
-    with deadline(5), pytest.raises(ValueError, match="more than 64 levels"):
+    with deadline(5), pytest.raises(ValueError, match="contains itself"):
         policy_from_json(json_policy())
 
 
@@ -568,7 +568,7 @@ def test_a_cyclic_settings_default_raises_when_resolved(monkeypatch, default):
         conf, "RESOLVED_SETTINGS", conf.Settings([{"POLICY_FOR_STAFF": default}])
     )
 
-    with deadline(5), pytest.raises(ValueError, match="more than 64 levels"):
+    with deadline(5), pytest.raises(ValueError, match="contains itself"):
         conf.policy_for_staff()
 
 
@@ -639,3 +639,42 @@ def test_a_number_outside_the_i_json_range_is_rejected_however_written(value):
                 }
             }
         )
+
+
+def shared_levels(levels):
+    """`levels` lists, each holding the next one twice: `levels` distinct lists,
+    but 2**levels paths to the innermost."""
+    value = [0]
+    for _ in range(levels):
+        value = [value, value]
+    return value
+
+
+def test_a_shared_value_is_checked_once():
+    """The check does not walk a shared value again on each path to it."""
+    from .test_policy_merge_cost import bytecodes
+
+    def work(levels):
+        value = shared_levels(levels)
+        return bytecodes(lambda: Operator({"operator": "o", "v": value}))
+
+    bytecodes(lambda: None)
+    small, large = work(8), work(16)
+
+    assert large <= 4 * small, (small, large)
+    value = shared_levels(18)
+    assert Operator({"operator": "o", "v": value}).configuration["v"] == value
+
+
+def test_a_cycle_beside_a_shared_value_raises_at_once():
+    configuration = {"operator": "o", "a": shared_levels(30)}
+    configuration["b"] = configuration
+
+    with deadline(5, cpu=True), pytest.raises(ValueError, match="contains itself"):
+        Operator(configuration)
+
+
+def test_a_shared_value_counts_its_depth_wherever_it_is():
+    deep = nested(60)
+    with pytest.raises(ValueError, match="more than 64 levels"):
+        Operator({"operator": "o", "a": deep, "b": [[[[[deep]]]]]})

@@ -236,29 +236,34 @@ def _json_value(value, name):
     within ±(2**53 - 1), and an integral float within that range is stored as an
     int (1.0 as 1, -0.0 as 0). Raises ``TypeError`` for any other type (exact
     types: e.g. neither a str subclass nor a lazy translation string is a string)
-    and ``ValueError`` for a float that is not finite, an int out of range or
-    lists and objects nested more than :data:`MAX_DEPTH` levels deep (as is a
-    value that contains itself)."""
-    return _json_copy(value, (name,), 0)
+    and ``ValueError`` for a float that is not finite, a number out of range, lists
+    and objects nested more than :data:`MAX_DEPTH` levels deep, or a value that
+    contains itself. A value shared on several paths is checked once."""
+    copied, _ = _json_copy(value, (name,), 0, {}, set())
+    return copied
 
 
-def _json_copy(item, path, depth):
+def _json_copy(item, path, depth, copies, enclosing):
+    """(copy, height) of `item` at `depth` (0 for the value itself). `copies`
+    holds each list or dict copied so far by id, with its height (levels of lists
+    and dicts), so that a value shared on several paths is checked and copied
+    once; `enclosing` holds the ids of the lists and dicts `item` is in."""
     kind = type(item)
     if kind is str:
         if _has_surrogate(item):
             raise ValueError(
                 f"{_path_text(path)} has a lone surrogate, which is not JSON"
             )
-        return item
+        return item, 0
     if item is None or kind is bool:
-        return item
+        return item, 0
     if kind is int:
         if not -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
             raise ValueError(
                 f"{_path_text(path)} is outside the I-JSON range of integers, "
                 "±(2**53 - 1)"
             )
-        return item
+        return item, 0
     if kind is float:
         if not math.isfinite(item):
             raise ValueError(f"{_path_text(path)} is {item}, which is not JSON")
@@ -269,29 +274,53 @@ def _json_copy(item, path, depth):
                 "±(2**53 - 1)"
             )
         if item.is_integer():
-            return int(item)  # As JavaScript reads it: 1.0 is 1, -0.0 is 0.
-        return item
+            return int(item), 0  # As JavaScript reads it: 1.0 is 1, -0.0 is 0.
+        return item, 0
     if kind is list or kind is tuple or kind is dict:
+        if id(item) in enclosing:
+            raise ValueError(f"{_path_text(path)} contains itself")
         if depth == MAX_DEPTH:
             raise ValueError(
-                f"{_path_text(path)} is nested more than {MAX_DEPTH} levels deep (or "
-                "contains itself)"
+                f"{_path_text(path)} is nested more than {MAX_DEPTH} levels deep"
             )
-        if kind is not dict:
-            return [
-                _json_copy(v, (*path, index), depth + 1) for index, v in enumerate(item)
-            ]
-        for k in item:
-            if type(k) is not str:
-                raise TypeError(
-                    f"{_path_text(path)} has the key {k!r}, a {type(k).__name__}, "
-                    "which is not a str"
-                )
-            if _has_surrogate(k):
+        if id(item) in copies:
+            copied, height = copies[id(item)]
+            if depth + height > MAX_DEPTH:
                 raise ValueError(
-                    f"{_path_text(path)} has the key {k!r}, which has a lone surrogate"
+                    f"{_path_text(path)} is nested more than {MAX_DEPTH} levels deep"
                 )
-        return {k: _json_copy(v, (*path, k), depth + 1) for k, v in item.items()}
+            return copied, height
+        enclosing.add(id(item))
+        height = 0
+        if kind is not dict:
+            copied = []
+            for index, v in enumerate(item):
+                value, child_height = _json_copy(
+                    v, (*path, index), depth + 1, copies, enclosing
+                )
+                copied.append(value)
+                height = max(height, child_height)
+        else:
+            for k in item:
+                if type(k) is not str:
+                    raise TypeError(
+                        f"{_path_text(path)} has the key {k!r}, a {type(k).__name__}, "
+                        "which is not a str"
+                    )
+                if _has_surrogate(k):
+                    raise ValueError(
+                        f"{_path_text(path)} has the key {k!r}, which has a lone "
+                        "surrogate"
+                    )
+            copied = {}
+            for k, v in item.items():
+                copied[k], child_height = _json_copy(
+                    v, (*path, k), depth + 1, copies, enclosing
+                )
+                height = max(height, child_height)
+        enclosing.discard(id(item))
+        copies[id(item)] = copied, height + 1
+        return copied, height + 1
     raise TypeError(
         f"{_path_text(path)} is a {kind.__name__}, which is not a JSON value"
     )
