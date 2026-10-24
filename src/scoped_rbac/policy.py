@@ -775,15 +775,27 @@ def _warn_deprecated(name):
     )
 
 
-def _merged(policies):
+def _merged(policies, merges=None):
     """The merge of `policies`, in order: the same as merging them one by one,
-    but in one pass."""
+    but in one pass. `merges` holds the merges made so far in this pass, by the
+    ids of their nodes, so that the same nodes merged under many keys (e.g. the
+    same roles assigned in many contexts) are merged once."""
+    if merges is None:
+        merges = {}
     nodes = [as_node(p) for p in policies]
     nodes = [node for node in nodes if not node.is_empty]
     # A node merged again adds nothing (OR is idempotent), so each is read once,
     # e.g. a role assigned in many contexts.
     seen = set()
     nodes = [node for node in nodes if not (id(node) in seen or seen.add(id(node)))]
+    key = tuple(map(id, nodes))
+    if key not in merges:
+        # The nodes are kept with their merge, so that their ids stay theirs.
+        merges[key] = _merged_nodes(nodes, merges), nodes
+    return merges[key][0]
+
+
+def _merged_nodes(nodes, merges):
     if not nodes:
         return POLICY_FALSE
     for node in nodes:
@@ -799,7 +811,7 @@ def _merged(policies):
         condition for node in nodes for condition in node.conditions
     )
     return PolicyNode._make(
-        {key: _merged(children) for key, children in grouped.items()},
+        {key: _merged(children, merges) for key, children in grouped.items()},
         conditions,
         identities,
     )
@@ -1211,15 +1223,28 @@ def _any_chain(leaf, depth):
     return PolicyNode(children={ANY: _any_chain(leaf, depth + 1)})
 
 
-def _wire_node(node, depth):
+def _wire_node(node, depth, made=None):
     """`node` at `depth` with what the wire format holds: allow-all and conditions
     only at :data:`WIRE_DEPTH`, those of a node above it moved down the
     :data:`ANY` chain (after the grants of its :data:`ANY` child, so that the order
-    of evaluation is kept), no children below it, and no empty nodes."""
+    of evaluation is kept), no children below it, and no empty nodes. `made` holds
+    the nodes made so far in this pass, by the id of the node and depth they are
+    for, so that a node in many places (e.g. a role assigned in many contexts) is
+    made once."""
+    if made is None:
+        made = {}
+    key = (id(node), depth)
+    if key not in made:
+        # The node is kept with what was made for it, so that its id stays its.
+        made[key] = _wire_node_for(node, depth, made), node
+    return made[key][0]
+
+
+def _wire_node_for(node, depth, made):
     if depth == WIRE_DEPTH:
         return PolicyNode(node.allow_all, {}, node.conditions)
     children = {
-        key: _wire_node(child, depth + 1) for key, child in node.children.items()
+        key: _wire_node(child, depth + 1, made) for key, child in node.children.items()
     }
     own = PolicyNode(node.allow_all, {}, node.conditions)
     if not own.is_empty:

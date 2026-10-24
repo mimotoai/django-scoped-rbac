@@ -185,6 +185,38 @@ def test_merging_the_same_node_again_reads_it_once(counted):
     assert looked_up(64) <= 2 * looked_up(4)
 
 
+@pytest.mark.parametrize(
+    "roles",
+    [
+        lambda: (big_role(200), big_role(200).sum_with(big_role(1))),
+        # Twins: equal, but separate objects.
+        lambda: (big_role(200), big_role(200)),
+    ],
+    ids=["different", "twins"],
+)
+def test_the_same_roles_in_many_contexts_are_merged_once(counted, roles):
+    """Each context with the same roles needs the same merge, done once."""
+    first, second = roles()
+
+    def looked_up(contexts):
+        pairs = [(role, f"c{i}") for i in range(contexts) for role in (first, second)]
+        return counts_for(counted, lambda: build_policy([], pairs))["identity"]
+
+    assert looked_up(64) <= 2 * looked_up(4)
+
+
+def test_writing_a_role_shared_by_many_contexts_reads_it_once(counted):
+    """The wire format of a role is worked out once, however many contexts have
+    it (writing it out for each is still needed)."""
+    role = big_role(200)
+
+    def looked_up(contexts):
+        root = build_policy([], [(role, f"c{i}") for i in range(contexts)])
+        return counts_for(counted, root.to_json)["identity"]
+
+    assert looked_up(64) <= 2 * looked_up(4)
+
+
 @pytest.mark.parametrize("n", [100, 800])
 def test_parsing_a_list_is_one_pass(counted, n):
     definition = [{"http.GET": f"a == {i}"} for i in range(n)] + [
