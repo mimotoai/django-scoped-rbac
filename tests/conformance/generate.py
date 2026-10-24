@@ -519,6 +519,41 @@ REJECTED = {
     ),
 }
 
+
+def numbers_text(*numbers):
+    """A wire document whose only leaf has an a_at_least condition for each of
+    `numbers` (JSON text) as its "min"."""
+    conditions = ", ".join(
+        '{"condition": {"operator": "a_at_least", "min": ' + n + "}}" for n in numbers
+    )
+    return '{"c1": {"http.GET": {"app.Thing": {"conditions": [' + conditions + "]}}}}"
+
+
+NUMBER_CASES = [
+    {
+        "name": "integral_float_is_the_integer",
+        "description": "1.0 is read as 1, and is the same condition as 1.",
+        "wire_text": numbers_text("1.0", "1"),
+        "probes": grid(["c1"], [GET], [THING], [{"a": 0}, {"a": 1}]),
+    },
+    {
+        "name": "exponent_is_the_integer",
+        "wire_text": numbers_text("1e0"),
+        "probes": grid(["c1"], [GET], [THING], [{"a": 0}, {"a": 1}]),
+    },
+    {
+        "name": "negative_zero_is_zero",
+        "wire_text": numbers_text("-0.0"),
+        "probes": grid(["c1"], [GET], [THING], [{"a": -1}, {"a": 0}]),
+    },
+    {
+        "name": "fraction_is_kept",
+        "wire_text": numbers_text("0.5"),
+        "probes": grid(["c1"], [GET], [THING], [{"a": 0}, {"a": 1}]),
+    },
+]
+
+
 FIXTURE_FILES = {
     "pool.json": (
         "The merge property tests' policy pool, as settings defaults and as roles "
@@ -536,6 +571,10 @@ FIXTURE_FILES = {
         MERGING_CASES,
     ),
     "wire.json": ("Policies given in the wire format.", WIRE_CASES),
+    "numbers.json": (
+        "Numbers in wire documents given as JSON text, read by their value.",
+        NUMBER_CASES,
+    ),
 }
 
 
@@ -547,6 +586,8 @@ def policy_for(case):
 
     if "wire_input" in case:
         return RootPolicy.from_json(case["wire_input"])
+    if "wire_text" in case:
+        return RootPolicy.from_json(json.loads(case["wire_text"]))
     policy = RootPolicy()
     for default in case.get("defaults", []):
         sum_policies(policy, policy_from_json(default))
@@ -628,7 +669,18 @@ def rejected():
     from scoped_rbac.policy import RootPolicy
 
     cases = [{"name": name, "wire_input": wire} for name, wire in REJECTED.items()]
-    cases += [{"name": name, "wire_text": text} for name, text in REJECTED_TEXT.items()]
+    for name, number in REJECTED_NUMBERS.items():
+        cases.append(
+            {
+                "name": name,
+                "number": number,
+                "wire_text": number_text(number),
+                # A positive control: the document with a valid number instead.
+                "valid_number": VALID_NUMBER,
+                "valid_text": number_text(VALID_NUMBER),
+            }
+        )
+        RootPolicy.from_json(json.loads(number_text(VALID_NUMBER)))
     for case in cases:
         wire = case.get("wire_input")
         if "wire_text" in case:
@@ -653,15 +705,19 @@ def number_text(number):
     )
 
 
-# Wire documents as JSON text, for numbers a JSON value would not keep as
-# written: integral numbers outside the I-JSON range however written, and a number
-# that is not a finite double.
-REJECTED_TEXT = {
-    "integral_float_above_range": number_text("9007199254740992.0"),
-    "exponent_above_range": number_text("1e16"),
-    "large_exponent": number_text("1e300"),
-    "exponent_beyond_double": number_text("1e400"),
+# Numbers to reject, written in wire documents as JSON text (for numbers a JSON
+# value in the fixture file would not keep as written): integral numbers outside
+# the I-JSON range however written, and numbers that are not finite doubles.
+REJECTED_NUMBERS = {
+    "integer_above_range": "9007199254740992",
+    "integer_below_range": "-9007199254740992",
+    "integral_float_above_range": "9007199254740992.0",
+    "exponent_above_range": "1e16",
+    "negative_exponent_below_range": "-1e16",
+    "large_exponent": "1e300",
+    "exponent_beyond_double": "1e400",
 }
+VALID_NUMBER = "9007199254740991"
 
 
 def configure_django():

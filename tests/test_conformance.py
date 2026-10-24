@@ -49,6 +49,8 @@ def policies_of(case):
     expected wire format."""
     if "wire_input" in case:
         yield "wire_input", RootPolicy.from_json(case["wire_input"])
+    if "wire_text" in case:
+        yield "wire_text", RootPolicy.from_json(json.loads(case["wire_text"]))
     if "defaults" in case or "assignments" in case:
         yield "authoring", policy_from_authoring(case)
     yield "wire", RootPolicy.from_json(case["wire"])
@@ -83,7 +85,9 @@ def test_pool_is_the_merge_property_pool(name):
 @pytest.mark.parametrize("name", CASES)
 def test_engine_matches_fixture(name):
     case = CASES[name]
-    assert ("wire_input" in case) != ("defaults" in case or "assignments" in case)
+    inputs = [key in case for key in ("wire_input", "wire_text")]
+    inputs.append("defaults" in case or "assignments" in case)
+    assert inputs.count(True) == 1
 
     for source, policy in policies_of(case):
         assert policy.to_json() == case["wire"], source
@@ -128,3 +132,30 @@ def test_there_are_documents_to_reject():
 def test_engine_rejects_malformed_wire_documents(name):
     with pytest.raises(ValueError, match="Invalid policy wire format"):
         RootPolicy.from_json(wire_of(REJECTED[name]))
+
+
+def test_numbers_are_read_by_value_from_wire_text():
+    """Integral numbers however written are read as integers, and conditions that
+    differ only in how a number is written are one condition."""
+    texts = [c["wire_text"] for c in CASES.values() if "wire_text" in c]
+    for spelling in ('"min": 1.0', '"min": 1e0', '"min": -0.0'):
+        assert any(spelling in text for text in texts), spelling
+    duplicate = CASES["numbers/integral_float_is_the_integer"]
+    assert duplicate["wire"]["c1"]["http.GET"]["app.Thing"] == {
+        "conditions": [{"condition": {"operator": "a_at_least", "min": 1}}]
+    }
+
+
+def test_each_number_reject_case_is_rejected_for_its_number():
+    """A positive control: the same document with a valid number is accepted."""
+    cases = [case for case in REJECTED.values() if "number" in case]
+    numbers = {case["number"] for case in cases}
+    assert {"9007199254740992", "-9007199254740992", "1e16", "1e400"} <= numbers
+    for case in cases:
+        assert (
+            case["wire_text"].replace(case["number"], case["valid_number"])
+            == (case["valid_text"])
+        )
+        RootPolicy.from_json(json.loads(case["valid_text"]))
+        with pytest.raises(ValueError):
+            RootPolicy.from_json(json.loads(case["wire_text"]))

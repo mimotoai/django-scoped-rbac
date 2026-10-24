@@ -1,0 +1,102 @@
+{
+  "description": "Numbers in wire documents given as JSON text, read by their value.",
+  "cases": [
+    {
+      "name": "integral_float_is_the_integer",
+      "description": "1.0 is read as 1, and is the same condition as 1.",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"a_at_least\", \"min\": 1.0}}, {\"condition\": {\"operator\": \"a_at_least\", \"min\": 1}}]}}}}",
+      "wire": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": {
+                    "operator": "a_at_least",
+                    "min": 1
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 0}, "expected": "denied", "conditions": [{"condition": {"operator": "a_at_least", "min": 1}, "decision": "denied"}]},
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 1}, "expected": "allowed", "conditions": [{"condition": {"operator": "a_at_least", "min": 1}, "decision": "allowed"}]}
+      ]
+    },
+    {
+      "name": "exponent_is_the_integer",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"a_at_least\", \"min\": 1e0}}]}}}}",
+      "wire": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": {
+                    "operator": "a_at_least",
+                    "min": 1
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 0}, "expected": "denied", "conditions": [{"condition": {"operator": "a_at_least", "min": 1}, "decision": "denied"}]},
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 1}, "expected": "allowed", "conditions": [{"condition": {"operator": "a_at_least", "min": 1}, "decision": "allowed"}]}
+      ]
+    },
+    {
+      "name": "negative_zero_is_zero",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"a_at_least\", \"min\": -0.0}}]}}}}",
+      "wire": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": {
+                    "operator": "a_at_least",
+                    "min": 0
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": -1}, "expected": "denied", "conditions": [{"condition": {"operator": "a_at_least", "min": 0}, "decision": "denied"}]},
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 0}, "expected": "allowed", "conditions": [{"condition": {"operator": "a_at_least", "min": 0}, "decision": "allowed"}]}
+      ]
+    },
+    {
+      "name": "fraction_is_kept",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"a_at_least\", \"min\": 0.5}}]}}}}",
+      "wire": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": {
+                    "operator": "a_at_least",
+                    "min": 0.5
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 0}, "expected": "denied", "conditions": [{"condition": {"operator": "a_at_least", "min": 0.5}, "decision": "denied"}]},
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 1}, "expected": "allowed", "conditions": [{"condition": {"operator": "a_at_least", "min": 0.5}, "decision": "allowed"}]}
+      ]
+    }
+  ]
+}

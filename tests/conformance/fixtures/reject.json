@@ -979,20 +979,53 @@
       }
     },
     {
+      "name": "integer_above_range",
+      "number": "9007199254740992",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740992}}]}}}}",
+      "valid_number": "9007199254740991",
+      "valid_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740991}}]}}}}"
+    },
+    {
+      "name": "integer_below_range",
+      "number": "-9007199254740992",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": -9007199254740992}}]}}}}",
+      "valid_number": "9007199254740991",
+      "valid_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740991}}]}}}}"
+    },
+    {
       "name": "integral_float_above_range",
-      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740992.0}}]}}}}"
+      "number": "9007199254740992.0",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740992.0}}]}}}}",
+      "valid_number": "9007199254740991",
+      "valid_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740991}}]}}}}"
     },
     {
       "name": "exponent_above_range",
-      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 1e16}}]}}}}"
+      "number": "1e16",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 1e16}}]}}}}",
+      "valid_number": "9007199254740991",
+      "valid_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740991}}]}}}}"
+    },
+    {
+      "name": "negative_exponent_below_range",
+      "number": "-1e16",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": -1e16}}]}}}}",
+      "valid_number": "9007199254740991",
+      "valid_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740991}}]}}}}"
     },
     {
       "name": "large_exponent",
-      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 1e300}}]}}}}"
+      "number": "1e300",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 1e300}}]}}}}",
+      "valid_number": "9007199254740991",
+      "valid_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740991}}]}}}}"
     },
     {
       "name": "exponent_beyond_double",
-      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 1e400}}]}}}}"
+      "number": "1e400",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 1e400}}]}}}}",
+      "valid_number": "9007199254740991",
+      "valid_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740991}}]}}}}"
     }
   ]
 }

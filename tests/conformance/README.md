@@ -42,17 +42,27 @@ A case is an object with:
 
 `fixtures/reject.json` is different: `{"description", "cases": [{"name",
 "wire_input"}, ...]}`, where each `wire_input` is a malformed wire document that an
-implementation must reject. A case may have `"wire_text"` instead: the document
-as JSON text, for numbers that a JSON value in the fixture file would not keep as
-written (such as `9007199254740992.0` or `1e400`); parse it with the
-implementation's own JSON reader. Implementations must reject each document (raise an error, not build a policy): wrong depth, a
-leaf-shaped object above the resource type level, a leaf other than `true` or
-`{"conditions": [...]}` (including `false`, numbers, `"true"` and `null`), extra
-keys, `"conditions"` that is not a list, a condition of the wrong shape, a message
-that is not a string, an invalid marker that is malformed or holds a valid
-condition, and values outside I-JSON (integers out of range, nesting deeper than
-64 levels, lone surrogates; see **Conditions**). (Object keys that are not strings cannot be written in JSON; an
-implementation reading another representation must reject them too.)
+implementation must reject (raise an error, not build a policy). A case may have
+`"wire_text"` instead: the document as JSON text, for numbers that a JSON value in
+the fixture file would not keep as written (such as `9007199254740992.0` or
+`1e400`); parse it with the implementation's own JSON reader. Such a case also
+has `"number"` (the number as written), and a positive control: `"valid_text"`,
+the same document with `"valid_number"` in its place, which must be accepted, so
+that the document is rejected for its number and nothing else.
+
+The documents to reject cover: wrong depth, a leaf-shaped object above the
+resource type level, a leaf other than `true` or `{"conditions": [...]}`
+(including `false`, numbers, `"true"` and `null`), extra keys, `"conditions"`
+that is not a list, a condition of the wrong shape, a message that is not a
+string, an invalid marker that is malformed or holds a valid condition, and
+values outside I-JSON (numbers out of range, nesting deeper than 64 levels, lone
+surrogates; see **Conditions**). (Object keys that are not strings cannot be
+written in JSON; an implementation reading another representation must reject
+them too.)
+
+Other cases may also give their wire document as `"wire_text"` (in
+`fixtures/numbers.json`, numbers written as `1.0`, `1e0` and `-0.0`), to be parsed
+the same way.
 
 ## Building the policy from authoring inputs
 
@@ -111,10 +121,10 @@ Either form may have a `"message"` string, which is part of the condition.
 
 Values follow I-JSON (RFC 7493):
 
-- Integers are within ±(2**53 − 1). A reader must reject a number outside that
-  range however it is written (`9007199254740992`, `9007199254740992.0`, `1e16`;
-  every such number is integral), and a number that is not a finite double
-  (`1e400`).
+- A number is judged by its value as a double. Integers are within
+  ±(2**53 − 1): a reader must reject a number whose value is outside that range
+  however it is written (`9007199254740992`, `9007199254740992.0`, `1e16`; every
+  such number is integral), and a number that is not a finite double (`1e400`).
 - Numbers are values: a writer writes an integral number within that range as an
   integer (`1`, not `1.0`; `0`, not `-0.0`), and a reader must accept one written
   otherwise (`1.0`, `1e0`, `-0.0`) and read it as that integer, as the Python
