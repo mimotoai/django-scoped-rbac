@@ -44,8 +44,9 @@ new *Policies* documentation page.
   default's grants in ``"*"`` are also granted in ``__SOME_CONTEXT__``, like its
   other context grants, as in 0.9.2.
 * ``RootPolicy.from_json``, reading the ``/policy`` wire format back into a policy
-  that evaluates and explains every request as the original, for clients and
-  tests. (Its GET list filtering may differ in either direction: top-level
+  for clients and tests: for a policy of plain ``Expression`` and ``Operator``
+  conditions, one that evaluates and explains every request as the original (a
+  subclass of either is read back as its base condition). (Its GET list filtering may differ in either direction: top-level
   conditions are under ``"*"`` in the wire format, and contexts that grant
   nothing are left out of it.)
 * ``permissions.build_policy(defaults, assignments)`` and
@@ -148,8 +149,9 @@ new *Policies* documentation page.
 **Fixed:**
 
 * ``RootPolicy.to_json`` and ``/policy`` no longer fail for policies with operator
-  conditions (``Operator.to_json`` raised), and the output round-trips through
-  ``RootPolicy.from_json``; ``Operator.from_json`` returns an ``Operator`` (#28).
+  conditions (``Operator.to_json`` raised), and for plain conditions the output
+  round-trips through ``RootPolicy.from_json``; ``Operator.from_json`` returns an
+  ``Operator`` (#28).
 
 **Upgrade notes:**
 
@@ -160,6 +162,20 @@ new *Policies* documentation page.
   (see **Changed**); otherwise resolving the setting now raises ``TypeError`` or
   ``ValueError``. Replace e.g. ``Decimal``, ``datetime``, enum members and lazy
   translation strings with plain strings or numbers.
+* Check stored role definitions before upgrading. A definition with a number
+  outside ±(2**53 − 1) (however written, e.g. ``1e16``), a condition value nested
+  more than 64 levels deep, or a lone surrogate in a key or condition value now
+  fails when it is parsed: every request of a user it is assigned to then fails
+  with a server error (failing closed) until the definition is fixed.
+* Such definitions can still be created through the REST API, which does not
+  validate them: a role posted with, e.g., ``1e16`` or ``9007199254740992`` in an
+  operator configuration is saved (201), and its assignees' requests then fail
+  as above. (Numbers that are not finite, such as ``1e400`` or ``NaN``, are
+  rejected by the JSON parser with 400, as before.)
+* Role definitions and settings defaults with a ``"*"`` key (as a context,
+  action or resource type) now grant in every context, action or resource type
+  at that level, widening what they allow; check for existing ones, as for rows
+  stored with ``rbac_context`` ``"*"``.
 * ``/policy`` shows a user the configuration of every operator condition in their
   policy (the view allows any user), so do not put secrets in operator
   configurations.
