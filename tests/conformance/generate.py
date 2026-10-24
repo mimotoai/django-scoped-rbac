@@ -627,18 +627,41 @@ def rejected():
     here with the Python engine."""
     from scoped_rbac.policy import RootPolicy
 
-    for name, wire in REJECTED.items():
+    cases = [{"name": name, "wire_input": wire} for name, wire in REJECTED.items()]
+    cases += [{"name": name, "wire_text": text} for name, text in REJECTED_TEXT.items()]
+    for case in cases:
+        wire = case.get("wire_input")
+        if "wire_text" in case:
+            wire = json.loads(case["wire_text"])
         try:
             RootPolicy.from_json(wire)
         except ValueError:
             continue
-        raise AssertionError(f"{name} is not rejected")
+        raise AssertionError(f"{case['name']} is not rejected")
     return {
         "description": "Wire documents that must be rejected as malformed.",
-        "cases": [
-            {"name": name, "wire_input": wire} for name, wire in REJECTED.items()
-        ],
+        "cases": cases,
     }
+
+
+def number_text(number):
+    """A wire document whose only condition's operator configuration holds the
+    number written as `number`."""
+    return (
+        '{"c1": {"http.GET": {"app.Thing": {"conditions": [{"condition": '
+        '{"operator": "o", "v": ' + number + "}}]}}}}"
+    )
+
+
+# Wire documents as JSON text, for numbers a JSON value would not keep as
+# written: integral numbers outside the I-JSON range however written, and a number
+# that is not a finite double.
+REJECTED_TEXT = {
+    "integral_float_above_range": number_text("9007199254740992.0"),
+    "exponent_above_range": number_text("1e16"),
+    "large_exponent": number_text("1e300"),
+    "exponent_beyond_double": number_text("1e400"),
+}
 
 
 def configure_django():

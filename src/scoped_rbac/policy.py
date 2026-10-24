@@ -262,7 +262,13 @@ def _json_copy(item, path, depth):
     if kind is float:
         if not math.isfinite(item):
             raise ValueError(f"{_path_text(path)} is {item}, which is not JSON")
-        if item.is_integer() and -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
+        if not -MAX_SAFE_INTEGER <= item <= MAX_SAFE_INTEGER:
+            # Integral, and not exactly an integer in JavaScript.
+            raise ValueError(
+                f"{_path_text(path)} is outside the I-JSON range of integers, "
+                "±(2**53 - 1)"
+            )
+        if item.is_integer():
             return int(item)  # As JavaScript reads it: 1.0 is 1, -0.0 is 0.
         return item
     if kind is list or kind is tuple or kind is dict:

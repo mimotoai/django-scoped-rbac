@@ -241,7 +241,7 @@ VALID = [
     Operator(
         {
             "operator": "record",
-            "v": [1, 1.0, -0.0, 1e300, True, False, None, "é ", {"x": [[]]}],
+            "v": [1, 1.0, -0.0, 1.5e15, True, False, None, "é ", {"x": [[]]}],
             "t": (1, 2),
             "nested": {"z": {}, "a": [{"b": (None,)}]},
         },
@@ -334,8 +334,10 @@ def test_an_int_must_be_within_the_i_json_range(value):
         (-3.0, -3),
         (float(SAFE), SAFE),
         (1.5, 1.5),
-        (1e300, 1e300),
-        (float(2**60), float(2**60)),
+        (1.5e15, 1_500_000_000_000_000),
+        (0.1, 0.1),
+        (-2.5, -2.5),
+        (2.0**52 - 0.5, 2.0**52 - 0.5),
     ],
     ids=repr,
 )
@@ -613,3 +615,27 @@ def test_characters_beyond_the_basic_plane_are_json():
 
     assert condition.message == "\U0001f600"
     assert PolicyNode(children={"\U0001f600": policy.POLICY_TRUE})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [float(2**53), -float(2**53), 1e16, 1e300, -1e300, 2.0**60],
+    ids=repr,
+)
+def test_a_number_outside_the_i_json_range_is_rejected_however_written(value):
+    """Every float of that size is integral, and JavaScript cannot tell it from
+    an int."""
+    with pytest.raises(ValueError, match=r"configuration\['v'\]\[0\] is .*2\*\*53"):
+        Operator({"operator": "o", "v": [value]})
+    with pytest.raises(ValueError, match="Invalid policy wire format"):
+        RootPolicy.from_json(
+            {
+                "c": {
+                    "a": {
+                        "r": {
+                            "conditions": [{"condition": {"operator": "o", "v": value}}]
+                        }
+                    }
+                }
+            }
+        )

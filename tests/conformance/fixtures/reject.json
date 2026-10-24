@@ -977,6 +977,22 @@
           }
         }
       }
+    },
+    {
+      "name": "integral_float_above_range",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 9007199254740992.0}}]}}}}"
+    },
+    {
+      "name": "exponent_above_range",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 1e16}}]}}}}"
+    },
+    {
+      "name": "large_exponent",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 1e300}}]}}}}"
+    },
+    {
+      "name": "exponent_beyond_double",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"o\", \"v\": 1e400}}]}}}}"
     }
   ]
 }

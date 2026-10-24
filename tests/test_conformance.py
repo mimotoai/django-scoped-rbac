@@ -109,11 +109,22 @@ def test_engine_matches_fixture(name):
 REJECTED = {case["name"]: case for case in json.loads(REJECT_FILE.read_text())["cases"]}
 
 
+def wire_of(case):
+    """A reject case's wire document: `wire_input`, or `wire_text` (JSON text, for
+    numbers a JSON value in the fixture file would not keep as written)."""
+    if "wire_text" in case:
+        return json.loads(case["wire_text"])
+    return case["wire_input"]
+
+
 def test_there_are_documents_to_reject():
     assert len(REJECTED) > 30
+    texts = [case["wire_text"] for case in REJECTED.values() if "wire_text" in case]
+    for number in ("9007199254740992.0", "1e16", "1e300", "1e400"):
+        assert any(number in text for text in texts), number
 
 
 @pytest.mark.parametrize("name", REJECTED)
 def test_engine_rejects_malformed_wire_documents(name):
     with pytest.raises(ValueError, match="Invalid policy wire format"):
-        RootPolicy.from_json(REJECTED[name]["wire_input"])
+        RootPolicy.from_json(wire_of(REJECTED[name]))
