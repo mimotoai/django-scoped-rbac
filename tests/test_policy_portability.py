@@ -878,6 +878,14 @@ def test_every_public_parser_raises_plain_key_errors(name):
     assert str(raised.value).startswith("policy JSON")
 
 
+@pytest.mark.parametrize("name", ENTRY_POINTS)
+def test_every_public_parser_has_its_public_name(name):
+    parse, _ = ENTRY_POINTS[name]
+
+    assert parse is getattr(policy, name)
+    assert parse.__name__ == parse.__qualname__ == name
+
+
 def test_an_error_about_a_huge_int_is_short():
     """Python cannot write an int of more than 4300 digits as text."""
     huge = 10**5000

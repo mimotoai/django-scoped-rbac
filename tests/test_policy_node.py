@@ -362,7 +362,8 @@ class TestDeprecatedConstructors:
     def test_expression_list_merges_the_grants_of_a_member_that_is_not_a_condition(
         self,
     ):
-        """0.9.2 ignored them (see CHANGELOG)."""
+        """As in 0.9.2, which however neither granted them in __SOME_CONTEXT__ nor
+        counted them when filtering GET lists (see CHANGELOG)."""
         with pytest.deprecated_call():
             built = ExpressionList(Expression("false"), PolicySet("x"))
 
@@ -404,6 +405,46 @@ class TestDeprecatedConstructors:
             assert CompoundPolicy(node(x=POLICY_TRUE), None, POLICY_TRUE) == (
                 POLICY_TRUE
             )
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        PolicyTrue,
+        PolicyFalse,
+        lambda: PolicySet("x"),
+        lambda: PolicyDict({}),
+        lambda: ExpressionList(),
+        lambda: CompoundPolicy(),
+    ],
+    ids=[
+        "PolicyTrue",
+        "PolicyFalse",
+        "PolicySet",
+        "PolicyDict",
+        "ExpressionList",
+        "CompoundPolicy",
+    ],
+)
+def test_a_deprecation_warning_names_the_caller(make):
+    def caller():
+        return make()
+
+    with pytest.warns(DeprecationWarning) as warned:
+        caller()
+
+    assert [w.filename for w in warned] == [__file__]
+
+
+@pytest.mark.parametrize("truthy, falsy", [(2, 0), ("yes", ""), ([1], [])])
+def test_allow_all_is_kept_as_a_bool(truthy, falsy):
+    for value, expected in ((truthy, POLICY_TRUE), (falsy, POLICY_FALSE)):
+        made = PolicyNode(allow_all=value)
+
+        assert made.allow_all is expected.allow_all
+        assert made == expected
+        assert hash(made) == hash(expected)
+        assert made.to_json() == expected.to_json()
 
 
 def test_a_lone_condition_settings_default_is_a_node(monkeypatch):

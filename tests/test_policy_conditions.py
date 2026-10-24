@@ -254,3 +254,39 @@ def test_a_subclass_beside_its_base_is_kept_on_the_server_and_read_back_as_one()
         ),
     ):
         assert subclass in merged.conditions and len(merged.conditions) == 2
+
+
+def test_an_operator_gets_an_empty_resource_as_it_is(monkeypatch):
+    """`{}` is a resource (with no fields), not the absence of one (`None`)."""
+    received = []
+
+    def records(resource, configuration):
+        received.append(resource)
+        return resource is not None
+
+    monkeypatch.setattr(policy, "operators", lambda: {"records": records})
+    root = RootPolicy().add_json_policy_for_context(
+        {"GET": {"Thing": {"condition": {"operator": "records"}}}}, "c"
+    )
+    get = Permission("GET", "Thing")
+
+    assert root.should_allow(get, "c", {}) is True
+    assert root.explain(get, "c", {}).decision is policy.Decision.ALLOWED
+    assert root.should_allow(get, "c") is False
+    assert [type(r) for r in received] == [dict, dict, type(None)]
+
+
+@pytest.mark.parametrize(
+    "condition, text",
+    [
+        (Expression("a == 1", "Only a"), "Expression 'a == 1' message='Only a'"),
+        (
+            Operator({"operator": "o"}, "Only o"),
+            '{"operator": "o"} message=\'Only o\'',
+        ),
+    ],
+    ids=["expression", "operator"],
+)
+def test_a_conditions_repr_shows_its_message(condition, text):
+    assert repr(condition) == text
+    assert text in repr(PolicyNode(conditions=[condition]).conditions)
