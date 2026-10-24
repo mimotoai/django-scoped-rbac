@@ -701,17 +701,30 @@ def test_from_json_of_a_very_deep_condition_raises_a_short_value_error(condition
     assert len(str(raised.value)) < 1000
 
 
-def test_errors_show_long_values_shortened():
-    long = "x" * 100_000
-    for make in (
-        lambda: Expression("true", [long]),
-        lambda: PolicyNode(children={long.encode(): policy.POLICY_TRUE}),
-        lambda: PolicyNode(conditions=[[long]]),
-        lambda: Expression(long + "\ud800"),
-    ):
-        with pytest.raises((TypeError, ValueError)) as raised:
-            make()
-        assert len(str(raised.value)) < 1000
+LONG = "x" * 100_000
+
+SHORTENED = {
+    "message type": lambda: Expression("true", [LONG]),
+    "message surrogate": lambda: Expression("true", LONG + "\ud800"),
+    "expression surrogate": lambda: Expression(LONG + "\ud800"),
+    "key type": lambda: PolicyNode(children={LONG.encode(): policy.POLICY_TRUE}),
+    "key surrogate": lambda: PolicyNode(children={LONG + "\ud800": policy.POLICY_TRUE}),
+    "not a condition": lambda: PolicyNode(conditions=[[LONG]]),
+    "value path": lambda: Operator({"operator": "o", LONG: {1: 2}}),
+    "condition parts": lambda: Expression.from_json([LONG]),
+    "wire condition": lambda: RootPolicy.from_json(
+        {"c": {"a": {"r": {"conditions": [[LONG]]}}}}
+    ),
+    "wire path": lambda: RootPolicy.from_json({LONG: {"a": {"r": False}}}),
+}
+
+
+@pytest.mark.parametrize("name", SHORTENED)
+def test_errors_show_long_values_shortened(name):
+    with pytest.raises((TypeError, ValueError)) as raised:
+        SHORTENED[name]()
+
+    assert len(str(raised.value)) < 1000
 
 
 @pytest.mark.parametrize(
