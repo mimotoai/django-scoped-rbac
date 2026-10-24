@@ -647,6 +647,8 @@ class PolicyNode(Policy):
 
     def sum_with(self, other_policy):
         other = as_node(other_policy)
+        if other is self:  # Merging a node with itself adds nothing.
+            return self
         if self.allow_all or other.is_empty:
             return self
         if other.allow_all or self.is_empty:
@@ -769,6 +771,10 @@ def _merged(policies):
     but in one pass."""
     nodes = [as_node(p) for p in policies]
     nodes = [node for node in nodes if not node.is_empty]
+    # A node merged again adds nothing (OR is idempotent), so each is read once,
+    # e.g. a role assigned in many contexts.
+    seen = set()
+    nodes = [node for node in nodes if not (id(node) in seen or seen.add(id(node)))]
     if not nodes:
         return POLICY_FALSE
     for node in nodes:

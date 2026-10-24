@@ -132,6 +132,59 @@ def test_a_users_policy_is_built_in_one_pass(counted, user, rf):
     assert small["make"] == large["make"]
 
 
+def big_role(size):
+    return policy_from_json([{"http.GET": f"a == {i}"} for i in range(size)])
+
+
+@pytest.mark.parametrize(
+    "contexts", [lambda i: "c", lambda i: f"c{i}"], ids=["one", "many"]
+)
+def test_assigning_one_role_many_times_reads_it_once(counted, contexts):
+    """Merging is an idempotent OR, so the same node merged again adds nothing: the
+    work does not grow with the number of assignments times the role's size."""
+    role = big_role(200)
+
+    def looked_up(assignments):
+        pairs = [(role, contexts(i)) for i in range(assignments)]
+        return counts_for(counted, lambda: build_policy([], pairs))["identity"]
+
+    assert looked_up(64) <= 2 * looked_up(4)
+
+
+@pytest.mark.django_db
+def test_a_role_assigned_many_times_is_read_once_in_policy_for(counted, user, rf):
+    role = make_role([{"http.GET": f"a == {i}"} for i in range(200)])
+
+    def looked_up(assignments):
+        for i in range(assignments):
+            assign(user, role, "c" if i % 2 else f"c{i}")
+        request = rf.get("/")
+        request.user = user
+        return counts_for(counted, lambda: policy_for(request))["identity"]
+
+    looked_up(0)  # Resolves (and caches) the settings defaults.
+    small = looked_up(4)
+    large = looked_up(60)
+
+    assert large <= 2 * small, (small, large)
+
+
+def test_merging_the_same_node_again_reads_it_once(counted):
+    role = big_role(200)
+
+    def looked_up(times):
+        def merge():
+            root = RootPolicy()
+            for _ in range(times):
+                root.add_policy_for_context(role, "c")
+                root.add_policy(role)
+            return root
+
+        return counts_for(counted, merge)["identity"]
+
+    assert looked_up(64) <= 2 * looked_up(4)
+
+
 @pytest.mark.parametrize("n", [100, 800])
 def test_parsing_a_list_is_one_pass(counted, n):
     definition = [{"http.GET": f"a == {i}"} for i in range(n)] + [
