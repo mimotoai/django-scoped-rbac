@@ -510,6 +510,7 @@ def test_a_deep_and_wide_role_fails_fast_in_policy_for(user, monkeypatch, rf):
         return bytecodes(build)
 
     bytecodes(lambda: None)
+    work(2_000, 20_000)  # Warms up (settings, imports), which is not counted.
     small, large = work(2_000, 20_000), work(16_000, 160_000)
 
     assert large <= 2 * small, (small, large)

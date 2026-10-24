@@ -283,9 +283,9 @@ def test_every_key_of_a_set_is_checked(safe_first):
 
     from django.utils.safestring import SafeString
 
-    keys = ["a1", SafeString("a1")]
+    keys = ["a1", SafeString("a1"), "a1"]
     if safe_first:
-        keys.reverse()
+        keys = keys[1:] + keys[:1]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         with pytest.raises(TypeError, match="key"):

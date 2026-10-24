@@ -436,6 +436,17 @@ def test_deprecated_constructors_take_string_keys_only():
         {"c": {"a": {"r": {"conditions": [{"invalid": 1, "kind": Text("cel")}]}}}},
         {
             "c": {
+                "a": {
+                    "r": {
+                        "conditions": [
+                            {"invalid": {"operator": 1}, "kind": SafeString("operator")}
+                        ]
+                    }
+                }
+            }
+        },
+        {
+            "c": {
                 "a": {"r": {"conditions": [collections.OrderedDict(condition="true")]}}
             }
         },
