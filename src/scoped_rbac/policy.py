@@ -135,6 +135,11 @@ class Condition(Policy):
     """A condition on the resource: an :class:`Expression` or an :class:`Operator`,
     with an optional `message` describing it (e.g. for a client to show when it
     is not met). As a policy it applies whatever the keys of the request.
+
+    A subclass of :class:`Expression` or :class:`Operator` is a host
+    implementation: the wire format carries only its base condition, so a client
+    evaluates that, not the subclass's own behaviour. Its class is part of its
+    :attr:`identity`.
     """
 
     __slots__ = ("_text", "_identity", "message")
@@ -1124,8 +1129,11 @@ class RootPolicy:
 
     @classmethod
     def from_json(cls, wire):
-        """The RootPolicy for :meth:`to_json`'s wire format, for clients and tests:
-        it evaluates and explains every request as the original policy did. Its
+        """The RootPolicy for :meth:`to_json`'s wire format, for clients and tests.
+        For a policy whose conditions are plain :class:`Expression` and
+        :class:`Operator` instances, it evaluates and explains every request as the
+        original did, and :meth:`to_json` is a fixpoint (a subclass of either is
+        read back as its base condition). Its
         :meth:`get_contexts_for` may differ, either way: top-level conditions are
         under :data:`ANY` in the wire format (so a policy of only those is no
         longer unrestricted), and contexts whose entries grant nothing are left out

@@ -68,31 +68,49 @@ dicts with ``str`` keys, lists, ``str``, ``int``, finite ``float``, ``bool`` and
 or a lazy translation string, raises ``TypeError`` when the condition is made; the
 message names the offending value's place.
 
-Numbers follow I-JSON (RFC 7493), so that they mean the same in JavaScript: an
-``int`` must be within ±(2**53 − 1), and a ``float`` that is integral and within
-that range is stored as an ``int`` (``1.0`` as ``1``, ``-0.0`` as ``0``). Values
-may have at most 64 levels of lists and objects (an operator configuration being
-the first). A ``float`` that is not finite, an ``int`` out of range, or a value
-nested more deeply (as is one that contains itself) raises ``ValueError``.
+Numbers follow I-JSON (RFC 7493), so that they mean the same in JavaScript: a
+number must be within ±(2**53 − 1) however it is written (``9007199254740992``,
+``9007199254740992.0`` and ``1e16`` are all rejected; every ``float`` outside that
+range is integral), and an integral ``float`` within it is stored as an ``int``
+(``1.0`` as ``1``, ``-0.0`` as ``0``). Condition values may have at most 64 levels
+of lists and objects (an operator configuration being the first). A ``float`` that
+is not finite, a number out of range, a value nested more deeply, or a value that
+contains itself raises ``ValueError``. A value shared on several paths (built in
+Python) is checked once, and a value containing itself fails as soon as it is
+reached.
 
 Strings, including keys, must not have lone surrogates (code points U+D800 to
-U+DFFF, which JSON text and UTF-8 cannot carry); one raises ``ValueError``.
+U+DFFF: JSON text can write one only as a ``\u`` escape, which I-JSON forbids, and
+UTF-8 cannot carry one); one raises ``ValueError``.
 
 A message must be a ``str`` (in policy JSON, a message that is not exactly a
 ``str``, or has a lone surrogate, is ignored). The keys of a policy (contexts,
 actions, resource types) must be ``str`` too, or making the policy raises
-``TypeError``; policy JSON's keys are checked as it is parsed, and the error names
-the key's place. Parsing reads a role's values only to the depth limit, so a role
-nested more deeply (or one containing itself) fails at once.
+``TypeError`` (``ValueError`` for a lone surrogate), naming the key's place in
+policy JSON. Policy JSON's keys are checked as it is parsed (its structure has a
+fixed depth), and a condition value only to the 64-level limit, so a role whose
+condition value is nested more deeply, or contains itself, fails at once. The
+other keys of a condition object that policy JSON ignores (at the top level and
+under a resource type; issue #17) are not checked.
 
 Conditions cannot be changed once made: their attributes cannot be assigned, and
 everything that reads a condition's value (its ``expression`` or
 ``configuration``, ``to_json``, ``explain``, and the operator function, which is
 called with the configuration) gets a fresh copy, so changing what it gets changes
 no condition. Policies and conditions have no instance ``__dict__`` (only slots),
-so nothing can be stored in one to override their values or methods. A subclass
-of ``Expression`` or ``Operator`` must not evaluate differently from its base
-class: the wire format carries only the base condition.
+so nothing can be stored in one to override their values or methods, and
+``__init__`` cannot be run again on one that has been made. Out of scope:
+``object.__setattr__`` on a policy's slots, reaching a node's children dict
+through CPython internals (such as rich comparison of its read-only mapping or
+``gc.get_referents``), and assigning ``RootPolicy.policy`` (a ``RootPolicy`` is a
+user's mutable, per-request accumulator).
+
+Subclasses of ``Expression`` and ``Operator`` are host implementations, like the
+operator functions registered in settings: ``/policy`` carries only their base
+condition (the CEL text, or the operator name and configuration), so a client
+evaluates the base condition, not the subclass's own behaviour. The Python class
+is part of a condition's identity, so merging never drops a subclass for its base
+condition.
 
 Invalid conditions
 ------------------
@@ -205,9 +223,12 @@ condition is written as in policy JSON, with its message if it has one.
   grants gets ``{}``.
 - Keys are sorted. ``__SOME_CONTEXT__`` appears as an ordinary context.
 
-``RootPolicy.from_json(wire)`` reads the format back into a policy that evaluates
-and explains every request as the original does (and raises where the original
-raises), for clients and tests. GET list filtering of such a policy may differ
+``RootPolicy.from_json(wire)`` reads the format back into a policy, for clients and
+tests. For a policy whose conditions are plain ``Expression`` and ``Operator``
+instances, ``RootPolicy.from_json(policy.to_json())`` evaluates and explains every
+request as the original does (and raises where the original raises), and
+``to_json`` is a fixpoint. A policy holding a subclass next to its own base
+condition keeps both on the server but reads back as one base condition. GET list filtering of such a policy may differ
 from the original's, in either direction: top-level conditions are under ``"*"`` in
 the wire format, so a policy of only top-level conditions (unfiltered) reads back as
 filtered to no contexts; and contexts whose entries grant nothing (such as a role

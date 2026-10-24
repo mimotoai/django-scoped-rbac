@@ -97,22 +97,27 @@ new *Policies* documentation page.
   ``list``, ``str``, ``int``, finite ``float``, ``bool`` and ``None`` raises
   ``TypeError`` or ``ValueError`` when the condition is made, naming the
   offending value (0.9.2 accepted any value, and some, such as ``bytes``, behaved
-  differently on the server and in a client). Numbers follow I-JSON: an ``int``
-  must be within ±(2**53 − 1), and an integral ``float`` within that range is
-  stored as an ``int``. Values are nested at most 64 levels deep. Tuples are
-  stored as lists. A CEL expression that is a JSON value but not a string is
-  still kept as an invalid condition. Strings and keys must not have lone
-  surrogates. Policy keys (contexts, actions, resource types) must be ``str``,
-  checked as policy JSON is parsed (only to the depth limit, so a deep or
-  self-containing value fails at once with ``ValueError``). A message in policy
-  JSON that is not exactly a ``str``, or has a lone surrogate, is ignored. A role
-  definition stored with such values (e.g. a ``"\ud800"`` escape) now raises when
-  it is parsed, like other malformed definitions (#17).
+  differently on the server and in a client). Numbers follow I-JSON: a number
+  outside ±(2**53 − 1) is rejected however written (``1e16`` too), and an
+  integral ``float`` within that range is stored as an ``int``. Condition values
+  are nested at most 64 levels deep; a shared value is checked once, and one that
+  contains itself fails at once. Tuples are stored as lists. A CEL expression
+  that is a JSON value but not a string is still kept as an invalid condition.
+  Strings and keys must not have lone surrogates. Policy keys (contexts,
+  actions, resource types) must be ``str``, checked as policy JSON is parsed;
+  errors are ``TypeError`` or ``ValueError``, worded alike, naming the key's
+  place. A message in policy JSON that is not exactly a ``str``, or has a lone
+  surrogate, is ignored. A role definition stored with a lone surrogate in a key
+  or condition value (e.g. a ``"\ud800"`` escape) now raises when it is parsed,
+  like other malformed definitions (#17).
 * Conditions are immutable: their attributes cannot be assigned, and their
   ``expression``, ``configuration``, ``condition_json()``, ``to_json()``,
   ``explain()`` results and the configuration an operator function is called
   with are fresh copies, so changing them changes no decision. Policies and
-  conditions have slots and no instance ``__dict__``. An
+  conditions have slots and no instance ``__dict__``, and ``__init__`` cannot be
+  run again on one. Subclasses of ``Expression`` and ``Operator`` are host
+  implementations: ``/policy`` carries only their base condition, and their class
+  is part of their identity. An
   ``Operator``'s configuration that is not a ``dict`` is named by its type in the
   error.
 * ``RootPolicy.from_json`` raises ``ValueError`` for any input that is not in the
