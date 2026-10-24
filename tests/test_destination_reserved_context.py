@@ -49,6 +49,7 @@ ANY_CONTEXT_VARIANTS = {
     "any-small": "\ufe61",  # small asterisk, NFKC-equivalent to "*"
     "any-zwsp": "*\u200b",
     "any-hangul-filler": "\u3164*",
+    "any-enclosing-mark": "*\u20dd",  # combining enclosing circle (category Me)
 }
 
 
@@ -206,6 +207,7 @@ INVISIBLE_PREFIXES = {
 RESERVED_VARIANTS.update(
     {f"{name}-prefix": f"{p}__SOME_CONTEXT__" for name, p in INVISIBLE_PREFIXES.items()}
 )
+RESERVED_VARIANTS["enclosing-mark-inserted"] = "_\u20dd_SOME_CONTEXT__"
 RESERVED_VARIANTS.update(ANY_CONTEXT_VARIANTS)
 ALLOWED_LOOKALIKES = {
     "interior": "a__b",
