@@ -10,6 +10,15 @@ from .fixtures import editor_user, not_authorized_user, staff_user, superuser
 # Django.
 
 
+@pytest.fixture(autouse=True)
+def trace_function_is_kept():
+    """A test that sets a trace function puts back the one before (such as
+    coverage's, which would otherwise measure nothing for the rest of the run)."""
+    before = sys.gettrace()
+    yield
+    assert sys.gettrace() is before, "the test changed the trace function"
+
+
 @pytest.fixture
 def user(django_user_model):
     """A user without grants; tests grant what they need."""

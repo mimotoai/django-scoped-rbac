@@ -272,17 +272,22 @@ def test_a_timer_that_fires_in_a_deadlines_own_code_fires_again(cpu):
     import sys
 
     timer, signum = MODES[cpu]
+    previous = sys.gettrace()  # E.g. coverage's.
 
     def tracer(frame, what, arg):
         if frame.f_code is deadline.__exit__.__code__ and what == "return":
-            sys.settrace(None)
+            sys.settrace(previous)
             signal.raise_signal(signum)  # After the outer timer is set again.
         return tracer
 
-    with pytest.raises(TimeoutError, match=r"more than 5 s"), deadline(5, cpu=cpu):
-        with deadline(5, cpu=cpu):
-            sys.settrace(tracer)
-        busy(1)
+    try:
+        with pytest.raises(TimeoutError, match=r"more than 5 s"):
+            with deadline(5, cpu=cpu):
+                with deadline(5, cpu=cpu):
+                    sys.settrace(tracer)
+                busy(1)
+    finally:
+        sys.settrace(previous)
 
 
 def test_an_outer_deadline_whose_time_ran_out_in_an_inner_one_raises(cpu, monkeypatch):
