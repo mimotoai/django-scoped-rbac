@@ -290,3 +290,14 @@ def test_every_key_of_a_set_is_checked(safe_first):
         warnings.simplefilter("ignore", DeprecationWarning)
         with pytest.raises(TypeError, match="key"):
             policy.PolicySet(*keys)
+
+
+def test_node_to_json_is_a_fresh_copy():
+    node = PolicyNode(
+        children={"c": PolicyNode(conditions=[Operator({"operator": "o", "v": [1]})])}
+    )
+    before = snapshot(node.to_json())
+
+    scribble(node.to_json())
+
+    assert snapshot(node.to_json()) == before
