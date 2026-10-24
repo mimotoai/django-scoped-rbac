@@ -96,7 +96,7 @@ class Policy:
     """Base class of policies: :class:`PolicyNode` and the conditions
     :class:`Expression` and :class:`Operator`."""
 
-    __slots__ = ()
+    __slots__ = ("__weakref__",)  # Weak references, as before slots.
 
     def _check_unmade(self, slot):
         """Raise if `self` has been made (its `slot` is set): ``__init__`` cannot
@@ -1067,7 +1067,7 @@ class RootPolicy:
     """A user's effective policy: :attr:`policy` is a node whose keys are contexts,
     then action IRIs, then resource type IRIs."""
 
-    __slots__ = ("policy",)
+    __slots__ = ("policy", "__weakref__")
 
     def __init__(self):
         self.policy = POLICY_FALSE

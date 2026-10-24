@@ -321,3 +321,20 @@ def test_init_cannot_change_a_policy(instance, args):
 
     assert instance.to_json() == before
     assert pickle.loads(pickle.dumps(instance)) == instance
+
+
+@pytest.mark.parametrize(
+    "instance",
+    [
+        Expression("a == 1"),
+        Operator({"operator": "o"}),
+        policy.POLICY_TRUE,
+        RootPolicy(),
+    ],
+    ids=repr,
+)
+def test_policies_can_be_weakly_referenced(instance):
+    """As in 0.9.2."""
+    import weakref
+
+    assert weakref.ref(instance)() is instance
