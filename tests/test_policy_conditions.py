@@ -220,3 +220,37 @@ class TestIdentityOfPythonValues:
         assert Operator({"operator": "o", "v": (1, 2)}) == Operator(
             {"operator": "o", "v": [1, 2]}
         )
+
+
+def test_a_subclass_beside_its_base_is_kept_on_the_server_and_read_back_as_one():
+    """Subclasses are host implementations: the wire format carries only their
+    base condition, so the round trip of a policy holding a subclass next to its
+    own base condition is not a fixpoint (the contract covers plain Expression
+    and Operator conditions)."""
+    base, subclass = Expression("false"), Negated("false")
+    root = RootPolicy().add_policy_for_context(
+        PolicyNode(
+            children={
+                "a": PolicyNode(children={"r": PolicyNode(conditions=[base, subclass])})
+            }
+        ),
+        "c",
+    )
+    leaf = root.policy.children["c"].children["a"].children["r"]
+
+    wire = root.to_json()
+    copied = RootPolicy.from_json(json.loads(json.dumps(wire)))
+
+    assert leaf.conditions == (base, subclass)
+    assert wire["c"]["a"]["r"]["conditions"] == [{"condition": "false"}] * 2
+    assert copied.policy.children["c"].children["a"].children["r"].conditions == (base,)
+    assert root.should_allow(Permission("a", "r"), "c", {}) is True
+    assert copied.should_allow(Permission("a", "r"), "c", {}) is False
+    for merged in (
+        PolicyNode(conditions=[base]).sum_with(PolicyNode(conditions=[subclass])),
+        PolicyNode(conditions=[subclass]).sum_with(PolicyNode(conditions=[base])),
+        policy._merged(
+            [PolicyNode(conditions=[base]), PolicyNode(conditions=[subclass])]
+        ),
+    ):
+        assert subclass in merged.conditions and len(merged.conditions) == 2
