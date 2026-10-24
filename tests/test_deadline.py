@@ -97,3 +97,37 @@ def test_a_timer_that_fires_while_cleaning_up_is_cancelled(cpu, monkeypatch):
         pass
 
     assert fired
+
+
+LOOP = """
+import sys, time
+sys.path.insert(0, sys.argv[1])
+from deadline import deadline
+end = time.monotonic() + float(sys.argv[3])
+while time.monotonic() < end:
+    try:
+        with deadline(1e-6, cpu=sys.argv[2] == "cpu"):
+            pass
+    except TimeoutError:
+        pass
+"""
+
+
+@pytest.mark.parametrize("mode, seconds", [("wall", 5), ("cpu", 1)])
+def test_a_timer_that_fires_as_it_is_cancelled_cannot_kill_the_process(mode, seconds):
+    """A signal generated just before the timer is cancelled can arrive after; it
+    must not meet the default action (which ends the process) or a deadline that
+    has ended. (On macOS, before the fix, about 9 runs in 10 of the wall-time
+    loop failed within 5 s.)"""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    tests = str(Path(__file__).parent)
+    run = subprocess.run(
+        [sys.executable, "-c", LOOP, tests, mode, str(seconds)],
+        capture_output=True,
+        timeout=60,
+    )
+
+    assert run.returncode == 0, (run.returncode, run.stderr[-500:])
