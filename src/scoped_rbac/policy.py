@@ -26,7 +26,15 @@ from .conf import operators
 
 logger = logging.getLogger(__name__)
 
-_SHORT = reprlib.Repr()
+
+class _ShortRepr(reprlib.Repr):
+    def repr_int(self, value, level):
+        if value.bit_length() > 256:  # Also beyond what Python writes as text.
+            return f"<int of {value.bit_length()} bits>"
+        return super().repr_int(value, level)
+
+
+_SHORT = _ShortRepr()
 _SHORT.maxlevel = 3
 _SHORT.maxstring = 80
 _SHORT.maxother = 80

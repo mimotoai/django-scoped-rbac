@@ -871,3 +871,17 @@ def test_every_public_parser_raises_plain_key_errors(name):
 
     assert type(raised.value) is TypeError
     assert str(raised.value).startswith("policy JSON")
+
+
+def test_an_error_about_a_huge_int_is_short():
+    """Python cannot write an int of more than 4300 digits as text."""
+    huge = 10**5000
+
+    with pytest.raises(
+        TypeError, match="has the key <int of 16610 bits>, an int"
+    ) as raised:
+        PolicyNode(children={huge: policy.POLICY_TRUE})
+    assert len(str(raised.value)) < 1000
+    with pytest.raises(TypeError, match="Not a condition") as raised:
+        PolicyNode(conditions=[[huge]])
+    assert len(str(raised.value)) < 1000
