@@ -562,6 +562,62 @@ TIMED = {
 
 BOUND = 20
 
+# For each case, what its result holds for item `i`: a key or a JSON scalar in a
+# condition (see `atoms`).
+ITEM = {
+    "assignments": lambda i: f"owner == {i}",
+    "assignments-one-context": lambda i: f"owner == {i}",
+    "assignments-many-contexts": lambda i: f"c{i}",
+    "action-list": lambda i: f"a == {i}",
+    "resource-list": lambda i: f"x{i}",
+    "resource-list-operators": lambda i: ("i", i),
+    "names": lambda i: f"x{i}",
+    "resource-dict": lambda i: f"T{i}",
+    "action-dict": lambda i: f"A{i}",
+    "condition-list": lambda i: ("v", i),
+    "condition-dict": lambda i: f"k{i}",
+    "invalid-expression-list": lambda i: ("invalid", str(i)),
+}
+
+
+def atoms(result):
+    """The keys of `result`'s nodes and of its conditions' JSON, and each JSON
+    scalar of those, with the key or name of the list holding it."""
+    found = set()
+
+    def value(holder, v):
+        if isinstance(v, dict):
+            for k, item in v.items():
+                found.add(k)
+                value(k, item)
+        elif isinstance(v, list):
+            for item in v:
+                value(holder, item)
+        else:
+            found.add((holder, v))
+            found.add(v)
+
+    def node(n):
+        for key, child in n.children.items():
+            found.add(key)
+            node(child)
+        for condition in n.conditions:
+            value(None, condition.to_json())
+
+    node(result.policy if isinstance(result, RootPolicy) else result)
+    return found
+
+
+@pytest.mark.parametrize("case", sorted(set(WORK) | set(TIMED)))
+def test_the_wide_cases_keep_every_item(case):
+    """The cases timed and counted make what they should, with every item (more
+    than the 8 of a mutant keeping only the first 8 items)."""
+    n = 70
+    build = (WORK.get(case) or TIMED[case])(n)
+    found = atoms(build())
+
+    assert {ITEM[case](i) for i in range(n)} <= found
+
 
 @pytest.mark.parametrize("case", TIMED)
 def test_time_is_linear_including_copies_in_c(case):
