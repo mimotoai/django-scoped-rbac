@@ -46,9 +46,10 @@ new *Policies* documentation page.
 * ``RootPolicy.from_json``, reading the ``/policy`` wire format back into a policy
   for clients and tests: for a policy of plain ``Expression`` and ``Operator``
   conditions, one that evaluates and explains every request as the original (a
-  subclass of either is read back as its base condition). (Its GET list filtering may differ in either direction: top-level
-  conditions are under ``"*"`` in the wire format, and contexts that grant
-  nothing are left out of it.)
+  subclass of either is read back as its base condition). (Its GET list
+  filtering may differ in either direction: top-level conditions are under
+  ``"*"`` in the wire format, and contexts that grant nothing are left out of
+  it.)
 * ``permissions.build_policy(defaults, assignments)`` and
   ``RootPolicy.add_policies(policies)``, which build a user's policy in one pass;
   ``policy_for`` uses them. Policies can be copied (a copy is the policy itself)
@@ -133,9 +134,11 @@ new *Policies* documentation page.
   which raised when reached or merged), and appears in ``/policy`` as
   ``{"invalid": 42, "kind": "cel"}``. A client must treat it as an error, never as
   allowing.
-* Building a policy with the deprecated ``ExpressionList(...)`` or
-  ``CompoundPolicy(expressions=...)`` from members that are not conditions now
-  keeps those members' grants (0.9.2 ignored them).
+* Grants in a deprecated ``ExpressionList(...)`` or
+  ``CompoundPolicy(expressions=...)`` (members that are not conditions) are now
+  treated like any other grants: also granted in ``__SOME_CONTEXT__``, and
+  counted when GET lists are filtered. 0.9.2 evaluated them in their own
+  contexts, but left them out of both.
 
 **Deprecated:**
 

@@ -16,20 +16,73 @@ Policy JSON
 
 Role definitions and settings defaults are written in the policy JSON grammar. A
 role definition starts at the action level; a settings default starts one level
-higher, at the context level. At each level:
+higher, at the context level. At the top level of either, and in a key's value:
 
 - ``true`` allows everything below it, and ``false`` nothing.
 - A string, or a list of strings, names the keys under which everything is allowed,
   e.g. ``["http.GET", "http.PUT"]``.
 - An object maps keys to the policy below them, e.g.
   ``{"http.GET": ["app.Thing"], "http.PUT": true}``.
-- A list may also contain ``{"<key>": "<CEL expression>"}`` items, which allow the key
+- A list may also contain ``{"<key>": <condition>}`` items, which allow the key
   when the condition holds, e.g. ``[{"http.DELETE": "status == 'draft'"}]``.
-- A *condition* ``{"condition": <condition>}`` allows when the condition holds,
-  whatever the remaining keys.
 
-A condition is a CEL expression string, or an operator configuration such as
-``{"operator": "is_allowed_transition", "field": "status"}``.
+A *condition* is a CEL expression string, or an operator configuration such as
+``{"operator": "is_allowed_transition", "field": "status"}``. A list item's value
+may be one as it is. Elsewhere, it is written as a condition object,
+``{"condition": <condition>}`` (which a list item's value may also be), at the
+levels below; it allows when the condition holds, whatever the remaining keys.
+
+Where conditions go
+-------------------
+
+The grammar counts levels from the top of the definition, so a value means
+different things at different levels, and a role definition and a settings default
+(which has one more level above) differ. In particular, a condition object is read
+as one only at the top and two levels below it; anywhere else it is read as
+something else, without an error:
+
+.. list-table::
+   :widths: 22 39 39
+   :header-rows: 1
+
+   * - Level
+     - Role definition
+     - Settings default
+   * - Top
+     - Keys are actions. A condition object applies to every action and resource
+       type.
+     - Keys are contexts. A condition object applies to every request.
+   * - In a key's value
+     - Keys are resource types. ``{"condition": ...}`` names a resource type
+       ``"condition"``. Give the action a condition with a list item at the top,
+       ``[{"http.GET": "<CEL>"}]``.
+     - Keys are actions. ``{"condition": ...}`` names an action ``"condition"``.
+       Give the context a condition with a list item at the top,
+       ``[{"ctx": "<CEL>"}]``.
+   * - Two levels down
+     - The resource type's grant: ``true``, ``false`` or a condition object. A
+       string, a list of strings or another object names keys below the resource
+       type, which no request reaches, so it grants nothing.
+     - The action's grant: ``true``, ``false``, resource type names, a condition
+       object (a condition on the action, for every resource type), or an object
+       mapping resource types to their grant (three levels down).
+   * - Three levels down
+     - Not reached by requests.
+     - The resource type's grant: ``true``, ``false`` or a CEL string, which is a
+       condition. A condition object, or any other value, is an invalid
+       condition: evaluating it raises an error.
+
+Two levels down, a list of ``{"<key>": <condition>}`` items raises an error.
+
+For example, the same grant, a condition on ``http.PUT`` of ``app.Thing``:
+
+.. code-block:: python
+
+   # Role definition
+   {"http.PUT": {"app.Thing": {"condition": "status == 'draft'"}}}
+   {"http.PUT": [{"app.Thing": "status == 'draft'"}]}
+   # Settings default, in the context "ctx"
+   {"ctx": {"http.PUT": {"app.Thing": "status == 'draft'"}}}
 
 Messages
 --------

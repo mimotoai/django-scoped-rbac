@@ -66,12 +66,19 @@ the same way.
 
 ## Building the policy from authoring inputs
 
+The policy JSON grammar of defaults and role definitions counts levels from the top
+of the definition: a condition object `{"condition": ...}` is read as a condition
+only at some levels, and as key names or an invalid condition at others (see
+"Where conditions go" in `docs/policies.rst`; the fixtures use it only where it is
+a condition). The condition forms below are those of the wire format.
+
 As the server builds a user's policy:
 
 1. Start with the empty policy.
 2. For each default, in order: merge it at the top level, then merge each of its
    context-level entries, in order and including a `"*"` context, under the
-   context `"__SOME_CONTEXT__"`. (A default's own top-level conditions are not copied.)
+   context `"__SOME_CONTEXT__"`. (A default's own top-level conditions are not
+   copied.)
 3. For each assignment, in order: merge the role definition under its context, then
    under `"__SOME_CONTEXT__"`.
 
@@ -95,7 +102,9 @@ remaining keys; then the node's conditions in order. The result is `allowed` if
 any part is, otherwise `undetermined` if any part is, otherwise `denied`.
 
 Resources in the fixtures are JSON objects, `null` or, for operators only, `true`.
-Numbers in resources and operator configurations are integers.
+Numbers in resources are integers, and so are those in operator configurations,
+except in `fixtures/numbers.json`, where the case `fraction_is_kept` has a `"min"`
+of `0.5`.
 
 ## Conditions
 
