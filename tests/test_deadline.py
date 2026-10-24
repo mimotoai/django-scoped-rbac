@@ -27,9 +27,20 @@ def busy(seconds):
 
 @pytest.fixture(params=[False, True], ids=["wall", "cpu"])
 def cpu(request):
-    before = state(request.param)
-    yield request.param
-    assert state(request.param) == before
+    """The mode; a signal that reaches the handler from before the test (which
+    by default ends the process) fails the test instead, as does a timer left on
+    (which is then switched off, not to end a later test)."""
+    timer, signum = MODES[request.param]
+    stray = []
+    original = signal.signal(signum, lambda *args: stray.append(True))
+    try:
+        before = state(request.param)
+        yield request.param
+        assert state(request.param) == before
+        assert not stray, "a signal reached the handler from before"
+    finally:
+        signal.setitimer(timer, 0)
+        signal.signal(signum, original)
 
 
 def test_a_block_that_ends_in_time(cpu):
@@ -82,13 +93,14 @@ def test_an_inner_deadline_applies_and_the_outer_one_continues(cpu):
 
 
 def test_a_timer_that_fires_while_cleaning_up_is_cancelled(cpu, monkeypatch):
-    """The timer can fire after the block, before it is cancelled."""
+    """The timer can fire after the block, before it is cancelled: that neither
+    raises nor stops the clean-up."""
     setitimer, fired = signal.setitimer, []
 
     def firing_once(timer, seconds, *args):
         if seconds == 0 and not fired:
             fired.append(True)
-            raise TimeoutError("fired while cleaning up")
+            signal.raise_signal(MODES[cpu][1])
         return setitimer(timer, seconds, *args)
 
     monkeypatch.setattr(module.signal, "setitimer", firing_once)
@@ -159,3 +171,128 @@ def test_a_cpu_deadline_counts_only_cpu_time_across_an_inner_one():
         with deadline(5, cpu=True):
             time.sleep(0.25)  # Not CPU time.
         busy(0.2)
+
+
+NESTED = """
+import signal, sys, time
+sys.path.insert(0, sys.argv[1])
+import deadline as module
+cpu = sys.argv[2] == "cpu"
+timer, signum = module.MODES[cpu][0], module.MODES[cpu][1]
+original = signal.getsignal(signum)
+end = time.monotonic() + float(sys.argv[3])
+iterations = 0
+while time.monotonic() < end:
+    iterations += 1
+    try:
+        with module.deadline(0.001, cpu=cpu):
+            with module.deadline(1e-6, cpu=cpu):
+                pass
+    except TimeoutError:
+        pass
+    left = signal.getitimer(timer)
+    handler = signal.getsignal(signum)
+    if left != (0.0, 0.0) or handler is not original or module._OUTER[cpu]:
+        print("left behind after", iterations, left, handler, module._OUTER[cpu])
+        sys.exit(1)
+"""
+
+
+@pytest.mark.parametrize("mode", ["wall", "cpu"])
+def test_nested_deadlines_leave_nothing_behind(mode):
+    """After each pair of nested deadlines, the timer is off, the handler is the
+    original and no deadline is left on the stack, whenever the timers fire."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    run = subprocess.run(
+        [sys.executable, "-c", NESTED, str(Path(__file__).parent), mode, "4"],
+        capture_output=True,
+        timeout=60,
+    )
+
+    assert run.returncode == 0, (run.returncode, run.stdout[-500:], run.stderr[-500:])
+
+
+def fire_at(event, cpu):
+    """Run nested deadlines, raising their signal (as the timer would) at the
+    `event`-th line run in the deadline code while a timer is on, or a deadline's
+    handler is (a signal can arrive a little after its timer is cancelled). True
+    if there was such a line."""
+    import sys
+
+    timer, signum = MODES[cpu]
+    original = signal.getsignal(signum)
+    seen = [0]
+    fired = [False]
+
+    def can_fire():
+        return signal.getitimer(timer)[0] > 0 or signal.getsignal(signum) != original
+
+    def tracer(frame, what, arg):
+        if frame.f_code.co_filename != module.__file__:
+            return tracer
+        if what == "line" and not fired[0] and can_fire():
+            seen[0] += 1
+            if seen[0] == event:
+                fired[0] = True
+                signal.raise_signal(signum)
+        return tracer
+
+    previous = sys.gettrace()
+    sys.settrace(tracer)
+    try:
+        try:
+            with deadline(5, cpu=cpu):
+                with deadline(5, cpu=cpu):
+                    pass
+        except TimeoutError:
+            pass
+    finally:
+        sys.settrace(previous)
+    return fired[0]
+
+
+def test_a_timer_firing_at_any_line_leaves_nothing_behind(cpu):
+    timer, signum = MODES[cpu]
+    original = signal.getsignal(signum)
+    event = 1
+    while fire_at(event, cpu):
+        assert signal.getitimer(timer) == (0.0, 0.0), event
+        assert signal.getsignal(signum) is original, event
+        assert module._OUTER[cpu] == [], event
+        event += 1
+    assert event > 10
+
+
+def test_a_timer_that_fires_in_a_deadlines_own_code_fires_again(cpu):
+    """A deadline does not raise in its own code, but the time is still up: the
+    deadline in force raises soon after, in its block."""
+    import sys
+
+    timer, signum = MODES[cpu]
+
+    def tracer(frame, what, arg):
+        if frame.f_code is deadline.__exit__.__code__ and what == "return":
+            sys.settrace(None)
+            signal.raise_signal(signum)  # After the outer timer is set again.
+        return tracer
+
+    with pytest.raises(TimeoutError, match=r"more than 5 s"), deadline(5, cpu=cpu):
+        with deadline(5, cpu=cpu):
+            sys.settrace(tracer)
+        busy(1)
+
+
+def test_an_outer_deadline_whose_time_ran_out_in_an_inner_one_raises(cpu, monkeypatch):
+    """When an inner deadline ends after the outer one's time is up, the outer
+    timer is set again (for a moment, not switched off)."""
+    timer, signum, clock = module.MODES[cpu]
+    later = [0]
+    monkeypatch.setitem(module.MODES, cpu, (timer, signum, lambda: clock() + later[0]))
+
+    with pytest.raises(TimeoutError, match=r"more than 5 s"), deadline(5, cpu=cpu):
+        with deadline(10, cpu=cpu):
+            later[0] = 6  # As if 6 s had passed in the inner block.
+        busy(1)
