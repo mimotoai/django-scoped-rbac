@@ -437,13 +437,16 @@ def untraced():
 def cpu_seconds(function, limit=None):
     """The least CPU time of three runs of `function`, untraced and without
     garbage collection; ``TimeoutError`` if a run takes more than `limit`
-    seconds of wall time."""
+    seconds of CPU time (so that a slow or shared machine does not fail it)."""
     collecting = gc.isenabled()
     gc.disable()
     try:
         best = float("inf")
         for _ in range(3):
-            with untraced(), deadline(limit) if limit else contextlib.nullcontext():
+            with (
+                untraced(),
+                deadline(limit, cpu=True) if limit else contextlib.nullcontext(),
+            ):
                 start = time.process_time()
                 function()
                 best = min(best, time.process_time() - start)
