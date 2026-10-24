@@ -146,6 +146,58 @@ def test_numbers_are_read_by_value_from_wire_text():
     }
 
 
+BOUNDARY_CASES = {
+    "int_above_range",
+    "int_below_range",
+    "invalid_int_out_of_range",
+    "nested_65_levels",
+    "invalid_nested_65_levels",
+    "lone_surrogate_in_key",
+    "lone_surrogate_in_expression",
+    "lone_surrogate_in_configuration",
+    "lone_surrogate_in_configuration_key",
+    "lone_surrogate_in_message",
+}
+
+
+def test_each_boundary_reject_case_has_an_accepted_control():
+    """A positive control: the same document with the value just inside the limit
+    (2**53 - 1, 64 levels, a surrogate pair) is accepted and written back as it
+    is."""
+    controlled = {name for name, case in REJECTED.items() if "valid_input" in case}
+    assert BOUNDARY_CASES <= controlled
+    for name in controlled:
+        valid = REJECTED[name]["valid_input"]
+        assert valid != REJECTED[name]["wire_input"], name
+        assert RootPolicy.from_json(valid).to_json() == valid, name
+
+
+def levels(value):
+    """The levels of arrays and objects in `value`."""
+    if isinstance(value, (list, dict)):
+        items = value.values() if isinstance(value, dict) else value
+        return 1 + max(map(levels, items), default=0)
+    return 0
+
+
+def test_the_controls_are_at_the_limits():
+    def condition(name):
+        wire = REJECTED[name]["valid_input"]
+        return wire["c1"]["http.GET"]["app.Thing"]["conditions"][0]
+
+    largest = 2**53 - 1
+    assert condition("int_above_range")["condition"]["v"] == largest
+    assert condition("int_below_range")["condition"]["v"] == -largest
+    assert condition("invalid_int_out_of_range")["invalid"] == largest
+    assert levels(condition("nested_65_levels")["condition"]) == 64
+    assert levels(condition("invalid_nested_65_levels")["invalid"]) == 64
+    pair = "\U0001f600"  # Written in the fixture as the pair "\\ud83d\\ude00".
+    assert pair in REJECTED["lone_surrogate_in_key"]["valid_input"]["c1"]["http.GET"]
+    for name in BOUNDARY_CASES - {"lone_surrogate_in_key"}:
+        if name.startswith("lone_surrogate"):
+            assert pair in json.dumps(condition(name), ensure_ascii=False), name
+
+
 def test_each_number_reject_case_is_rejected_for_its_number():
     """A positive control: the same document with a valid number is accepted."""
     cases = [case for case in REJECTED.values() if "number" in case]

@@ -520,6 +520,36 @@ REJECTED = {
 }
 
 
+PAIR = "\U0001f600"  # A character outside the BMP: a surrogate pair in UTF-16.
+
+# For the reject cases at a limit, a positive control: the same document with the
+# value just inside the limit, which must be accepted.
+CONTROLS = {
+    "int_above_range": with_condition({"condition": {"operator": "o", "v": 2**53 - 1}}),
+    "int_below_range": with_condition(
+        {"condition": {"operator": "o", "v": -(2**53 - 1)}}
+    ),
+    "invalid_int_out_of_range": with_condition({"invalid": 2**53 - 1, "kind": "cel"}),
+    "nested_65_levels": with_condition(
+        {"condition": {"operator": "o", "v": nested_lists(63)}}
+    ),
+    "invalid_nested_65_levels": with_condition(
+        {"invalid": nested_lists(64), "kind": "cel"}
+    ),
+    "lone_surrogate_in_key": {"c1": {GET: {PAIR: True}}},
+    "lone_surrogate_in_expression": with_condition({"condition": f"x == '{PAIR}'"}),
+    "lone_surrogate_in_configuration": with_condition(
+        {"condition": {"operator": "o", "v": [PAIR]}}
+    ),
+    "lone_surrogate_in_configuration_key": with_condition(
+        {"condition": {"operator": "o", PAIR: 1}}
+    ),
+    "lone_surrogate_in_message": with_condition(
+        {"condition": "a == 1", "message": PAIR}
+    ),
+}
+
+
 def numbers_text(*numbers):
     """A wire document whose only leaf has an a_at_least condition for each of
     `numbers` (JSON text) as its "min"."""
@@ -669,6 +699,10 @@ def rejected():
     from scoped_rbac.policy import RootPolicy
 
     cases = [{"name": name, "wire_input": wire} for name, wire in REJECTED.items()]
+    for case in cases:
+        if case["name"] in CONTROLS:
+            valid = case["valid_input"] = CONTROLS[case["name"]]
+            assert RootPolicy.from_json(valid).to_json() == valid, case["name"]
     for name, number in REJECTED_NUMBERS.items():
         cases.append(
             {

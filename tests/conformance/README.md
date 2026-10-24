@@ -48,7 +48,11 @@ the fixture file would not keep as written (such as `9007199254740992.0` or
 `1e400`); parse it with the implementation's own JSON reader. Such a case also
 has `"number"` (the number as written), and a positive control: `"valid_text"`,
 the same document with `"valid_number"` in its place, which must be accepted, so
-that the document is rejected for its number and nothing else.
+that the document is rejected for its number and nothing else. Likewise, a case
+rejected for a value just past a limit (an integer of ±2**53, 65 levels, a lone
+surrogate) has a `"valid_input"`: the same document with the value just inside it
+(±(2**53 − 1), 64 levels, a surrogate pair such as `"\ud83d\ude00"`), which must be
+accepted and written back unchanged.
 
 The documents to reject cover: wrong depth, a leaf-shaped object above the
 resource type level, a leaf other than `true` or `{"conditions": [...]}`
