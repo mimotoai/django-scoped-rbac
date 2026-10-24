@@ -785,12 +785,16 @@ def test_key_errors_are_plain_and_worded_alike(make, error, message):
     assert str(raised.value) == message
 
 
-def chain(kind, levels):
-    """`levels` lists or dicts, one in another, each beginning with a shallower
-    item (so that its height is not its first item's)."""
+def chain(kind, levels, deep_first=False):
+    """`levels` lists or dicts, one in another, each also holding a shallower item:
+    after the deeper one if `deep_first`, else before it (so that its height is
+    neither its first item's nor its last's)."""
     value = [0] if kind == "list" else {"a": 0}
     for _ in range(levels - 1):
-        value = [[0], value] if kind == "list" else {"a": {"x": 0}, "b": value}
+        items = [[0], value] if kind == "list" else [{"x": 0}, value]
+        if deep_first:
+            items.reverse()
+        value = items if kind == "list" else dict(zip("ab", items, strict=True))
     return value
 
 
@@ -820,16 +824,17 @@ LAYOUTS = {
 
 @pytest.mark.parametrize("total, accepted", [(64, True), (65, False)])
 @pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("deep_first", [False, True], ids=["deep-last", "deep-first"])
 @pytest.mark.parametrize("kind", ["list", "dict"])
 def test_a_shared_value_counts_its_depth_where_it_is_deepest(
-    kind, layout, total, accepted
+    kind, deep_first, layout, total, accepted
 ):
     """The configuration is level 1; its deepest use of the shared value decides."""
     shared_levels_, extra = 20, total - 1 - 20
     if layout == "several-levels":
         extra -= 1  # Within the list "a".
     configuration = {"operator": "o"} | LAYOUTS[layout](
-        kind, chain(kind, shared_levels_), extra
+        kind, chain(kind, shared_levels_, deep_first), extra
     )
 
     if accepted:
