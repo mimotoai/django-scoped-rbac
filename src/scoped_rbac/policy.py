@@ -86,6 +86,15 @@ class Policy:
 
     __slots__ = ()
 
+    def _check_unmade(self, slot):
+        """Raise if `self` has been made (its `slot` is set): ``__init__`` cannot
+        change a policy."""
+        try:
+            object.__getattribute__(self, slot)
+        except AttributeError:
+            return
+        raise AttributeError(f"{type(self).__name__} is immutable")
+
     def evaluate(self, *keys, resource=None):
         """The :class:`Decision` for a request named by `keys` (context, action IRI,
         resource type IRI) on `resource`."""
@@ -357,6 +366,7 @@ class Expression(Condition):
         condition, which raises when evaluated (issue #17). Raises ``TypeError`` or
         ``ValueError`` (see :func:`_json_value`) for a value that is not JSON, and
         ``TypeError`` for a `message` that is not a string."""
+        self._check_unmade("_text")
         is_text = type(expression) is str
         if is_text and _has_surrogate(expression):
             raise ValueError(f"The expression {expression!r} has a lone surrogate")
@@ -417,6 +427,7 @@ class Operator(Condition):
         lists). Raises ``TypeError`` or ``ValueError`` (see :func:`_json_value`)
         if it is not JSON, and ``TypeError`` for a `message` that is not a
         string."""
+        self._check_unmade("_text")
         if type(configuration) is not dict:
             raise TypeError(
                 "An operator configuration must be a dict, not a "
@@ -489,6 +500,7 @@ class PolicyNode(Policy):
     __slots__ = ("allow_all", "children", "conditions", "_condition_identities")
 
     def __init__(self, allow_all=False, children=None, conditions=()):
+        self._check_unmade("_condition_identities")
         # Checked and kept from one copy, which no mapping can make differ.
         items = list((children or {}).items())
         for key, _ in items:

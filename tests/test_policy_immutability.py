@@ -301,3 +301,23 @@ def test_node_to_json_is_a_fresh_copy():
     scribble(node.to_json())
 
     assert snapshot(node.to_json()) == before
+
+
+@pytest.mark.parametrize(
+    "instance, args",
+    [
+        (Expression("false"), ("true",)),
+        (Operator({"operator": "o"}), ({"operator": "p"},)),
+        (PolicyNode(conditions=[Expression("false")]), (True,)),
+        (policy.POLICY_FALSE, (True,)),
+    ],
+    ids=repr,
+)
+def test_init_cannot_change_a_policy(instance, args):
+    before = instance.to_json()
+
+    with pytest.raises(AttributeError, match="immutable"):
+        instance.__init__(*args)
+
+    assert instance.to_json() == before
+    assert pickle.loads(pickle.dumps(instance)) == instance
