@@ -131,3 +131,31 @@ def test_a_timer_that_fires_as_it_is_cancelled_cannot_kill_the_process(mode, sec
     )
 
     assert run.returncode == 0, (run.returncode, run.stderr[-500:])
+
+
+def test_a_timeout_names_the_deadline_that_ran_out(cpu):
+    with pytest.raises(TimeoutError, match=r"more than 0\.1 s"), deadline(0.1, cpu=cpu):
+        with deadline(5, cpu=cpu):
+            busy(2)
+    with deadline(5, cpu=cpu):
+        with pytest.raises(TimeoutError, match=r"more than 0\.05 s"):
+            with deadline(0.05, cpu=cpu):
+                busy(2)
+
+
+def test_the_outer_deadline_keeps_only_the_time_it_has_left(cpu):
+    """An inner deadline does not give the outer one its full time again."""
+    with pytest.raises(TimeoutError, match=r"more than 0\.3 s"), deadline(0.3, cpu=cpu):
+        with deadline(5, cpu=cpu):
+            busy(0.2)
+        timer, _ = MODES[cpu]
+        left, _ = signal.getitimer(timer)
+        assert 0 < left < 0.15
+        busy(0.2)
+
+
+def test_a_cpu_deadline_counts_only_cpu_time_across_an_inner_one():
+    with deadline(0.3, cpu=True):
+        with deadline(5, cpu=True):
+            time.sleep(0.25)  # Not CPU time.
+        busy(0.2)

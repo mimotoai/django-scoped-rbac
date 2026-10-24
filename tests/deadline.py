@@ -20,6 +20,10 @@ def _absorb(signum, frame):
 LATE = 0.002
 
 
+# For each mode, the deadlines (seconds) the current one is in, outermost first.
+_OUTER = {False: [], True: []}
+
+
 @contextlib.contextmanager
 def deadline(seconds, cpu=False):
     """Raise ``TimeoutError`` in the block if it runs for more than `seconds` of
@@ -27,12 +31,18 @@ def deadline(seconds, cpu=False):
     thread). Deadlines nest: an outer deadline still applies inside an inner one,
     and keeps the time it has left when the inner one ends."""
     timer, signum, clock = MODES[cpu]
-
-    def expire(signum, frame):
-        raise TimeoutError(f"took more than {seconds} s")
-
     outer_left, _ = signal.getitimer(timer)  # 0 if there is no outer deadline.
     start = clock()
+    # The deadline that runs out first, which the timer is set for: this one, or
+    # (if it has less time left) the one this is in.
+    first = seconds
+    if outer_left and outer_left < seconds and _OUTER[cpu]:
+        first = _OUTER[cpu][-1]
+
+    def expire(signum, frame):
+        raise TimeoutError(f"took more than {first} s")
+
+    _OUTER[cpu].append(first)
     previous = signal.signal(signum, expire)
     try:
         # In the try, so that a timer firing at once is cleaned up too.
@@ -58,3 +68,4 @@ def deadline(seconds, cpu=False):
                 break
             except TimeoutError:
                 continue
+        _OUTER[cpu].pop()
