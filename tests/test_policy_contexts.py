@@ -36,6 +36,9 @@ def root_of(*json_policies):
         ([True, {"ctx1": True}], None),
         ([], None),
         ([False], None),
+        # 0.9.2 restricted an empty object, which grants nothing, to no contexts.
+        ([{}], None),
+        ([{}, {}], None),
         ([CONDITION], None),
         ([CONDITION, {"condition": {"operator": "istrue"}}], None),
         # As in 0.9.2: a root with context grants is restricted to their contexts,
@@ -53,6 +56,15 @@ def test_get_contexts_for(json_policies, contexts):
     result = root_of(*json_policies).get_contexts_for(GET_THING)
 
     assert result == contexts if contexts is None else set(result) == contexts
+
+
+def test_get_contexts_for_a_deprecated_empty_policy_dict():
+    from scoped_rbac.policy import PolicyDict
+
+    with pytest.deprecated_call():
+        empty = PolicyDict({})
+
+    assert RootPolicy().add_policy(empty).get_contexts_for(GET_THING) is None
 
 
 @pytest.mark.parametrize("lone", [Expression("a == 1"), Operator({"operator": "x"})])

@@ -85,7 +85,9 @@ new *Policies* documentation page.
   list and other requests checked in some context are allowed by them.
 * A policy made only of top-level conditions leaves GET lists unfiltered however it
   was built; 0.9.2 filtered one built as a ``CompoundPolicy``, or merged with an
-  empty grant, to no contexts (#5).
+  empty grant, to no contexts (#5). So does a policy that grants nothing, such as a
+  settings default ``{}`` or ``PolicyDict({})`` (alone or merged with another such
+  policy), which 0.9.2 filtered to no contexts: it is the same as ``false``.
 * Merged conditions are kept in merge order, which can change the order in which
   conditions are evaluated and listed.
 * ``to_json`` of a policy other than ``RootPolicy`` gives the node's form
