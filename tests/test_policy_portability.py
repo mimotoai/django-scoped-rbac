@@ -678,3 +678,37 @@ def test_a_shared_value_counts_its_depth_wherever_it_is():
     deep = nested(60)
     with pytest.raises(ValueError, match="more than 64 levels"):
         Operator({"operator": "o", "a": deep, "b": [[[[[deep]]]]]})
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        lambda deep: {"condition": {"operator": "x", "v": deep}},
+        lambda deep: {"invalid": deep, "kind": "cel"},
+        lambda deep: {"condition": deep},
+    ],
+    ids=["operator", "invalid", "condition"],
+)
+def test_from_json_of_a_very_deep_condition_raises_a_short_value_error(condition):
+    deep = 0
+    for _ in range(50_000):
+        deep = [deep]
+    wire = {"c": {"a": {"t": {"conditions": [condition(deep)]}}}}
+
+    with pytest.raises(ValueError, match="Invalid policy wire format") as raised:
+        RootPolicy.from_json(wire)
+
+    assert len(str(raised.value)) < 1000
+
+
+def test_errors_show_long_values_shortened():
+    long = "x" * 100_000
+    for make in (
+        lambda: Expression("true", [long]),
+        lambda: PolicyNode(children={long.encode(): policy.POLICY_TRUE}),
+        lambda: PolicyNode(conditions=[[long]]),
+        lambda: Expression(long + "\ud800"),
+    ):
+        with pytest.raises((TypeError, ValueError)) as raised:
+            make()
+        assert len(str(raised.value)) < 1000

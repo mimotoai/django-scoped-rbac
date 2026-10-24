@@ -13,6 +13,7 @@ import enum
 import json
 import logging
 import math
+import reprlib
 import warnings
 from collections import namedtuple
 from dataclasses import dataclass
@@ -23,6 +24,17 @@ from .cel import evaluate as evaluate_cel
 from .conf import operators
 
 logger = logging.getLogger(__name__)
+
+_SHORT = reprlib.Repr()
+_SHORT.maxlevel = 3
+_SHORT.maxstring = 80
+_SHORT.maxother = 80
+
+
+def _short(value):
+    """A repr of `value` short enough for an error message, however large or deep
+    it is."""
+    return _SHORT.repr(value)
 
 
 Permission = namedtuple("Permission", "action, resource_type")
@@ -208,9 +220,11 @@ class Condition(Policy):
 
 def _message(message):
     if message is not None and type(message) is not str:
-        raise TypeError(f"A condition's message must be a string, not {message!r}")
+        raise TypeError(
+            f"A condition's message must be a string, not {_short(message)}"
+        )
     if message is not None and _has_surrogate(message):
-        raise ValueError(f"The message {message!r} has a lone surrogate")
+        raise ValueError(f"The message {_short(message)} has a lone surrogate")
     return message
 
 
@@ -235,7 +249,7 @@ configuration being the first)."""
 
 def _path_text(path):
     """The text of a `path`: a name, then keys and indexes."""
-    return path[0] + "".join(f"[{key!r}]" for key in path[1:])
+    return path[0] + "".join(f"[{_short(key)}]" for key in path[1:])
 
 
 def _json_value(value, name):
@@ -313,12 +327,12 @@ def _json_copy(item, path, depth, copies, enclosing):
             for k in item:
                 if type(k) is not str:
                     raise TypeError(
-                        f"{_path_text(path)} has the key {k!r}, a {type(k).__name__}, "
+                        f"{_path_text(path)} has the key {_short(k)}, a {type(k).__name__}, "
                         "which is not a str"
                     )
                 if _has_surrogate(k):
                     raise ValueError(
-                        f"{_path_text(path)} has the key {k!r}, which has a lone "
+                        f"{_path_text(path)} has the key {_short(k)}, which has a lone "
                         "surrogate"
                     )
             copied = {}
@@ -348,7 +362,7 @@ def _condition_parts(json_condition, value_type):
         return json_condition["condition"], json_condition.get("message")
     if isinstance(json_condition, value_type):
         return json_condition, None
-    raise ValueError(f"Invalid condition {json_condition!r}")
+    raise ValueError(f"Invalid condition {_short(json_condition)}")
 
 
 class Expression(Condition):
@@ -369,7 +383,9 @@ class Expression(Condition):
         self._check_unmade("_text")
         is_text = type(expression) is str
         if is_text and _has_surrogate(expression):
-            raise ValueError(f"The expression {expression!r} has a lone surrogate")
+            raise ValueError(
+                f"The expression {_short(expression)} has a lone surrogate"
+            )
         object.__setattr__(self, "_is_text", is_text)
         object.__setattr__(self, "compiled_expression_", None)
         self._store(
@@ -473,7 +489,7 @@ def _without_duplicates(conditions, seen=frozenset()):
     unique, added = [], set()
     for condition in conditions:
         if not isinstance(condition, Condition):
-            raise TypeError(f"Not a condition: {condition!r}")
+            raise TypeError(f"Not a condition: {_short(condition)}")
         identity = condition.identity
         if identity not in seen and identity not in added:
             added.add(identity)
@@ -506,10 +522,10 @@ class PolicyNode(Policy):
         for key, _ in items:
             if type(key) is not str:
                 raise TypeError(
-                    f"A policy key must be a str, not {key!r}, a {type(key).__name__}"
+                    f"A policy key must be a str, not {_short(key)}, a {type(key).__name__}"
                 )
             if _has_surrogate(key):
-                raise ValueError(f"The policy key {key!r} has a lone surrogate")
+                raise ValueError(f"The policy key {_short(key)} has a lone surrogate")
         allow_all = bool(allow_all)
         if allow_all:
             items, conditions = [], ()
@@ -692,7 +708,7 @@ def condition_from_json(json_condition):
     except (TypeError, ValueError):  # A value that is not JSON.
         condition = None
     if condition is None:
-        raise ValueError(f"Invalid condition {json_condition!r}")
+        raise ValueError(f"Invalid condition {_short(json_condition)}")
     return condition
 
 
@@ -822,9 +838,9 @@ class _InvalidPolicyKey(Exception):
     def __str__(self):
         path = _path_text(("policy JSON", *reversed(self.path)))
         if type(self.key) is str:
-            return f"{path} has the key {self.key!r}, which has a lone surrogate"
+            return f"{path} has the key {_short(self.key)}, which has a lone surrogate"
         return (
-            f"{path} has the key {self.key!r}, a {type(self.key).__name__}, which is "
+            f"{path} has the key {_short(self.key)}, a {type(self.key).__name__}, which is "
             "not a str"
         )
 
@@ -1184,7 +1200,9 @@ def _wire_json(node, depth):
 
 def _node_from_wire(wire, path):
     def invalid(reason):
-        raise ValueError(f"Invalid policy wire format at {list(path)}: {reason}")
+        raise ValueError(
+            f"Invalid policy wire format at {_short(list(path))}: {reason}"
+        )
 
     if len(path) == WIRE_DEPTH:
         if wire is True:
