@@ -837,3 +837,37 @@ def test_a_shared_value_counts_its_depth_where_it_is_deepest(
     else:
         with pytest.raises(ValueError, match="more than 64 levels"):
             Operator(configuration)
+
+
+ENTRY_POINTS = {
+    "policy_from_json": (policy.policy_from_json, {1: True}),
+    "action_policy_from_json": (policy.action_policy_from_json, {1: True}),
+    "policy_from_action_policy_list": (
+        policy.policy_from_action_policy_list,
+        ["a", Text("b")],
+    ),
+    "policy_from_action_policy_dict": (
+        policy.policy_from_action_policy_dict,
+        {1: True},
+    ),
+    "policy_from_action_condition": (policy.policy_from_action_condition, {1: "true"}),
+    "policy_from_resource_policy_list": (
+        policy.policy_from_resource_policy_list,
+        ["a", Text("b")],
+    ),
+    "policy_from_resource_policy_dict": (
+        policy.policy_from_resource_policy_dict,
+        {1: True},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", ENTRY_POINTS)
+def test_every_public_parser_raises_plain_key_errors(name):
+    parse, json_policy = ENTRY_POINTS[name]
+
+    with pytest.raises(TypeError) as raised:
+        parse(json_policy)
+
+    assert type(raised.value) is TypeError
+    assert str(raised.value).startswith("policy JSON")

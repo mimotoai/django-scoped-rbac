@@ -10,6 +10,7 @@ returns a new policy.
 """
 
 import enum
+import functools
 import json
 import logging
 import math
@@ -888,33 +889,25 @@ def _parsed_list(items, parse):
     return _merged(parsed)
 
 
-def policy_from_json(json_policy):
+def _policy_from_json(json_policy):
     """Build a complete policy for a RBAC context. Raises ``TypeError`` for a key
     that is not a str, and ``ValueError`` for one with a lone surrogate, naming its
     place."""
-    try:
-        return _policy_from_json(json_policy)
-    except _InvalidPolicyKey as e:
-        where = _path_text(("policy JSON", *reversed(e.path)))
-        raise _key_error(where, e.key) from None
-
-
-def _policy_from_json(json_policy):
     if isinstance(json_policy, bool):
         return policy_from_bool(json_policy)
     elif isinstance(json_policy, str):
         return _set(json_policy)
     elif isinstance(json_policy, list):
-        return policy_from_action_policy_list(json_policy)
+        return _policy_from_action_policy_list(json_policy)
     elif isinstance(json_policy, dict) and "condition" in json_policy:
-        return as_node(policy_from_condition(json_policy))
+        return as_node(_policy_from_condition(json_policy))
     elif isinstance(json_policy, dict):
-        return _dict(_parsed(json_policy.items(), action_policy_from_json))
+        return _dict(_parsed(json_policy.items(), _action_policy_from_json))
     else:
         raise Exception(f"Invalid policy content {json_policy}")
 
 
-def action_policy_from_json(json_policy):
+def _action_policy_from_json(json_policy):
     """The structure of an RBAC action policy in something like BNF:
     ```
     ActionPolicy: Bool | Condition | String::ActionName | ActionPolicyList | ActionPolicyDict
@@ -933,14 +926,14 @@ def action_policy_from_json(json_policy):
     elif isinstance(json_policy, str):
         return _set(json_policy)
     elif isinstance(json_policy, list):
-        return policy_from_action_policy_list(json_policy)
+        return _policy_from_action_policy_list(json_policy)
     elif isinstance(json_policy, dict):
-        return policy_from_action_policy_dict(json_policy)
+        return _policy_from_action_policy_dict(json_policy)
     else:
         raise Exception(f"Invalid policy content {json_policy}")
 
 
-def policy_from_action_policy_list(policy_list):
+def _policy_from_action_policy_list(policy_list):
     """
     ```
     ActionPolicyList: [ (String::ActionName | ActionCondition)+ ]
@@ -951,12 +944,12 @@ def policy_from_action_policy_list(policy_list):
         if isinstance(x, str):
             return _set(x)
         else:
-            return policy_from_action_condition(x)
+            return _policy_from_action_condition(x)
 
     return _parsed_list(policy_list, as_policy)
 
 
-def policy_from_action_policy_dict(policy_dict):
+def _policy_from_action_policy_dict(policy_dict):
     """
     ```
     ActionPolicyDict: { (String::ActionName: (Bool | Condition | String::ResourceName | ResourcePolicyList | ResourcePolicyDict))+ }
@@ -969,18 +962,18 @@ def policy_from_action_policy_dict(policy_dict):
         elif isinstance(x, str):
             return _set(x)
         elif isinstance(x, dict) and "condition" in x:
-            return policy_from_condition(x)
+            return _policy_from_condition(x)
         elif isinstance(x, list):
-            return policy_from_resource_policy_list(x)
+            return _policy_from_resource_policy_list(x)
         elif isinstance(x, dict):
-            return policy_from_resource_policy_dict(x)
+            return _policy_from_resource_policy_dict(x)
         else:
             raise Exception(f"Invalid action policy dictionary value {x}")
 
     return _dict(_parsed(policy_dict.items(), as_policy))
 
 
-def policy_from_action_condition(action_condition):
+def _policy_from_action_condition(action_condition):
     """
     ```
     ActionCondition: { String::ActionName: String::Expr | Condition }
@@ -989,13 +982,13 @@ def policy_from_action_condition(action_condition):
 
     def as_condition(value):
         if _is_condition_object(value):
-            return policy_from_condition(value)
+            return _policy_from_condition(value)
         return Expression(value)
 
     return _dict(_parsed(action_condition.items(), as_condition))
 
 
-def policy_from_resource_policy_list(policy_list):
+def _policy_from_resource_policy_list(policy_list):
     """
     ```
     ResourcePolicyList: [ (String::ResourceName | ResourceCondition)+ ]
@@ -1006,12 +999,12 @@ def policy_from_resource_policy_list(policy_list):
         if isinstance(x, str):
             return _set(x)
         else:
-            return policy_from_resource_condition(x)
+            return _policy_from_resource_condition(x)
 
     return _parsed_list(policy_list, as_policy)
 
 
-def policy_from_resource_policy_dict(policy_dict):
+def _policy_from_resource_policy_dict(policy_dict):
     """
     ```
     ResourcePolicyDict: { (String::ResourceName: (Bool | String::Expr))+ }
@@ -1027,7 +1020,7 @@ def policy_from_resource_policy_dict(policy_dict):
     return _dict(_parsed(policy_dict.items(), as_policy))
 
 
-def policy_from_resource_condition(resource_condition):
+def _policy_from_resource_condition(resource_condition):
     """
     ```
     ResourceCondition: { String::ResourceName: String::Expr | OperatorConfig }
@@ -1041,7 +1034,7 @@ def policy_from_resource_condition(resource_condition):
         return Operator(resource_condition)
 
 
-def policy_from_condition(condition):
+def _policy_from_condition(condition):
     """
     ```
     Condition: { 'condition': String::Expr | OperatorConfig, ['message': String] }
@@ -1065,6 +1058,33 @@ def _is_condition_object(value):
         and "condition" in value
         and set(value) <= {"condition", "message"}
     )
+
+
+def _entry_point(parse):
+    """The public `parse`: with a key error raised as ``TypeError`` or
+    ``ValueError``, naming its place in the policy JSON given."""
+
+    @functools.wraps(parse)
+    def parse_policy_json(json_policy):
+        try:
+            return parse(json_policy)
+        except _InvalidPolicyKey as e:
+            where = _path_text(("policy JSON", *reversed(e.path)))
+            raise _key_error(where, e.key) from None
+
+    parse_policy_json.__name__ = parse_policy_json.__qualname__ = parse.__name__[1:]
+    return parse_policy_json
+
+
+policy_from_json = _entry_point(_policy_from_json)
+action_policy_from_json = _entry_point(_action_policy_from_json)
+policy_from_action_policy_list = _entry_point(_policy_from_action_policy_list)
+policy_from_action_policy_dict = _entry_point(_policy_from_action_policy_dict)
+policy_from_action_condition = _entry_point(_policy_from_action_condition)
+policy_from_resource_policy_list = _entry_point(_policy_from_resource_policy_list)
+policy_from_resource_policy_dict = _entry_point(_policy_from_resource_policy_dict)
+policy_from_resource_condition = _entry_point(_policy_from_resource_condition)
+policy_from_condition = _entry_point(_policy_from_condition)
 
 
 def policy_from_bool(b):
