@@ -247,6 +247,24 @@ MAX_DEPTH = 64
 configuration being the first)."""
 
 
+def _key_error(where, key):
+    """The error for a `key` (of what is called `where`) that is not a str, or
+    has a lone surrogate: ``TypeError`` or ``ValueError``."""
+    if type(key) is str:
+        return ValueError(
+            f"{where} has the key {_short(key)}, which has a lone surrogate"
+        )
+    name = type(key).__name__
+    article = "an" if name[:1].lower() in "aeiou" else "a"
+    return TypeError(
+        f"{where} has the key {_short(key)}, {article} {name}, which is not a str"
+    )
+
+
+def _key_is_valid(key):
+    return type(key) is str and not _has_surrogate(key)
+
+
 def _path_text(path):
     """The text of a `path`: a name, then keys and indexes."""
     return path[0] + "".join(f"[{_short(key)}]" for key in path[1:])
@@ -325,16 +343,9 @@ def _json_copy(item, path, depth, copies, enclosing):
                 height = max(height, child_height)
         else:
             for k in item:
-                if type(k) is not str:
-                    raise TypeError(
-                        f"{_path_text(path)} has the key {_short(k)}, a {type(k).__name__}, "
-                        "which is not a str"
-                    )
-                if _has_surrogate(k):
-                    raise ValueError(
-                        f"{_path_text(path)} has the key {_short(k)}, which has a lone "
-                        "surrogate"
-                    )
+                if not _key_is_valid(k):
+                    raise _key_error(_path_text(path), k)
+
             copied = {}
             for k, v in item.items():
                 copied[k], child_height = _json_copy(
@@ -520,12 +531,8 @@ class PolicyNode(Policy):
         # Checked and kept from one copy, which no mapping can make differ.
         items = list((children or {}).items())
         for key, _ in items:
-            if type(key) is not str:
-                raise TypeError(
-                    f"A policy key must be a str, not {_short(key)}, a {type(key).__name__}"
-                )
-            if _has_surrogate(key):
-                raise ValueError(f"The policy key {_short(key)} has a lone surrogate")
+            if not _key_is_valid(key):
+                raise _key_error("The policy", key)
         allow_all = bool(allow_all)
         if allow_all:
             items, conditions = [], ()
@@ -793,7 +800,10 @@ def PolicyFalse():
 def PolicySet(*args):
     """Deprecated: a :class:`PolicyNode` allowing everything under each key."""
     _warn_deprecated("PolicySet")
-    return _set(*args)
+    for key in args:  # Each, before a dict can merge keys equal to it.
+        if not _key_is_valid(key):
+            raise _key_error("The policy", key)
+    return PolicyNode(children={key: POLICY_TRUE for key in args})
 
 
 def PolicyDict(policy_dict):
@@ -826,38 +836,19 @@ def _dict(policy_dict):
 
 
 class _InvalidPolicyKey(Exception):
-    """A key of policy JSON that is not a str, or has a lone surrogate; its path is
-    filled in by the parser as the error leaves each level, and written only when
-    shown."""
+    """Internal to the parser: a key of policy JSON that is not valid (see
+    :func:`_key_error`), with its path, filled in as the error leaves each level.
+    :func:`policy_from_json` raises it as ``TypeError`` or ``ValueError``."""
 
     def __init__(self, key):
         super().__init__(key)
         self.key = key
         self.path = []  # From the innermost level out.
 
-    def __str__(self):
-        path = _path_text(("policy JSON", *reversed(self.path)))
-        if type(self.key) is str:
-            return f"{path} has the key {_short(self.key)}, which has a lone surrogate"
-        return (
-            f"{path} has the key {_short(self.key)}, a {type(self.key).__name__}, which is "
-            "not a str"
-        )
-
-
-class _PolicyKeyTypeError(_InvalidPolicyKey, TypeError):
-    pass
-
-
-class _PolicyKeyValueError(_InvalidPolicyKey, ValueError):
-    pass
-
 
 def _check_key(key):
-    if type(key) is not str:
-        raise _PolicyKeyTypeError(key)
-    if _has_surrogate(key):
-        raise _PolicyKeyValueError(key)
+    if not _key_is_valid(key):
+        raise _InvalidPolicyKey(key)
 
 
 def _parsed(items, parse):
@@ -888,7 +879,16 @@ def _parsed_list(items, parse):
 
 def policy_from_json(json_policy):
     """Build a complete policy for a RBAC context. Raises ``TypeError`` for a key
-    that is not a str."""
+    that is not a str, and ``ValueError`` for one with a lone surrogate, naming its
+    place."""
+    try:
+        return _policy_from_json(json_policy)
+    except _InvalidPolicyKey as e:
+        where = _path_text(("policy JSON", *reversed(e.path)))
+        raise _key_error(where, e.key) from None
+
+
+def _policy_from_json(json_policy):
     if isinstance(json_policy, bool):
         return policy_from_bool(json_policy)
     elif isinstance(json_policy, str):

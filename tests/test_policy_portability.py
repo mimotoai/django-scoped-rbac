@@ -712,3 +712,61 @@ def test_errors_show_long_values_shortened():
         with pytest.raises((TypeError, ValueError)) as raised:
             make()
         assert len(str(raised.value)) < 1000
+
+
+@pytest.mark.parametrize(
+    "make, error, message",
+    [
+        (
+            lambda: PolicyNode(children={1: policy.POLICY_TRUE}),
+            TypeError,
+            "The policy has the key 1, an int, which is not a str",
+        ),
+        (
+            lambda: policy.PolicySet("a", 1),
+            TypeError,
+            "The policy has the key 1, an int, which is not a str",
+        ),
+        (
+            lambda: PolicyNode(children={LONE: policy.POLICY_TRUE}),
+            ValueError,
+            "The policy has the key '\\ud800', which has a lone surrogate",
+        ),
+        (
+            lambda: policy.PolicySet(LONE),
+            ValueError,
+            "The policy has the key '\\ud800', which has a lone surrogate",
+        ),
+        (
+            lambda: policy_from_json({1: True}),
+            TypeError,
+            "policy JSON has the key 1, an int, which is not a str",
+        ),
+        (
+            lambda: policy_from_json({"c": ["a", LONE]}),
+            ValueError,
+            "policy JSON['c'][1] has the key '\\ud800', which has a lone surrogate",
+        ),
+        (
+            lambda: Operator({"operator": "o", 1: 2}),
+            TypeError,
+            "configuration has the key 1, an int, which is not a str",
+        ),
+        (
+            lambda: Operator({"operator": "o", "v": {LONE: 2}}),
+            ValueError,
+            "configuration['v'] has the key '\\ud800', which has a lone surrogate",
+        ),
+    ],
+    ids=range(8),
+)
+def test_key_errors_are_plain_and_worded_alike(make, error, message):
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        with pytest.raises(error) as raised:
+            make()
+
+    assert type(raised.value) is error
+    assert str(raised.value) == message
