@@ -367,6 +367,27 @@ def bytecodes(function):
     return count
 
 
+def parsing(json_policy):
+    return lambda: policy_from_json(json_policy)
+
+
+# Roles whose condition values are wide.
+WIDE_VALUES = {
+    "condition-list": lambda n: parsing(
+        {"http.GET": {"T": {"condition": {"operator": "o", "v": list(range(n))}}}}
+    ),
+    "condition-dict": lambda n: parsing(
+        {
+            "http.GET": {
+                "T": {"condition": {"operator": "o", **{f"k{i}": i for i in range(n)}}}
+            }
+        }
+    ),
+    "invalid-expression-list": lambda n: parsing(
+        {"http.GET": {"T": {"condition": [str(i) for i in range(n)]}}}
+    ),
+}
+
 WORK = {
     "assignments": lambda n: (
         lambda roles: (
@@ -388,6 +409,7 @@ WORK = {
     "names": lambda n: (lambda d: lambda: policy_from_json(d))(
         [f"x{i}" for i in range(n)]
     ),
+    **WIDE_VALUES,
 }
 
 
@@ -431,10 +453,6 @@ def cpu_seconds(function, limit=None):
             gc.enable()
 
 
-def parsing(json_policy):
-    return lambda: policy_from_json(json_policy)
-
-
 TIMED = {
     "action-list": lambda n: parsing([{"http.GET": f"a == {i}"} for i in range(n)]),
     "assignments-one-context": lambda n: (
@@ -451,6 +469,7 @@ TIMED = {
     ),
     "resource-dict": lambda n: parsing({"http.GET": {f"T{i}": True for i in range(n)}}),
     "action-dict": lambda n: parsing({f"A{i}": ["T"] for i in range(n)}),
+    **WIDE_VALUES,
 }
 
 BOUND = 20
