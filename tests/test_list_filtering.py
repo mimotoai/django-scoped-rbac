@@ -110,3 +110,26 @@ def test_rbac_filter_restricts_to_the_contexts_of_the_policy(
     )
 
     assert sorted(o.rbac_context for o in queryset) == expected
+
+
+@pytest.mark.django_db
+def test_rbac_filter_keeps_every_context_of_the_policy(monkeypatch):
+    from rest_framework.request import Request
+    from rest_framework.test import APIRequestFactory
+
+    from scoped_rbac import filters
+
+    from .sizes import WIDE
+
+    contexts = [f"c{i}" for i in range(WIDE)]
+    for context in [*contexts, "other"]:
+        ExampleAccessControlledModel.objects.create(name=context, rbac_context=context)
+    monkeypatch.setattr(filters, "policy_for", lambda request: StubPolicy(contexts))
+    view = SimpleNamespace(resource_type_iri_for=lambda request: EXAMPLE_LIST)
+    request = Request(APIRequestFactory().get("/"))
+
+    queryset = filters.RbacFilter().filter_queryset(
+        request, ExampleAccessControlledModel.objects.all(), view
+    )
+
+    assert sorted(o.rbac_context for o in queryset) == sorted(contexts)
