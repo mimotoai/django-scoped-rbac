@@ -36,12 +36,17 @@ Unreleased
   ``to_cel()`` (returning the fields the conditions read), as object checks already
   require; without it the list raises ``TypeError``.
 
-* Breaking: for GET and HEAD, ``IsAuthorized.has_permission`` (which has no
-  resource) now passes when the decision is ``UNDETERMINED``, not only
-  ``ALLOWED``: a user whose only list or read grant is conditional on the objects'
-  fields gets 200 with the matching objects (or 404 for a non-matching object)
-  instead of 403. ``DENIED`` is still 403, and other methods are unchanged. New
-  keyword ``access.may_request(..., allow_undetermined=False)``.
+* Breaking: ``IsAuthorized.has_permission`` (which has no resource) passes an
+  ``UNDETERMINED`` decision, not only ``ALLOWED``, for a GET or HEAD to ``list``
+  (when ``RbacFilter`` is among ``filter_backends``) or ``retrieve`` on an
+  ``AccessControlledModelViewSet``, whose per-object checks follow and fail closed.
+  A user whose only list or read grant is conditional on the objects' fields now
+  gets 200 with the matching objects (or 404 for a non-matching object) instead of
+  403. ``DENIED`` is still 403. Other views, custom actions and methods are
+  unchanged, unless a view opts in with the new hook
+  ``AccessControlledAPIView.defers_to_object_checks(request)`` (default ``False``;
+  return ``True`` only if every object the request can expose is checked per
+  object afterwards). New keyword ``access.may_request(..., allow_undetermined=False)``.
 
 * Breaking: ``IsAuthorized`` now denies (403) and logs an ERROR for a view that lacks
   ``resource_type_iri_for`` (#13). Under ``DEFAULT_PERMISSION_CLASSES =

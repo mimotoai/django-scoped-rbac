@@ -85,8 +85,34 @@ class AccessControlledAPIView:
 
         return f"{self.resource_type_iri}/list"
 
+    def defers_to_object_checks(self, request):
+        """
+        Hook: whether `IsAuthorized` may pass this GET or HEAD request when its
+        decision is undetermined (e.g. the only grant is conditional on the objects'
+        fields, which the request does not have). Return ``True`` only if every
+        object this request can expose is checked per object afterwards (list
+        filtering or object permissions), failing closed. Default ``False``.
+        """
+        return False
+
 
 class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
+    def defers_to_object_checks(self, request):
+        """
+        ``True`` for ``retrieve`` (checked by object permissions) and for ``list``
+        when `RbacFilter` (or a subclass) is among `filter_backends` (filtered per
+        object); ``False`` for every other action, including custom ones.
+        """
+        viewset_action = getattr(self, "action", None)
+        if viewset_action == "retrieve":
+            return True
+        if viewset_action == "list":
+            return any(
+                isinstance(backend, type) and issubclass(backend, RbacFilter)
+                for backend in self.filter_backends
+            )
+        return False
+
     def get_success_headers(self, instance, request=None):
         try:
             return {

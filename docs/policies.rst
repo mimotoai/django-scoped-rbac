@@ -207,11 +207,15 @@ listed permission in any context (``"*"``) without conditions. Otherwise it hold
 the objects in the contexts that grant the permission outright, and, where a
 condition may grant it (in a named context, in ``"*"`` or at the top level), each
 object for which ``should_allow`` allows it, with the object as the resource. Grants
-of other permissions do not widen a list. The request itself has no resource, so a
-condition on the objects' fields is ``UNDETERMINED`` for it: a GET or HEAD passes
-unless the decision is ``DENIED``, and is then filtered per object. Evaluating a
-condition per object costs one query for the candidate objects and one CEL
-evaluation each. As for object checks, the model must define ``to_cel()``
+of other permissions do not widen a list. Evaluating a condition per object costs
+one query for the candidate objects and one CEL evaluation for each of them.
+
+The request itself has no resource, so for it a condition on the objects' fields is
+``UNDETERMINED``, which ``IsAuthorized`` denies. It passes an undetermined GET or HEAD
+only where a per-object check that fails closed follows: ``list`` (when
+``RbacFilter`` is among the view's ``filter_backends``) and ``retrieve`` on an
+``AccessControlledModelViewSet``, and views whose ``defers_to_object_checks(request)``
+hook returns ``True``. Other views, including custom actions, still answer 403. As for object checks, the model must define ``to_cel()``
 (returning the fields conditions read): evaluating a condition on a model instance
 without it raises ``TypeError``.
 

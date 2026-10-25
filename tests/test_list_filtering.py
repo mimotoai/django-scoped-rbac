@@ -6,11 +6,19 @@ unfiltered only for the permission it grants outright."""
 from types import SimpleNamespace
 
 import pytest
+from rest_framework.decorators import action
+from rest_framework.response import Response
+from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.views import APIView
 
+from scoped_rbac.filters import RbacFilter
+from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.policy import ListScope
+from scoped_rbac.rest import AccessControlledAPIView
 
 from .helpers import EXAMPLE, client_for, grant
 from .models import ExampleAccessControlledModel
+from .rest import ExampleAccessControlledModelViewSet
 from .test_role_merging import overridden_defaults
 
 LIST_URL = "/api/example-access-controlled-models/"
@@ -230,3 +238,88 @@ def test_a_conditional_object_grant_reads_only_matching_objects(user, objects):
 
     assert client.get(f"{LIST_URL}{objects['ctx1'].pk}/").status_code == 200
     assert client.get(f"{LIST_URL}{objects['ctx2'].pk}/").status_code == 404
+
+
+class SecretView(AccessControlledAPIView, APIView):
+    """A GET view with no per-object check after IsAuthorized's gate."""
+
+    permission_classes = [IsAuthorized]
+    resource_type_iri = EXAMPLE
+
+    def get(self, request):
+        return Response({"secret": 42})
+
+
+class UnfilteredViewSet(ExampleAccessControlledModelViewSet):
+    filter_backends = []
+
+
+class StatsViewSet(ExampleAccessControlledModelViewSet):
+    @action(detail=False, methods=["get"])
+    def stats(self, request):
+        return Response({"count": ExampleAccessControlledModel.objects.count()})
+
+
+def get_as(user, view):
+    request = APIRequestFactory().get("/")
+    force_authenticate(request, user)
+    return view(request)
+
+
+FIELD_CONDITIONAL = {"condition": "name == 'ctx1'"}
+
+
+@pytest.mark.django_db
+def test_a_view_without_object_checks_keeps_undetermined_closed(user, objects):
+    grant(user, {"http.GET": {EXAMPLE: FIELD_CONDITIONAL}}, "ctx1")
+
+    assert get_as(user, SecretView.as_view()).status_code == 403
+
+
+@pytest.mark.django_db
+def test_a_list_action_without_object_checks_keeps_undetermined_closed(user, objects):
+    grant(user, {"http.GET": {EXAMPLE: FIELD_CONDITIONAL}}, "ctx1")
+
+    assert get_as(user, StatsViewSet.as_view({"get": "stats"})).status_code == 403
+
+
+@pytest.mark.django_db
+def test_a_list_without_rbac_filter_keeps_undetermined_closed(user, objects):
+    grant(user, {"http.GET": {EXAMPLE_LIST: FIELD_CONDITIONAL}}, "ctx1")
+
+    assert get_as(user, UnfilteredViewSet.as_view({"get": "list"})).status_code == 403
+
+
+@pytest.mark.django_db
+def test_a_list_with_rbac_filter_passes_undetermined_and_is_filtered(user, objects):
+    grant(user, {"http.GET": {EXAMPLE_LIST: FIELD_CONDITIONAL}}, "ctx1")
+    grant(user, {"http.GET": {EXAMPLE_LIST: FIELD_CONDITIONAL}}, "ctx2")
+
+    assert listed(user) == ["ctx1"]
+
+
+class SubclassedRbacFilter(RbacFilter):
+    pass
+
+
+@pytest.mark.parametrize(
+    "viewset_action, backends, expected",
+    [
+        ("list", [RbacFilter], True),
+        ("list", [SubclassedRbacFilter], True),
+        ("list", [], False),
+        ("retrieve", [], True),
+        ("stats", [RbacFilter], False),
+        ("destroy", [RbacFilter], False),
+    ],
+)
+def test_defers_to_object_checks(viewset_action, backends, expected):
+    view = ExampleAccessControlledModelViewSet()
+    view.action = viewset_action
+    view.filter_backends = backends
+
+    assert view.defers_to_object_checks(None) is expected
+
+
+def test_an_api_view_does_not_defer_to_object_checks_by_default():
+    assert SecretView().defers_to_object_checks(None) is False

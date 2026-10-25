@@ -107,12 +107,20 @@ class IsAuthorized(permissions.BasePermission):
             http_action_iri_for(request), view.resource_type_iri_for(request)
         )
         # A GET or HEAD has no resource here, so a grant conditional on the objects'
-        # fields is undetermined: let it through to the per-object checks (list
-        # filtering and object permissions), which fail closed (#5).
+        # fields is undetermined. Let it through only to a view whose per-object
+        # checks (list filtering, object permissions) follow and fail closed (#5).
         return access.may_request(
             request,
             permission,
             rbac_contexts,
             resource,
-            allow_undetermined=request.method in ("GET", "HEAD"),
+            allow_undetermined=(
+                request.method in ("GET", "HEAD")
+                and self._defers_to_object_checks(request, view)
+            ),
         )
+
+    @staticmethod
+    def _defers_to_object_checks(request, view):
+        defers = getattr(view, "defers_to_object_checks", None)
+        return defers is not None and defers(request) is True
