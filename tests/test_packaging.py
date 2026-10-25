@@ -26,7 +26,7 @@ def test_core_imports_without_either_framework():
         ["rest_framework", "ninja"],
         "import scoped_rbac.policy, scoped_rbac.cel, scoped_rbac.conf, "
         "scoped_rbac.models, scoped_rbac.registry, scoped_rbac.access, "
-        "scoped_rbac.problems",
+        "scoped_rbac.problems, scoped_rbac.iris",
     )
     assert result.returncode == 0, result.stderr
 

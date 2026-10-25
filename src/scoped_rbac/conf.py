@@ -8,6 +8,8 @@ DEFAULTS = {
     "CEL_FUNCTIONS": None,
     "OPERATORS": None,
     "UNIFORM_ERRORS": True,
+    "USER_IRI": "scoped_rbac.iris.default_user_iri",
+    "USER_FROM_IRI": "scoped_rbac.iris.default_user_from_iri",
 }
 
 
@@ -109,6 +111,29 @@ def uniform_errors_enabled(front_end):
     return scoped_rbac_settings().uniform_errors(front_end)
 
 
+def user_iri_hook():
+    """The function ``(request, user) -> str`` giving a user's IRI:
+    ``SCOPED_RBAC["USER_IRI"]``, a callable or the dotted path of one. The default
+    gives ``urn:scoped-rbac:user:<pk>``. For example:
+
+    .. code-block:: python
+
+       SCOPED_RBAC = {
+           "USER_IRI": "myapp.users.user_iri",
+           "USER_FROM_IRI": "myapp.users.user_from_iri",
+       }
+    """
+    return scoped_rbac_settings().hook("USER_IRI")
+
+
+def user_from_iri_hook():
+    """The function ``(request, iri) -> User | None`` finding the user an IRI
+    names (``None`` when it names none): ``SCOPED_RBAC["USER_FROM_IRI"]``, a
+    callable or the dotted path of one. The default parses
+    ``urn:scoped-rbac:user:<pk>``. Set it together with ``USER_IRI``."""
+    return scoped_rbac_settings().hook("USER_FROM_IRI")
+
+
 class Settings:
     """Lazy loading and resolution of `scoped_rbac` settings."""
 
@@ -121,6 +146,7 @@ class Settings:
         self._cel_functions = None
         self._cel_environment = None
         self._operators = None
+        self._hooks = {}
 
     @property
     def policy_for_unauthenticated(self):
@@ -165,6 +191,18 @@ class Settings:
             self._operators = self.resolve_dict_setting("OPERATORS")
             self._operators.update(REGISTERED_OPERATORS)
         return self._operators
+
+    def hook(self, key):
+        """The callable of setting `key` (the last source's value, else the
+        default), with a dotted path imported."""
+        if key not in self._hooks:
+            value = DEFAULTS[key]
+            for source in self.sources:
+                value = source.get(key, value)
+            if isinstance(value, str):
+                value = import_string(value)
+            self._hooks[key] = value
+        return self._hooks[key]
 
     def uniform_errors(self, front_end):
         value = True

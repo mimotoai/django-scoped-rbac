@@ -100,7 +100,8 @@ def role_link(role):
 
 
 def user_link(user):
-    return f"http://testserver/api/users/{user.pk}/"
+    """The default user IRI (``SCOPED_RBAC["USER_IRI"]``)."""
+    return f"urn:scoped-rbac:user:{user.pk}"
 
 
 # Requests
@@ -129,11 +130,12 @@ def call_view(viewset, user, method, data=None, pk=None):
     return view(request, **kwargs).render()
 
 
-def scrudful_preconditions(role):
-    # Under scrudful 0.6 the ETag is exactly `role.etag` (no version suffix).
+def scrudful_preconditions(obj):
+    # Under scrudful 0.6 the ETag is exactly `obj.etag` (no version suffix). `save`
+    # renews `etag` and `modified_at`, so `obj` must be the instance last saved.
     return {
-        "HTTP_IF_MATCH": quote_etag(role.etag),
-        "HTTP_IF_UNMODIFIED_SINCE": http_date(role.modified_at.timestamp()),
+        "HTTP_IF_MATCH": quote_etag(obj.etag),
+        "HTTP_IF_UNMODIFIED_SINCE": http_date(obj.modified_at.timestamp()),
     }
 
 

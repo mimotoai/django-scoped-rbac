@@ -1,5 +1,8 @@
+from uuid import uuid4
+
 from django.conf import settings
 from django.db import models
+from django.utils.timezone import now
 
 from .policy import policy_from_json
 from .registry import ResourceType, register_access_controlled_model
@@ -34,6 +37,23 @@ class AccessControlledModel(IdentifiedByIRI, models.Model):
         register_access_controlled_model(cls)
 
 
+def _renew_validators(instance, kwargs):
+    """
+    Give `instance` a new ``etag`` (``uuid4().hex``) and ``modified_at`` (now)
+    before a ``save(**kwargs)``, adding both to any ``update_fields``, so each
+    front end serves fresh validators without serializer fields. An empty
+    ``update_fields`` (a save that writes nothing) is left alone.
+    """
+    update_fields = kwargs.get("update_fields")
+    if update_fields is not None:
+        update_fields = set(update_fields)
+        if not update_fields:
+            return
+        kwargs["update_fields"] = update_fields | {"etag", "modified_at"}
+    instance.etag = uuid4().hex
+    instance.modified_at = now()
+
+
 class Role(AccessControlledModel):
     definition = models.JSONField(null=False)
     modified_at = models.DateTimeField()
@@ -43,6 +63,13 @@ class Role(AccessControlledModel):
     resource_type = ResourceType(
         "rbac.Role", "Role", "A Role definition as a JSON resource."
     )
+
+    class Meta:
+        ordering = ["pk"]
+
+    def save(self, *args, **kwargs):
+        _renew_validators(self, kwargs)
+        super().save(*args, **kwargs)
 
     @property
     def as_policy(self):
@@ -59,6 +86,13 @@ class RoleAssignment(AccessControlledModel):
     )
     modified_at = models.DateTimeField()
     etag = models.CharField(max_length=40)
+
+    class Meta:
+        ordering = ["pk"]
+
+    def save(self, *args, **kwargs):
+        _renew_validators(self, kwargs)
+        super().save(*args, **kwargs)
 
 
 # TODO Figure out how to support custom User models

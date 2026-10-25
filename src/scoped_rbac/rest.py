@@ -449,7 +449,8 @@ class RoleAssignmentViewSet(AccessControlledModelViewSet):
             instance = _get_or_404(RoleAssignment, pk)
             return instance.modified_at
 
-    queryset = RoleAssignment.objects.all()
+    # `user` is loaded for the USER_IRI hook (one query, not one per row).
+    queryset = RoleAssignment.objects.select_related("user")
     serializer_class = RoleAssignmentSerializer
     pagination_class = DefaultPageNumberPagination
 

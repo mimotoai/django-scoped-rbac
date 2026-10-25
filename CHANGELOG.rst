@@ -62,6 +62,25 @@ Unreleased
   have the scrudful version appended, so previously issued ETags now fail with 412
   and clients must refetch.
 
+* **Breaking:** canonical Role and RoleAssignment representations, with absolute
+  IRIs for references. A Role is ``{"url", "rbac_context", "definition"}`` and a
+  RoleAssignment ``{"url", "rbac_context", "user", "role"}``, in that key order;
+  writes take the same keys minus ``url`` (PATCH any subset). ``role`` is the
+  role's absolute detail URL on the serving front end (input must match the
+  request's scheme and host and resolve to a role detail route, else 400
+  ``{"role": ["Not a role of this API."]}``). ``user`` is no longer a link to a
+  ``user-detail`` route: it is the IRI given by the new
+  ``SCOPED_RBAC["USER_IRI"]`` setting (``(request, user) -> str``, a callable or
+  dotted path; default ``urn:scoped-rbac:user:<pk>``) and read back through
+  ``SCOPED_RBAC["USER_FROM_IRI"]`` (``(request, iri) -> User | None``; default
+  parses that URN), else 400 ``{"user": ["Not a user of this API."]}``. The
+  serializers are ``ModelSerializer``\ s without the ``etag``/``modified_at``
+  hidden fields: ``Role.save`` and ``RoleAssignment.save`` now set a fresh
+  ``etag`` (``uuid4().hex``) and ``modified_at`` on every save, overriding values
+  passed in. Both models are ordered by ``pk`` (migration ``0007``). New module
+  ``scoped_rbac.iris`` (``user_iri``, ``user_from_iri``, ``role_from_iri``,
+  ``absolute``, ``ROLE_DETAIL_URL_NAMES``), importable without DRF or ninja.
+
 * ``get_contexts_for`` returns only the contexts in which the permission may be
   granted (#5), sorted: those granting it outright or by a condition, no longer
   every context with any grant. A policy granting nothing, or with only top-level

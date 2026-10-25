@@ -15,6 +15,7 @@ from safetydance_django.test import *
 from safetydance_test import And, Given, TestStepPrefix, Then, When, scripted_test
 
 from scoped_rbac.models import Role
+from tests.helpers import user_link
 from tests.rest import ExampleMultipleContextsModelViewSet
 
 role_url = step_data(str)
@@ -117,7 +118,7 @@ def assign_role(role_url, user, context_url):
     When.http.post(
         reverse("roleassignment-list"),
         {
-            "user": reverse("user-detail", [user.instance.pk]),
+            "user": user_link(user.instance),
             "role": role_url,
             "rbac_context": context_url,
         },
