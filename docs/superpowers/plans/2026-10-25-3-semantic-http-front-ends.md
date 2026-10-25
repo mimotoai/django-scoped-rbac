@@ -35,7 +35,10 @@
   - `scoped_rbac.{policy, cel, conf, models, registry, access, problems, iris, semantic}` import with neither framework installed.
   - `scoped_rbac.ninja` imports without DRF.
   - `scoped_rbac.rest`, `permissions`, `filters`, `serializers`, `urls` import without ninja.
-- Parity, the main anti-goal: for the same request and data, both front ends give the same status, the same `ETag`, `Last-Modified`, `Link`, `Location`, `Allow` and `Content-Type`, and the same JSON body. The only normalization allowed is replacing the mount prefix (`/drf/…` vs `/ninja/…`) and ignoring `Date`, `Vary`, `WWW-Authenticate` and framework cookies.
+- Parity, the main anti-goal: for the same request and data, both front ends give the same status, the same `ETag`, `Last-Modified`, `Link`, `Location`, `Allow` and `Content-Type`, and the same JSON body. The only normalization allowed is:
+  - replacing the mount prefix (`/drf/…` vs `/ninja/…`);
+  - ignoring `Date`, `Vary`, `WWW-Authenticate` and framework cookies;
+  - ignoring the `message` text inside validation `errors` entries, which is framework wording (pydantic vs DRF). Their `code`s must match.
 - Semantic HTTP 0.1 Links come from scrudful:
   - schema: `rel="describedby"`, `type="application/schema+json"`;
   - context: `rel="http://www.w3.org/ns/json-ld#context"`, `type="application/ld+json"`.
@@ -43,7 +46,10 @@
   - Media type `application/problem+json`.
   - Links: schema `https://w3id.org/semantic-http/0.1/problem-details.schema.json`, context `https://w3id.org/semantic-http/0.1/problem-details.context.jsonld`.
   - Members: `type` (`"about:blank"`), `title` (the HTTP reason phrase), `status`, `detail`, plus the extension `code` (the error code, e.g. `permission_denied`, `reserved_rbac_context`, `primary_key_changed`, `not_found`, `invalid`, `not_authenticated`, `method_not_allowed`, `parse_error`).
-- Validation errors are **400**, with the extension `errors: {"<dotted.field.path>": ["message", ...]}`. Non-field errors go under the key `""`.
+- Validation errors are **400**, with the extension `errors: {"<dotted.field.path>": [{"code": <canonical code>, "message": str}, ...]}`. Non-field errors go under the key `""`.
+  - The canonical codes are `required`, `null`, `blank`, `invalid`, `min_length`, `max_length`, `min_value`, `max_value`.
+  - DRF `ErrorDetail.code`s map to themselves when they are in that set. `incorrect_type`, `not_a_dict`, `not_a_list`, `does_not_exist` and every other code map to `invalid`.
+  - pydantic error `type`s map as follows: `missing` → `required`; a `*_type` error whose input is `None` → `null`; `string_too_short` → `min_length`; `string_too_long` → `max_length`; `greater_than*` → `min_value`; `less_than*` → `max_value`; everything else → `invalid`.
 - Unauthenticated is **401** in both front ends.
 - OPTIONS needs no RBAC grant and no authenticated user in either front end. The body lists every method the endpoint serves, as scrudful generates it.
 - Hidden vs missing: plan 1's rule, through `access.check_object_access`. PUT never creates.
@@ -101,7 +107,8 @@
   - `problem_entity() -> scrudful.entity.Entity` (media type `PROBLEM_JSON`, the two links)
   - `problem(status: int, *, code: str, detail: str | None = None, **extensions) -> dict`. It returns `{"type": "about:blank", "title": reason_phrase(status), "status": status, "detail": detail or title, "code": code, **extensions}`, with `reason_phrase` from `scrudful._adapter`.
   - `from_access_error(exc: access.AccessError) -> tuple[int, dict]`. The statuses are: `AccessDenied` 403, `ObjectNotFound` 404, `ReservedContext` 400, `PrimaryKeyChanged` 400.
-  - `validation_problem(errors: Mapping[str, list[str]]) -> dict`, which is `problem(400, code="invalid", detail="Invalid input.", errors=errors)`.
+  - `validation_problem(errors: Mapping[str, list[tuple[str, str]]]) -> dict` takes `(code, message)` pairs per field. It returns `problem(400, code="invalid", detail="Invalid input.", errors={field: [{"code": c, "message": m}, ...]})`.
+  - `drf_error_code(code: str) -> str` and `pydantic_error_code(error: dict) -> str` implement the canonical-code mapping in Global Constraints.
   - `conditional_problem(request, result) -> dict`. It is the `error_body_func` for scrudful, delegating to `scrudful.problem.problem_details` and adding `code`: `"precondition_failed"` for 412, `"precondition_required"` for 428, `"malformed_precondition"` for 400.
   - `uniform_errors(front_end: Literal["drf", "ninja"]) -> bool`, read from `SCOPED_RBAC["UNIFORM_ERRORS"]` through `scoped_rbac.conf`.
 
@@ -109,6 +116,7 @@
   - `test_problem_members`
   - `test_from_access_error_statuses` (all four)
   - `test_validation_problem_shape`
+  - `test_drf_error_codes_map_to_canonical`, `test_pydantic_error_codes_map_to_canonical` (one assertion per mapping rule)
   - `test_conditional_problem_keeps_accepted_headers` (a 428 `ConditionalResult` keeps `accepted-precondition-headers`)
   - `test_uniform_errors_setting` (`True`, `False`, and the dict form)
   - `test_problem_validates_against_published_schema`: load `PROBLEM_SCHEMA` from a vendored copy at `tests/semantic/fixtures/problem-details.schema.json`, copied from `~/dev/semantic-http-spec/source/_extra/0.1/`, and validate with `jsonschema`.
@@ -213,12 +221,12 @@
     - `etag_func` / `last_modified_func` read the model's `etag` / `modified_at` when they exist, and can be overridden on the subclass's own `Meta`;
     - `href_func` / `location_func` use the detail route;
     - `error=problems.problem_entity()` and `error_body_func=problems.conditional_problem`;
-    - the schema/context Links come from `semantic.link_options(self.resource_type_iri)`;
+    - the schema/context Links come from `semantic.link_options(self.resource_type_iri, front_end="drf")`;
     - `pagination_class = ScrudfulPagination`.
   - `RoleViewSet` / `RoleAssignmentViewSet` lose their unscoped `Meta` callbacks (#14).
   - `UserRbacPolicyView` gets the policy schema/context Links.
   - `exception_handler(exc, context)` is the scoped-rbac DRF handler. It calls `scrudful.rest_framework.exception_handler` for Links, then, when `problems.uniform_errors("drf")`, rewrites the body to problem details:
-    - `ValidationError` → `validation_problem`, with DRF's `non_field_errors` mapped to `""`;
+    - `ValidationError` → `validation_problem`, with DRF's `non_field_errors` mapped to `""` and each `ErrorDetail` to `(drf_error_code(d.code), str(d))`;
     - `NotAuthenticated` / `AuthenticationFailed` → 401, `not_authenticated`;
     - `PermissionDenied` → 403;
     - `NotFound` / `Http404` → 404;
@@ -242,7 +250,8 @@
   - `call(front_end, user, method, path, *, json=None, headers=None) -> Exchange`. It uses Django's test `Client` with `force_login`, prefixes `MOUNTS[front_end] + "scoped-rbac/"` for scoped-rbac paths, or `MOUNTS[front_end] + "example/"` for the worked example, and normalizes:
     - the mount prefix becomes `{mount}`, in bodies and headers;
     - only `ETag`, `Last-Modified`, `Link`, `Location`, `Allow` and `Content-Type` are kept;
-    - `Link` values are split and sorted.
+    - `Link` values are split and sorted;
+    - `message` is removed from each validation `errors` entry, and `code` is kept.
 - The test URLconf gains `path("drf/", include(...DRF router + scoped_rbac.urls...))`. Existing `/api/...` paths stay for the existing tests.
 
 - [ ] **Step 1: Write failing contract tests** in `tests/semantic/test_contract.py`, each parametrized with `front_end` in `["drf"]`:
@@ -290,7 +299,8 @@
 - `save_checked(request, iri: str, *, instance: Model | None, save: Callable[[], Model], contexts_for=access.object_contexts, written_contexts=None, queryset=None) -> Model`. It runs `access.SaveCheck`'s `create` (instance `None`) or `update`, with `recheck = lambda obj, ctx: access.recheck_saved(request, Permission(action, iri), obj, contexts_for(obj), ctx)` and `db = router.db_for_write(type)`.
 - `install_error_handlers(api: NinjaAPI) -> None`. It registers handlers for:
   - `access.AccessError` → `problems.from_access_error`;
-  - `ninja.errors.ValidationError` → 400 `validation_problem`, mapping each `loc` to a dotted path: drop the leading `"body"` and the payload parameter name, or the leading `"query"` / `"path"`;
+  - `ninja.errors.ValidationError` → 400 `validation_problem`, mapping each `loc` to a dotted path: drop the leading `"body"` and the payload parameter name, or the leading `"query"` / `"path"`. Each error becomes `(pydantic_error_code(e), e["msg"])`;
+  - a body that isn't JSON (whichever exception, or `HttpError(400)`, ninja 1.x raises for it) → 400 `parse_error`;
   - `ninja.errors.AuthenticationError` → 401;
   - `ninja.errors.HttpError` → `problem(status, code=…)` (404 `not_found`, 405 `method_not_allowed`, else `"error"`);
   - `django.http.Http404` → 404.
@@ -406,7 +416,7 @@
 
 **Files:**
 - Rewrite: `docs/resource_envelope.rst`, `docs/paging.rst`, `docs/roles_collection.rst`, `docs/role_assignments_collection.rst`, `docs/role.rst`, `docs/role_assignment.rst` (0.1 shapes: Links, envelope, problem details, IRIs)
-- Create: `docs/drf.rst`, `docs/ninja.rst` (parallel guides, each with the worked `Project` adopter example and every hook: IRI, context, validators, schema, `contexts_from`/`contexts_for`, error entity, user resolver, `UNIFORM_ERRORS`), `docs/semantic_http.rst` (the shared contract table from the design, section 6)
+- Create: `docs/drf.rst`, `docs/ninja.rst` (parallel guides, each with the worked `Project` adopter example and every hook: IRI, context, validators, schema, `contexts_from`/`contexts_for`, error entity, user resolver, `UNIFORM_ERRORS`), `docs/semantic_http.rst` (the shared contract table from the design, section 6, plus how to add a `handler404`/`handler500` limited to the API prefix for site-wide problem+json, which this release doesn't install)
 - Modify: `docs/index.rst` toctree, `README.rst`, `CLAUDE.md` (architecture: `access`, `problems`, `iris`, `semantic`, `ninja`; the new commands, if any)
 - Modify: `examples/scoped_rbac_example/` (mount DRF and ninja, `semantic_urls`, `EXCEPTION_HANDLER`, `AllowAny` on non-RBAC views)
 - Modify: `CHANGELOG.rst`, `pyproject.toml`/`uv.lock` (version)
