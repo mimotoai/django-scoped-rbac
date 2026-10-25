@@ -101,6 +101,11 @@ its expected `wire`), build the policy, then check that:
   lists in order), and
 - every probe evaluates to `expected`, with `conditions` as listed.
 
+Writing the wire format, a node's own allow-all and conditions above the resource
+type level go down its chain of `"*"` keys to the leaf, and are listed after the
+conditions already in that leaf (those of the node's `"*"` entry), as they are
+evaluated after them (case `own_conditions_after_the_any_chain`).
+
 Evaluating a probe walks the keys context, action, resource type. At a node
 (stopping at the first `allowed`): allow-all is `allowed`; then the entry for the
 key, then the `"*"` entry (once, if the key is itself `"*"`), each with the

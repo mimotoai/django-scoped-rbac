@@ -278,6 +278,10 @@ condition is written as in policy JSON, with its message if it has one.
   a superuser's policy is ``{"*": {"*": {"*": true}}}``, and a role
   ``[{"http.DELETE": "status == 'draft'"}]`` assigned in ``ctx`` gives
   ``{"ctx": {"http.DELETE": {"*": {"conditions": [{"condition": "status == 'draft'"}]}}}}``.
+  Such conditions are listed after those already at the end of the chain (from the
+  node's ``"*"`` entry), as they are evaluated after them: settings defaults
+  ``[{"condition": "a == 1"}, {"*": {"*": {"*": "a == 2"}}}]`` give
+  ``{"*": {"*": {"*": {"conditions": [<a == 2>, <a == 1>]}}}}``.
 - Entries for names are not expanded with what the ``"*"`` entry at their level
   grants: a client must union the named entry and the ``"*"`` entry at each level.
 - An invalid condition is ``{"invalid": <its value>, "kind": "cel"}`` (a CEL
@@ -293,12 +297,13 @@ tests. For a policy whose conditions are plain ``Expression`` and ``Operator``
 instances, ``RootPolicy.from_json(policy.to_json())`` evaluates and explains every
 request as the original does (and raises where the original raises), and
 ``to_json`` is a fixpoint. A policy holding a subclass next to its own base
-condition keeps both on the server but reads back as one base condition. GET list filtering of such a policy may differ
-from the original's, in either direction: top-level conditions are under ``"*"`` in
-the wire format, so a policy of only top-level conditions (unfiltered) reads back as
-filtered to no contexts; and contexts whose entries grant nothing (such as a role
-``false``) are left out, so a policy naming only such contexts (filtered to them)
-reads back as naming none (unfiltered).
+condition keeps both on the server but reads back as one base condition. GET list
+filtering of such a policy may differ from the original's, in either direction:
+top-level conditions are under ``"*"`` in the wire format, so a policy of only
+top-level conditions (unfiltered) reads back as filtered to no contexts; and
+contexts whose entries grant nothing (such as a role ``false``) are left out, so a
+policy naming only such contexts (filtered to them) reads back as naming none
+(unfiltered).
 
 Policies are immutable, so copies of them are the policies themselves; they can be
 pickled.

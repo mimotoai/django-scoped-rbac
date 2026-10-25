@@ -194,6 +194,13 @@ WILDCARD_CASES = [
         "probes": grid(["c1"], [GET, DELETE], [THING, OTHER]),
     },
     {
+        "name": "own_conditions_after_the_any_chain",
+        "description": 'A top-level condition goes down the "*" chain after the '
+        'conditions already at its end, as it is evaluated after the "*" entry.',
+        "defaults": [{"condition": "a == 1"}, {"*": {"*": {"*": "a == 2"}}}],
+        "probes": grid(["c1"], [GET], [THING], [{"a": 1}, {"a": 2}]),
+    },
+    {
         "name": "literal_star_keys",
         "description": 'A request whose key is "*" matches the "*" key once.',
         "assignments": [role({"*": {"*": {"condition": "a == 1"}}}, "*")],
