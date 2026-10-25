@@ -25,14 +25,17 @@ VOCABULARY = "https://w3id.org/scoped-rbac/0.1#"
 
 FRONT_ENDS = ("drf", "ninja")
 
-_DATA = Path(__file__).parent / "semantic"
+_DATA = Path(__file__).parent / "semantic_data"
 
 # Explicit schemas always win; generated ones are a front end's own fallback.
 _explicit_schemas: dict[str, Mapping | Callable[[], Mapping]] = {}
 _generated_schemas: dict[str, dict[str, Mapping | Callable[[], Mapping]]] = {}
-_contexts: dict[str, Mapping | str] = {}
+_contexts: dict[str, Mapping | str | Callable[[], Mapping]] = {}
 
-#: iri -> the front ends that serve that resource, filled by the front ends.
+#: iri -> the front ends that serve that resource, filled by the front ends'
+#: calls of :func:`link_options`, which must happen when the URLconf is imported
+#: (building the router or API), for the system check ``scoped_rbac.E001`` to see
+#: them.
 served_by: dict[str, set[str]] = {}
 
 #: The vocabulary type of each shipped resource.
@@ -52,17 +55,28 @@ def register_schema(
     """Register the JSON Schema of resource type `iri`: a mapping, or a callable
     returning one. With ``front_end=None`` it is explicit, and an explicit schema
     always wins over one a front end generates (``front_end="drf"`` or
-    ``"ninja"``)."""
+    ``"ninja"``). `iri` must not contain ``/``: it is a path segment of the views.
+    """
+    _check_iri(iri)
+    if front_end is not None and front_end not in FRONT_ENDS:
+        raise ValueError(f"front_end must be one of {FRONT_ENDS}, not {front_end!r}")
     if front_end is None:
         _explicit_schemas[iri] = schema
     else:
         _generated_schemas.setdefault(iri, {})[front_end] = schema
 
 
-def register_context(iri: str, context: Mapping | str) -> None:
+def _check_iri(iri):
+    if "/" in iri:
+        raise ValueError(f"IRI {iri!r} must not contain '/'")
+
+
+def register_context(iri: str, context: Mapping | str | Callable[[], Mapping]) -> None:
     """Register the JSON-LD context of `iri`: a mapping (the whole
     ``{"@context": ...}`` document) that is served, or a ``str``, the absolute URL
-    of a context the adopter hosts, which is linked instead of served."""
+    of a context the adopter hosts, which is linked instead of served. `iri` must
+    not contain ``/``. A callable returning the mapping is called per request."""
+    _check_iri(iri)
     _contexts[iri] = context
 
 
@@ -89,7 +103,8 @@ def has_explicit_schema(iri: str) -> bool:
 def context_for(iri: str) -> Mapping | str:
     """The context of `iri`: a mapping, or the URL ``str`` it was registered as.
     Raises ``KeyError`` if none."""
-    return _contexts[iri]
+    context = _contexts[iri]
+    return context() if callable(context) else context
 
 
 def type_for(iri: str) -> str | None:
@@ -116,32 +131,45 @@ def context_link(request, iri: str) -> str:
     )
 
 
-def _request_in(args):
-    for arg in args:
-        if hasattr(arg, "build_absolute_uri"):
-            return arg
-    raise TypeError("no request among the arguments of a link callable")
-
-
-def link_options(iri: str, front_end: str | None = None) -> dict:
+def link_options(iri: str, *, front_end: str) -> dict:
     """The ``schema_link_or_func`` and ``context_link_or_func`` options for
-    scrudful, linking to the documents of `iri` and recording that `front_end`
-    serves it. Ninja calls them with ``(request, obj)``, DRF with
-    ``(view, request, **kwargs)``; without `front_end` they find the request."""
-    if front_end is not None:
-        served_by.setdefault(iri, set()).add(front_end)
+    scrudful, linking to the documents of `iri`, for `front_end` (``"drf"`` or
+    ``"ninja"``, required). Calling it records that the front end serves `iri` in
+    :data:`served_by`, which the system check ``scoped_rbac.E001`` reads, so call
+    it when the URLconf is imported (when building the router or API). Ninja
+    calls the callables with ``(request, obj)``, DRF with
+    ``(view, request, **kwargs)``."""
+    if front_end not in FRONT_ENDS:
+        raise ValueError(f"front_end must be one of {FRONT_ENDS}, not {front_end!r}")
+    served_by.setdefault(iri, set()).add(front_end)
 
-    def schema(*args, **kwargs):
-        return schema_link(_request_in(args), iri)
+    if front_end == "ninja":
 
-    def context(*args, **kwargs):
-        return context_link(_request_in(args), iri)
+        def schema(request, obj=None):
+            return schema_link(request, iri)
+
+        def context(request, obj=None):
+            return context_link(request, iri)
+
+    else:
+
+        def schema(view, request, **kwargs):
+            return schema_link(request, iri)
+
+        def context(view, request, **kwargs):
+            return context_link(request, iri)
 
     return {"schema_link_or_func": schema, "context_link_or_func": context}
 
 
 def _load(path: Path):
     return json.loads(path.read_text())
+
+
+def _load_context(path: Path):
+    """A shipped context, with ``{VOCAB}`` replaced by the current
+    :data:`VOCABULARY`."""
+    return json.loads(path.read_text().replace("{VOCAB}", VOCABULARY))
 
 
 def _register_shipped():
@@ -155,7 +183,7 @@ def _register_shipped():
         schema_path = _DATA / f"{iri}.schema.json"
         context_path = _DATA / f"{iri}.context.jsonld"
         register_schema(iri, lambda p=schema_path: _load(p))
-        register_context(iri, _load(context_path))
+        register_context(iri, lambda p=context_path: _load_context(p))
 
 
 _register_shipped()

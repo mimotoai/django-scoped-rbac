@@ -5,6 +5,7 @@ import jsonschema
 import pytest
 from django.core import checks
 from django.test import Client, RequestFactory
+from django.urls import clear_url_caches
 
 from scoped_rbac import semantic
 from scoped_rbac.permissions import build_policy
@@ -12,7 +13,7 @@ from scoped_rbac.policy import RootPolicy, policy_from_json
 
 from .test_conformance import CASES
 
-DATA = Path(semantic.__file__).parent / "semantic"
+DATA = Path(semantic.__file__).parent / "semantic_data"
 ROLE_IRI = "rbac.Role"
 ALL_IRIS = [
     "rbac.Role",
@@ -229,3 +230,73 @@ def test_registered_context_url_is_linked_not_served(clean_registry):
     assert semantic.context_for("app.Thing") == "https://example.com/ctx/thing.jsonld"
     response = Client().get("/api/semantic/contexts/app.Thing.jsonld")
     assert response.status_code == 404
+
+
+def test_front_end_is_required_and_validated(clean_registry):
+    with pytest.raises(TypeError):
+        semantic.link_options("app.Thing")
+    with pytest.raises(ValueError):
+        semantic.link_options("app.Thing", front_end="flask")
+    with pytest.raises(ValueError):
+        semantic.register_schema("app.Thing", {}, front_end="flask")
+    assert "app.Thing" not in semantic.served_by
+
+
+def test_iris_with_slash_are_rejected(clean_registry):
+    with pytest.raises(ValueError):
+        semantic.register_schema("a/b", {})
+    with pytest.raises(ValueError):
+        semantic.register_context("a/b", {})
+
+
+def test_check_survives_a_broken_urlconf(clean_registry, settings):
+    from scoped_rbac.checks import check_schemas_registered
+
+    settings.ROOT_URLCONF = "tests.no_such_urls"
+    try:
+        assert check_schemas_registered(None) == []
+        del settings.ROOT_URLCONF
+        assert check_schemas_registered(None) == []
+    finally:
+        clear_url_caches()
+
+
+def vocabulary_iris(node):
+    if isinstance(node, str):
+        if node.startswith("http"):
+            yield node
+    elif isinstance(node, dict):
+        for value in node.values():
+            yield from vocabulary_iris(value)
+
+
+@pytest.mark.parametrize("iri", ALL_IRIS)
+def test_contexts_use_the_vocabulary_constant(iri, monkeypatch):
+    monkeypatch.setattr(semantic, "VOCABULARY", "https://example.test/v#")
+    terms = list(vocabulary_iris(semantic.context_for(iri)))
+    assert terms
+    assert all(t.startswith("https://example.test/v#") or "{" not in t for t in terms)
+    assert not any("w3id.org" in t or "{VOCAB}" in t for t in terms)
+    response = Client().get(f"/api/semantic/contexts/{iri}.jsonld")
+    assert b"w3id.org" not in response.content
+
+
+def test_wheel_ships_the_data_files(tmp_path):
+    import shutil
+    import subprocess
+    import zipfile
+
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("uv is not available to build the wheel")
+    root = Path(__file__).parent.parent
+    subprocess.run(
+        [uv, "build", "--wheel", "-q", "--out-dir", str(tmp_path)],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+    (wheel,) = tmp_path.glob("*.whl")
+    names = set(zipfile.ZipFile(wheel).namelist())
+    for path in DATA.iterdir():
+        assert f"scoped_rbac/semantic_data/{path.name}" in names

@@ -17,8 +17,8 @@ Unreleased
   ``readOnly`` in the Role and RoleAssignment schemas, which serve reads and writes
   alike. ``scoped_rbac.semantic_urls`` serves them (``include`` it once), and the
   system check ``scoped_rbac.E001`` flags a resource served by both front ends
-  without an explicitly registered schema. The vocabulary base is
-  ``semantic.VOCABULARY``.
+  without an explicitly registered schema. The vocabulary base of the
+  contexts is the one constant ``semantic.VOCABULARY``.
 
 * ``scoped_rbac.problems``: RFC 9457 problem details shared by the DRF and ninja
   front ends (``problem``, ``from_access_error``, ``validation_problem``,
