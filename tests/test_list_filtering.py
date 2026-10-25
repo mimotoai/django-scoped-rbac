@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from rest_framework.decorators import action
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework.views import APIView
@@ -14,11 +15,15 @@ from rest_framework.views import APIView
 from scoped_rbac.filters import RbacFilter
 from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.policy import ListScope
-from scoped_rbac.rest import AccessControlledAPIView
+from scoped_rbac.rbac_contexts import SOME_CONTEXT
+from scoped_rbac.rest import AccessControlledAPIView, AccessControlledModelViewSet
 
-from .helpers import EXAMPLE, client_for, grant
+from .helpers import EXAMPLE, client_for, grant, make_role, multi
 from .models import ExampleAccessControlledModel
-from .rest import ExampleAccessControlledModelViewSet
+from .rest import (
+    ExampleAccessControlledModelViewSet,
+    ExampleMultipleContextsModelViewSet,
+)
 from .test_role_merging import overridden_defaults
 
 LIST_URL = "/api/example-access-controlled-models/"
@@ -229,15 +234,103 @@ def test_rbac_filter_keeps_every_context_of_the_policy(monkeypatch):
 
 
 @pytest.mark.django_db
-def test_a_conditional_object_grant_reads_only_matching_objects(user, objects):
-    # The gate passes the undetermined GET; the object is then filtered (404) or
-    # allowed by its own condition.
+def test_a_conditional_only_object_grant_is_forbidden_at_the_gate(user, objects):
+    # Retrieve does not defer to object checks: validators and conditional
+    # responses run before get_object().
+    grant(user, {"http.GET": {EXAMPLE: {"condition": "name == 'ctx1'"}}}, "ctx1")
+
+    assert client_for(user).get(f"{LIST_URL}{objects['ctx1'].pk}/").status_code == 403
+
+
+@pytest.mark.django_db
+def test_a_conditional_object_grant_is_decided_per_object(user, objects):
+    # With an outright grant elsewhere the gate passes; the conditional grant then
+    # decides per object: filtered out (404) or allowed by its condition.
+    grant(user, {"http.GET": [EXAMPLE]}, "ctx3")
     grant(user, {"http.GET": {EXAMPLE: {"condition": "name == 'ctx1'"}}}, "ctx1")
     grant(user, {"http.GET": {EXAMPLE: {"condition": "name == 'ctx1'"}}}, "ctx2")
     client = client_for(user)
 
     assert client.get(f"{LIST_URL}{objects['ctx1'].pk}/").status_code == 200
     assert client.get(f"{LIST_URL}{objects['ctx2'].pk}/").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"HTTP_IF_MODIFIED_SINCE": "Fri, 01 Jan 2100 00:00:00 GMT"},
+        {"HTTP_IF_NONE_MATCH": "*"},
+    ],
+    ids=["If-Modified-Since", "If-None-Match"],
+)
+@pytest.mark.parametrize("resource", ["example", "role"])
+@pytest.mark.django_db
+def test_a_conditional_get_by_a_conditional_only_user_reveals_nothing(
+    user, objects, headers, resource
+):
+    if resource == "example":
+        type_iri, url = EXAMPLE, f"{LIST_URL}{objects['ctx2'].pk}/"
+    else:
+        role = make_role({"http.GET": [EXAMPLE]}, "ctx2")
+        type_iri, url = "rbac.Role", f"/api/scoped-rbac/roles/{role.pk}/"
+    grant(user, {"http.GET": {type_iri: {"condition": "name == 'ctx1'"}}}, "ctx1")
+
+    response = client_for(user).get(url, **headers)
+
+    assert response.status_code == 403
+    assert "ETag" not in response
+    assert "Last-Modified" not in response
+
+
+@pytest.mark.django_db
+def test_head_of_a_conditional_only_list_is_filtered_like_get(user, objects):
+    grant(user, {"http.GET": {EXAMPLE_LIST: FIELD_CONDITIONAL}}, "ctx1")
+    grant(user, {"http.GET": {EXAMPLE_LIST: FIELD_CONDITIONAL}}, "ctx2")
+
+    get = client_for(user).get(LIST_URL)
+    head = client_for(user).head(LIST_URL)
+
+    assert listed(user) == ["ctx1"]
+    assert head.status_code == 200
+    assert int(head["Content-Length"]) == len(get.content)
+
+
+class PrefetchingViewSet(ExampleAccessControlledModelViewSet):
+    queryset = ExampleAccessControlledModel.objects.prefetch_related("parent_context")
+
+
+@pytest.mark.django_db
+def test_a_conditional_list_of_a_prefetching_queryset(user, objects):
+    grant(user, {"http.GET": {EXAMPLE_LIST: FIELD_CONDITIONAL}}, "ctx1")
+
+    response = get_as(user, PrefetchingViewSet.as_view({"get": "list"}))
+
+    assert response.status_code == 200
+    assert [item["content"]["name"] for item in response.data["results"]] == ["ctx1"]
+
+
+class OpenMultipleContextsViewSet(ExampleMultipleContextsModelViewSet):
+    permission_classes = [AllowAny]
+    list = AccessControlledModelViewSet.list  # without the test viewset's @condition
+
+
+@pytest.mark.django_db
+def test_nothing_granted_lists_nothing_without_an_rbac_context_column(user):
+    multi("ctx1", "ctx2")
+
+    response = get_as(user, OpenMultipleContextsViewSet.as_view({"get": "list"}))
+
+    assert response.status_code == 200
+    assert response.data["results"] == []
+
+
+@pytest.mark.django_db
+def test_objects_stored_in_some_context_are_not_listed(user, default_for_authenticated):
+    ExampleAccessControlledModel.objects.create(name="a", rbac_context="ctx1")
+    ExampleAccessControlledModel.objects.create(name="b", rbac_context=SOME_CONTEXT)
+    default_for_authenticated({"*": {"http.GET": {EXAMPLE_LIST: "name in ['a', 'b']"}}})
+
+    assert listed(user) == ["a"]
 
 
 class SecretView(AccessControlledAPIView, APIView):
@@ -308,7 +401,7 @@ class SubclassedRbacFilter(RbacFilter):
         ("list", [RbacFilter], True),
         ("list", [SubclassedRbacFilter], True),
         ("list", [], False),
-        ("retrieve", [], True),
+        ("retrieve", [RbacFilter], False),
         ("stats", [RbacFilter], False),
         ("destroy", [RbacFilter], False),
     ],

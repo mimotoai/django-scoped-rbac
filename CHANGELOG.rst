@@ -32,21 +32,23 @@ Unreleased
   the contexts granting the permission outright plus each object (one query for the
   candidates, one evaluation each) for which a condition grants it, with the object
   as the resource, in one queryset, so pagination and ``count`` are correct.
+  Objects stored in ``__SOME_CONTEXT__`` are never listed.
   Migration: a model listed under a field-conditional grant must define
   ``to_cel()`` (returning the fields the conditions read), as object checks already
   require; without it the list raises ``TypeError``.
 
 * Breaking: ``IsAuthorized.has_permission`` (which has no resource) passes an
-  ``UNDETERMINED`` decision, not only ``ALLOWED``, for a GET or HEAD to ``list``
-  (when ``RbacFilter`` is among ``filter_backends``) or ``retrieve`` on an
-  ``AccessControlledModelViewSet``, whose per-object checks follow and fail closed.
-  A user whose only list or read grant is conditional on the objects' fields now
-  gets 200 with the matching objects (or 404 for a non-matching object) instead of
-  403. ``DENIED`` is still 403. Other views, custom actions and methods are
-  unchanged, unless a view opts in with the new hook
-  ``AccessControlledAPIView.defers_to_object_checks(request)`` (default ``False``;
-  return ``True`` only if every object the request can expose is checked per
-  object afterwards). New keyword ``access.may_request(..., allow_undetermined=False)``.
+  ``UNDETERMINED`` decision, not only ``ALLOWED``, for a GET or HEAD to ``list`` on
+  an ``AccessControlledModelViewSet`` whose ``filter_backends`` include
+  ``RbacFilter``, which filters per object and fails closed. A user whose only list
+  grant is conditional on the objects' fields now gets 200 with the matching objects
+  instead of 403. ``DENIED`` is still 403. ``retrieve``, other actions, other views
+  and other methods are unchanged (403 for a conditional-only grant), unless a view
+  opts in with the new hook ``AccessControlledAPIView.defers_to_object_checks(request)``
+  (default ``False``; return ``True`` only if every object the request can expose is
+  checked per object afterwards and nothing, such as a validator or a conditional
+  response, answers before those checks). New keyword
+  ``access.may_request(..., allow_undetermined=False)``.
 
 * Breaking: ``IsAuthorized`` now denies (403) and logs an ERROR for a view that lacks
   ``resource_type_iri_for`` (#13). Under ``DEFAULT_PERMISSION_CLASSES =

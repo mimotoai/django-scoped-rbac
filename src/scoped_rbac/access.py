@@ -252,6 +252,11 @@ def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) ->
     return any(may_act_in(request, permission, c, obj) for c in contexts)
 
 
+_CANDIDATE_CHUNK_SIZE = 2000
+"""Rows fetched per chunk when `filter_authorized` evaluates objects one by one;
+required by ``QuerySet.iterator()`` after ``prefetch_related()``."""
+
+
 def filter_authorized(
     queryset: QuerySet, policy: RootPolicy, permission: Permission
 ) -> QuerySet:
@@ -265,17 +270,23 @@ def filter_authorized(
     scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
     if scope.unrestricted:
         return queryset
-    if scope.conditional_anywhere:
+    if not (scope.outright or scope.conditional or scope.conditional_anywhere):
+        return queryset.none()
+    allowed_pks = []
+    if scope.conditional or scope.conditional_anywhere:
         candidates = queryset
-    elif scope.conditional:
-        candidates = queryset.filter(rbac_context__in=scope.conditional)
-    else:
-        candidates = queryset.none()
-    allowed_pks = [
-        obj.pk
-        for obj in candidates.exclude(rbac_context__in=scope.outright).iterator()
-        if policy.should_allow(permission, obj.rbac_context, obj)
-    ]
+        if not scope.conditional_anywhere:
+            candidates = candidates.filter(rbac_context__in=scope.conditional)
+        # Objects stored in a reserved context are never listed (cf. outright,
+        # which list_scope computes without SOME_CONTEXT).
+        candidates = candidates.exclude(rbac_context=SOME_CONTEXT).exclude(
+            rbac_context__in=scope.outright
+        )
+        allowed_pks = [
+            obj.pk
+            for obj in candidates.iterator(chunk_size=_CANDIDATE_CHUNK_SIZE)
+            if policy.should_allow(permission, obj.rbac_context, obj)
+        ]
     if not scope.outright and not allowed_pks:
         return queryset.none()
     return queryset.filter(Q(rbac_context__in=scope.outright) | Q(pk__in=allowed_pks))

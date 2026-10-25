@@ -89,9 +89,14 @@ class AccessControlledAPIView:
         """
         Hook: whether `IsAuthorized` may pass this GET or HEAD request when its
         decision is undetermined (e.g. the only grant is conditional on the objects'
-        fields, which the request does not have). Return ``True`` only if every
-        object this request can expose is checked per object afterwards (list
-        filtering or object permissions), failing closed. Default ``False``.
+        fields, which the request does not have). Default ``False``.
+
+        Return ``True`` only if every object this request can expose is checked per
+        object afterwards, failing closed, **and** no response-producing work
+        (validators, conditional responses such as 304 with ETag/Last-Modified,
+        headers computed from the objects) runs before those checks. A subclass
+        that overrides ``list``/``filter_queryset`` or adds such work before the
+        checks must override this hook too.
         """
         return False
 
@@ -99,19 +104,18 @@ class AccessControlledAPIView:
 class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     def defers_to_object_checks(self, request):
         """
-        ``True`` for ``retrieve`` (checked by object permissions) and for ``list``
-        when `RbacFilter` (or a subclass) is among `filter_backends` (filtered per
-        object); ``False`` for every other action, including custom ones.
+        ``True`` only for ``list`` when `RbacFilter` (or a subclass) is among
+        `filter_backends`: the list is filtered per object. ``False`` for every
+        other action, including ``retrieve`` (validators and conditional responses
+        run before ``get_object()``) and custom actions. See
+        :meth:`AccessControlledAPIView.defers_to_object_checks`.
         """
-        viewset_action = getattr(self, "action", None)
-        if viewset_action == "retrieve":
-            return True
-        if viewset_action == "list":
-            return any(
-                isinstance(backend, type) and issubclass(backend, RbacFilter)
-                for backend in self.filter_backends
-            )
-        return False
+        if getattr(self, "action", None) != "list":
+            return False
+        return any(
+            isinstance(backend, type) and issubclass(backend, RbacFilter)
+            for backend in self.filter_backends
+        )
 
     def get_success_headers(self, instance, request=None):
         try:

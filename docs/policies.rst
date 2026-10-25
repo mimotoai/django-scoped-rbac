@@ -212,12 +212,15 @@ one query for the candidate objects and one CEL evaluation for each of them.
 
 The request itself has no resource, so for it a condition on the objects' fields is
 ``UNDETERMINED``, which ``IsAuthorized`` denies. It passes an undetermined GET or HEAD
-only where a per-object check that fails closed follows: ``list`` (when
-``RbacFilter`` is among the view's ``filter_backends``) and ``retrieve`` on an
-``AccessControlledModelViewSet``, and views whose ``defers_to_object_checks(request)``
-hook returns ``True``. Other views, including custom actions, still answer 403. As for object checks, the model must define ``to_cel()``
-(returning the fields conditions read): evaluating a condition on a model instance
-without it raises ``TypeError``.
+only where a per-object check that fails closed follows and nothing answers before
+it: ``list`` on an ``AccessControlledModelViewSet`` whose ``filter_backends``
+include ``RbacFilter``, and views whose ``defers_to_object_checks(request)`` hook
+returns ``True``. Other views and actions, including ``retrieve`` (whose conditional
+responses are computed before the object check), still answer 403 to a user whose
+only grant is conditional. Objects stored in a reserved context
+(``__SOME_CONTEXT__``) are never listed. As for object checks, the model must define
+``to_cel()`` (returning the fields conditions read): evaluating a condition on a
+model instance without it raises ``TypeError``.
 
 Listing and reading an object are different permissions (e.g. ``http.GET`` on
 ``app.Thing/list`` and on ``app.Thing``). A grant of only the list permission in any
