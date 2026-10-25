@@ -1,3 +1,11 @@
+try:
+    import rest_framework  # noqa: F401
+except ImportError as exc:
+    raise ImportError(
+        "scoped_rbac.filters needs Django REST framework: "
+        "pip install 'django-scoped-rbac[drf]'"
+    ) from exc
+
 from rest_framework.filters import BaseFilterBackend
 
 from .access import filter_authorized, scope_by_context

@@ -46,6 +46,10 @@ Unreleased
 
 **Changed:**
 
+* **Breaking:** DRF is now an optional extra: install
+  ``django-scoped-rbac[drf]``. A ``ninja`` extra is added; ``scrudful`` is pinned
+  to 0.6.
+
 * ``get_contexts_for`` returns only the contexts in which the permission may be
   granted (#5), sorted: those granting it outright or by a condition, no longer
   every context with any grant. A policy granting nothing, or with only top-level

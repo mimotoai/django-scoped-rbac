@@ -1,3 +1,11 @@
+try:
+    import rest_framework  # noqa: F401
+except ImportError as exc:
+    raise ImportError(
+        "scoped_rbac.urls needs Django REST framework: "
+        "pip install 'django-scoped-rbac[drf]'"
+    ) from exc
+
 from django.urls import path
 from rest_framework.permissions import AllowAny
 from rest_framework.routers import APIRootView, DefaultRouter

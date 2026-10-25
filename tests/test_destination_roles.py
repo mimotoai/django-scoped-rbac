@@ -20,7 +20,10 @@ def test_patch_moving_role_to_unauthorized_context_is_forbidden(user):
     target = make_role({"http.GET": [RA]}, "A")
 
     response = client_for(user).patch(
-        ROLE_URL.format(target.pk), {"rbac_context": "V"}, format="json"
+        ROLE_URL.format(target.pk),
+        {"rbac_context": "V"},
+        format="json",
+        **scrudful_preconditions(target),
     )
 
     assert_permission_denied(response)
@@ -34,7 +37,10 @@ def test_patch_role_within_granted_context_is_allowed(user):
     target = make_role({"http.GET": [RA]}, "A")
 
     response = client_for(user).patch(
-        ROLE_URL.format(target.pk), {"definition": {"http.GET": [ROLE]}}, format="json"
+        ROLE_URL.format(target.pk),
+        {"definition": {"http.GET": [ROLE]}},
+        format="json",
+        **scrudful_preconditions(target),
     )
 
     assert response.status_code == 200, response.content

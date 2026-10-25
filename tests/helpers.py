@@ -6,7 +6,6 @@ from django.utils.http import http_date, quote_etag
 from django.utils.timezone import now
 from rest_framework.permissions import BasePermission
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
-from scrudful import __version__ as scrudful_version
 
 from scoped_rbac.models import Role, RoleAssignment
 from scoped_rbac.permissions import IsAuthorized
@@ -132,7 +131,7 @@ def call_view(viewset, user, method, data=None, pk=None):
 
 def scrudful_preconditions(role):
     return {
-        "HTTP_IF_MATCH": quote_etag(role.etag + scrudful_version),
+        "HTTP_IF_MATCH": quote_etag(role.etag),
         "HTTP_IF_UNMODIFIED_SINCE": http_date(role.modified_at.timestamp()),
     }
 

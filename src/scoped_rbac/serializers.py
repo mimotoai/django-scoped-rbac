@@ -1,3 +1,11 @@
+try:
+    import rest_framework  # noqa: F401
+except ImportError as exc:
+    raise ImportError(
+        "scoped_rbac.serializers needs Django REST framework: "
+        "pip install 'django-scoped-rbac[drf]'"
+    ) from exc
+
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
