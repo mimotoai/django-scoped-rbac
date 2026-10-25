@@ -164,6 +164,10 @@ def test_sum_policies_copies_any_context_too():
         {"*": {"*": True}},
         True,
         ["GET"],
+        # A conditional entry for the name beside an outright "*" entry, at the
+        # action level and at the resource type level.
+        {"GET": {"Thing": "a == 1"}, "*": True},
+        {"GET": {"Thing": "a == 1", "*": True}},
     ],
     ids=repr,
 )
@@ -172,6 +176,27 @@ def test_get_contexts_for_a_permission_granted_in_any_context(any_context):
     root = root_of({"ctx1": {"PUT": True}, "*": any_context})
 
     assert root.get_contexts_for(GET_THING) is None
+
+
+@pytest.mark.parametrize(
+    "default",
+    [
+        {"*": {"GET": {"Thing": "a == 1"}, "*": True}},
+        {"*": {"GET": {"Thing": "a == 1", "*": True}}},
+    ],
+    ids=["action-level", "resource-type-level"],
+)
+def test_get_contexts_for_an_outright_any_entry_beside_a_conditional_name(default):
+    """Through build_policy, with a role in a named context too: the "*" entry
+    grants outright, whatever the named entry beside it."""
+    from scoped_rbac.permissions import build_policy
+
+    root = build_policy(
+        [policy_from_json(default)], [(policy_from_json({"GET": True}), "c1")]
+    )
+
+    assert root.get_contexts_for(GET_THING) is None
+    assert root.should_allow(GET_THING, "c2", {"a": 2})
 
 
 @pytest.mark.parametrize(
