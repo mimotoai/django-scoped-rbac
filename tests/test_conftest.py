@@ -5,10 +5,21 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 REPOSITORY = Path(__file__).resolve().parents[1]
 
 
-def test_a_test_that_changes_the_trace_function_fails(tmp_path):
+@pytest.mark.parametrize(
+    "traced, change",
+    [
+        (False, "sys.settrace(lambda *args: None)"),
+        # As under coverage, whose trace function the test removes.
+        (True, "sys.settrace(None)"),
+    ],
+    ids=["untraced", "traced"],
+)
+def test_a_test_that_changes_the_trace_function_fails(tmp_path, traced, change):
     """And one that puts it back passes (the trace function would be coverage's,
     which measures nothing after it is replaced)."""
     (tmp_path / "conftest.py").write_text(
@@ -17,20 +28,23 @@ def test_a_test_that_changes_the_trace_function_fails(tmp_path):
             import sys
             sys.path.insert(0, {str(REPOSITORY)!r})
             from tests.conftest import trace_function_is_kept  # noqa: F401
+
+            if {traced}:
+                sys.settrace(lambda *args: None)
             """
         )
     )
     (tmp_path / "test_trace.py").write_text(
         textwrap.dedent(
-            """
+            f"""
             import sys
 
             def test_changes_it():
-                sys.settrace(lambda *args: None)
+                {change}
 
             def test_puts_it_back():
                 previous = sys.gettrace()
-                sys.settrace(lambda *args: None)
+                {change}
                 sys.settrace(previous)
             """
         )

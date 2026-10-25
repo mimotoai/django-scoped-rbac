@@ -756,6 +756,10 @@ TIMED = {
     ),
     "resource-dict": lambda n: parsing({"http.GET": {f"T{i}": True for i in range(n)}}),
     "action-dict": lambda n: parsing({f"A{i}": ["T"] for i in range(n)}),
+    # Writing the wire format (/policy) of a policy with many contexts.
+    "to-json-many-contexts": lambda n: (
+        build_policy([], [(distinct_role(i), f"c{i}") for i in range(n)]).to_json
+    ),
     **WIDE_VALUES,
 }
 
@@ -773,6 +777,7 @@ ITEM = {
     "names": lambda i: f"x{i}",
     "resource-dict": lambda i: f"T{i}",
     "action-dict": lambda i: f"A{i}",
+    "to-json-many-contexts": lambda i: f"c{i}",
     "condition-list": lambda i: ("v", i),
     "condition-dict": lambda i: f"k{i}",
     "invalid-expression-list": lambda i: ("invalid", str(i)),
@@ -803,7 +808,10 @@ def atoms(result):
         for condition in n.conditions:
             value(None, condition.to_json())
 
-    node(result.policy if isinstance(result, RootPolicy) else result)
+    if isinstance(result, dict):  # A wire format.
+        value(None, result)
+    else:
+        node(result.policy if isinstance(result, RootPolicy) else result)
     return found
 
 

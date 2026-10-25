@@ -245,6 +245,34 @@
       }
     },
     {
+      "name": "condition_true",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                true
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "condition_one",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                1
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
       "name": "condition_null",
       "wire_input": {
         "c1": {

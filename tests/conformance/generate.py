@@ -476,6 +476,9 @@ REJECTED = {
     "conditions_one_condition": leaf({"conditions": A1}),
     # Conditions of the wrong shape.
     "condition_string": with_condition("a == 1"),
+    # Not conditions, however truthy (a leaf of true is allowed, a condition not).
+    "condition_true": with_condition(True),
+    "condition_one": with_condition(1),
     "condition_null": with_condition(None),
     "condition_empty": with_condition({}),
     "condition_number": with_condition({"condition": 1}),
