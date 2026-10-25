@@ -1,0 +1,327 @@
+"""
+Framework-neutral authorization: the effective policy for a request's user, the
+checks made against it, and the save/re-check sequence. It imports no web
+framework, so the DRF classes and other front ends can share it.
+"""
+
+import unicodedata
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any
+
+from django.core.exceptions import ImproperlyConfigured
+from django.db import models, transaction
+from django.db.models import QuerySet
+
+from . import policy
+from .conf import policy_for_authenticated, policy_for_staff, policy_for_unauthenticated
+from .models import RoleAssignment
+from .policy import Permission, RootPolicy
+from .rbac_contexts import SOME_CONTEXT
+
+
+class AccessError(Exception):
+    code: str = "permission_denied"
+    default_message: str = "You do not have permission to perform this action."
+
+    def __init__(self, message: str | None = None):
+        self.message = message if message is not None else self.default_message
+        super().__init__(self.message)
+
+
+class AccessDenied(AccessError):
+    code = "permission_denied"
+    default_message = "You do not have permission to perform this action."
+
+
+class ObjectNotFound(AccessError):
+    code = "not_found"
+    default_message = "Not found."
+
+
+RESERVED_CONTEXT_PREFIX = "__"
+# The key that matches any context in a policy (scoped_rbac.policy.ANY).
+_ANY_CONTEXT = policy.ANY
+
+
+class ReservedContext(AccessError):
+    code = "reserved_rbac_context"
+    default_message = (
+        f"rbac contexts starting with {RESERVED_CONTEXT_PREFIX!r} (such as "
+        f"{SOME_CONTEXT!r}) and the context {_ANY_CONTEXT!r} are reserved and "
+        "cannot be assigned to an object."
+    )
+
+
+class PrimaryKeyChanged(AccessError):
+    code = "primary_key_changed"
+    default_message = "The primary key cannot be changed by an update."
+
+
+NOT_ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_FALSE)
+ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_TRUE)
+
+
+def _default_policies(default_policy):
+    """The policies a settings default adds: itself, and the grants under each of
+    its contexts (including "*", any context) in `SOME_CONTEXT`, as 0.9.2 did. A
+    top-level condition or allow-all is not copied: it already applies there."""
+    yield default_policy
+    for p in policy.as_node(default_policy).children.values():
+        yield policy.PolicyNode(children={SOME_CONTEXT: p})
+
+
+def _assignment_policies(role_policy, context):
+    """The policies a role assignment adds: the role's in its context and in
+    `SOME_CONTEXT`."""
+    yield policy.PolicyNode(children={context: role_policy})
+    yield policy.PolicyNode(children={SOME_CONTEXT: role_policy})
+
+
+def sum_policies(total_policy, additional_policy):
+    """Add the `additional_policy` to the `total_policy` and also cache the permissions
+    granted by `additional_policy` as also granted in `SOME_CONTEXT`.
+    """
+    total_policy.add_policies(_default_policies(additional_policy))
+
+
+def build_policy(defaults, assignments):
+    """The `RootPolicy` of settings `defaults` (as :func:`sum_policies` adds them)
+    and role `assignments` ((role policy, context) pairs, each also granted in
+    `SOME_CONTEXT`), merged in that order in one pass."""
+    policies = []
+    for default_policy in defaults:
+        policies.extend(_default_policies(default_policy))
+    for role_policy, context in assignments:
+        policies.extend(_assignment_policies(role_policy, context))
+    return policy.RootPolicy().add_policies(policies)
+
+
+_POLICY_CACHE_ATTR = "_scoped_rbac_policy"
+
+
+def policy_for(request, *, assignment_manager=None):
+    """
+    Return the effective `RootPolicy` for `request.user`.
+
+    It is computed once per request and cached on the request, so every check made
+    while handling a request uses the grants the user had when it was first
+    computed. In particular, the checks `AccessControlledModelViewSet` makes after
+    saving an update are not affected by changes the update itself made to the
+    user's `RoleAssignment`s.
+
+    `assignment_manager` is the manager `RoleAssignment`s are read through (default
+    `RoleAssignment.objects`); `permissions.policy_for` passes its own so tests that
+    replace `permissions.RoleAssignment` keep working.
+    """
+    cached = getattr(request, _POLICY_CACHE_ATTR, None)
+    if cached is not None and cached[0] is request.user:
+        return cached[1]
+    effective_policy = _build_policy_for(request, assignment_manager)
+    try:
+        setattr(request, _POLICY_CACHE_ATTR, (request.user, effective_policy))
+    except AttributeError:
+        pass
+    return effective_policy
+
+
+def _build_policy_for(request, assignment_manager=None):
+    if request.user.is_superuser:
+        return ALLOWED
+    if request.user is None or request.user.is_anonymous:
+        return build_policy([policy_for_unauthenticated()], [])
+    defaults = [policy_for_authenticated()]
+    if request.user.is_staff:
+        defaults.append(policy_for_staff())
+    # In role order (then assignment order), not the database's unspecified one:
+    # so the same roles reach each context in the same order, and are merged once.
+    role_assignments = (
+        (assignment_manager or RoleAssignment.objects)
+        .filter(user=request.user)
+        .order_by("role_id", "pk")
+        .prefetch_related("role")
+    )
+    policy_by_role = dict()
+    assignments = []
+    for role_assignment in role_assignments.all():
+        role = role_assignment.role
+        if role not in policy_by_role:
+            policy_by_role[role] = role.as_policy
+        assignments.append((policy_by_role[role], role_assignment.rbac_context))
+    return build_policy(defaults, assignments)
+
+
+def action_iri_for(method):
+    if method == "HEAD":
+        method = "GET"
+    return f"http.{method}"
+
+
+def object_contexts(obj):
+    """
+    Return the rbac contexts of `obj`: its `rbac_contexts` if it defines them (which
+    may be empty, granting nothing), else `[obj.rbac_context]`.
+    """
+    contexts = getattr(obj, "rbac_contexts", None)
+    if contexts is None:
+        return [obj.rbac_context]
+    return list(contexts)
+
+
+# Characters that render as nothing but are not in the removed categories.
+_INVISIBLE_FILLERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+_INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Mn", "Me"})
+
+
+def is_reserved_context(context):
+    """
+    True if `context` is in the reserved namespace: after NFKC normalisation,
+    removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
+    filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
+    with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). Non-string contexts
+    are never reserved.
+    """
+    if not isinstance(context, str):
+        return False
+    normalized = unicodedata.normalize("NFKC", context)
+    visible = "".join(
+        c
+        for c in normalized
+        if c not in _INVISIBLE_FILLERS
+        and unicodedata.category(c) not in _INVISIBLE_CATEGORIES
+    )
+    visible = visible.strip()
+    return visible.startswith(RESERVED_CONTEXT_PREFIX) or visible == _ANY_CONTEXT
+
+
+def created_items(result):
+    """The items of a `serializer.save()` result: the instance itself, or each
+    element of a `many=True` result (a list, QuerySet or other iterable)."""
+    if result is None or isinstance(result, models.Model):
+        return [result]
+    try:
+        return list(result)
+    except TypeError:  # neither a model nor iterable: nothing to check
+        return []
+
+
+def is_saved_instance(instance):
+    return (
+        isinstance(instance, models.Model)
+        and instance.pk is not None
+        and not instance._state.adding
+    )
+
+
+_NO_RBAC_CONTEXT = object()
+
+
+def may_act_in(request, permission: Permission, context: str, resource=None) -> bool:
+    return policy_for(request).should_allow(permission, context, resource)
+
+
+def may_request(
+    request, permission: Permission, contexts: Sequence[str], resource=None
+) -> bool:
+    """True if `permission` is allowed in any of `contexts` for `resource`."""
+    effective_policy = policy_for(request)
+    for context in contexts:
+        if effective_policy.should_allow(permission, context, resource):
+            return True
+    return False
+
+
+def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) -> bool:
+    """True if `permission` is allowed on `obj` in any of `contexts`. An object with
+    no contexts is granted by no role; only superusers may act on it."""
+    if not contexts:
+        return bool(request.user.is_superuser)
+    return any(may_act_in(request, permission, c, obj) for c in contexts)
+
+
+def filter_authorized(
+    queryset: QuerySet, policy: RootPolicy, permission: Permission
+) -> QuerySet:
+    contexts = policy.get_contexts_for(permission)
+    if contexts is None:
+        return queryset
+    if not contexts:
+        return queryset.none()
+    return queryset.filter(rbac_context__in=contexts)
+
+
+class SaveCheck:
+    """
+    The save/re-check sequence shared by the front ends: save in a transaction on
+    the write database, check the persisted copy, and roll back by raising.
+    """
+
+    def __init__(
+        self,
+        request,
+        *,
+        written_contexts: Callable[[models.Model], Iterable[str]],
+        recheck: Callable[[models.Model, str | None], None],
+        queryset: QuerySet | None = None,
+    ):
+        self.request = request
+        self.written_contexts = written_contexts
+        self.recheck = recheck
+        self.queryset = queryset
+
+    def check_not_reserved_context(self, instance):
+        if any(is_reserved_context(c) for c in self.written_contexts(instance)):
+            raise ReservedContext()
+
+    def create(self, save: Callable[[], Any], *, db: str) -> Any:
+        with transaction.atomic(using=db):
+            result = save()
+            for instance in created_items(result):
+                if is_saved_instance(instance):
+                    persisted = self.persisted(instance, db)
+                    self.check_not_reserved_context(persisted)
+        return result
+
+    def update(
+        self, instance: models.Model, save: Callable[[], models.Model], *, db: str
+    ) -> models.Model:
+        pk_before = instance.pk
+        column_before = getattr(instance, "rbac_context", _NO_RBAC_CONTEXT)
+        # Not redundant: with e.g. `X | IsAuthorized`, DRF's OR short-circuits at X
+        # before the save, so without this line the first policy_for call would be
+        # the post-save check's, and it would see grants the update itself created
+        # (e.g. the user's own RoleAssignment moved to another context).
+        policy_for(self.request)
+        with transaction.atomic(using=db):
+            saved = save()
+            if saved.pk != pk_before:
+                raise PrimaryKeyChanged()
+            persisted = self.persisted(saved, db)
+            column_after = getattr(persisted, "rbac_context", _NO_RBAC_CONTEXT)
+            moved_column = column_after is not _NO_RBAC_CONTEXT and (
+                column_before is _NO_RBAC_CONTEXT or column_after != column_before
+            )
+            self.recheck(persisted, column_after if moved_column else None)
+            self.check_not_reserved_context(persisted)
+        return persisted
+
+    def persisted(self, instance: models.Model, db: str) -> models.Model:
+        """
+        Refresh the saved `instance` from `db` (for the response) and return a fresh
+        copy read from `db` for the checks: through `queryset`, so annotations
+        are present, else (if it left the queryset) the base manager.
+        """
+        if instance._state.db != db:
+            raise ImproperlyConfigured(
+                f"{type(instance).__name__} was saved to database "
+                f"{instance._state.db!r}, but its write database is {db!r}; the save "
+                "cannot be checked or rolled back."
+            )
+        instance.refresh_from_db(using=db)
+        model = type(instance)
+        queryset = self.queryset
+        fresh = None
+        if queryset is not None and queryset.model is model:
+            fresh = queryset.using(db).filter(pk=instance.pk).first()
+        if fresh is None:
+            fresh = model._base_manager.using(db).get(pk=instance.pk)
+        return fresh

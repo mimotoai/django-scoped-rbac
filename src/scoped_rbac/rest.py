@@ -1,8 +1,6 @@
-import unicodedata
-
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
-from django.db import models, router, transaction
+from django.db import models, router
 from django.shortcuts import get_object_or_404
 
 # from django.urls import reverse
@@ -16,64 +14,16 @@ from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
 from scrudful.rest_framework import scrudful_viewset
 
+from . import access
 from .filters import RbacFilter
 from .models import Role, RoleAssignment, UserResourceType
 from .permissions import IsAuthorized, policy_for
 from .policy import ANY
-from .rbac_contexts import SOME_CONTEXT
 from .serializers import RoleAssignmentSerializer, RoleSerializer, UserSerializer
 
-_RESERVED_CONTEXT_PREFIX = "__"
-# The key that matches any context in a policy (scoped_rbac.policy.ANY).
+# Re-exported: this was importable from here before the move to `access`.
+_is_reserved_context = access.is_reserved_context
 _ANY_CONTEXT = ANY
-
-
-# Characters that render as nothing but are not in the removed categories.
-_INVISIBLE_FILLERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
-_INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Mn", "Me"})
-
-
-def _is_reserved_context(context):
-    """
-    True if `context` is in the reserved namespace: after NFKC normalisation,
-    removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
-    filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
-    with `_RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). Non-string contexts
-    are never reserved.
-    """
-    if not isinstance(context, str):
-        return False
-    normalized = unicodedata.normalize("NFKC", context)
-    visible = "".join(
-        c
-        for c in normalized
-        if c not in _INVISIBLE_FILLERS
-        and unicodedata.category(c) not in _INVISIBLE_CATEGORIES
-    )
-    visible = visible.strip()
-    return visible.startswith(_RESERVED_CONTEXT_PREFIX) or visible == _ANY_CONTEXT
-
-
-def _created_items(result):
-    """The items of a `serializer.save()` result: the instance itself, or each
-    element of a `many=True` result (a list, QuerySet or other iterable)."""
-    if result is None or isinstance(result, models.Model):
-        return [result]
-    try:
-        return list(result)
-    except TypeError:  # neither a model nor iterable: nothing to check
-        return []
-
-
-def _is_saved_instance(instance):
-    return (
-        isinstance(instance, models.Model)
-        and instance.pk is not None
-        and not instance._state.adding
-    )
-
-
-_NO_RBAC_CONTEXT = object()
 
 
 def _leaf_permissions(permission):
@@ -186,12 +136,12 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         on mutable instance fields such as `rbac_context` (#42).
         """
         db = router.db_for_write(self.model_for(serializer))
-        with transaction.atomic(using=db):
-            serializer.save(**save_kwargs)
-            for instance in _created_items(serializer.instance):
-                if _is_saved_instance(instance):
-                    persisted = self._persisted_instance(instance, db)
-                    self.check_not_reserved_context(persisted)
+        try:
+            self._save_check().create(
+                lambda: self._save(serializer, save_kwargs), db=db
+            )
+        except (access.ReservedContext, access.PrimaryKeyChanged) as exc:
+            raise ValidationError(exc.message, code=exc.code) from exc
 
     def perform_update(self, serializer, **save_kwargs):
         """
@@ -219,31 +169,27 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             )
         model = type(instance)
         db = router.db_for_write(model, instance=instance)
-        pk_before = instance.pk
-        column_before = getattr(instance, "rbac_context", _NO_RBAC_CONTEXT)
-        # Not redundant: with e.g. `X | IsAuthorized`, DRF's OR short-circuits at X
-        # before the save, so without this line the first policy_for call would be
-        # the post-save check's, and it would see grants the update itself created
-        # (e.g. the user's own RoleAssignment moved to another context).
-        policy_for(self.request)
-        with transaction.atomic(using=db):
-            serializer.save(**save_kwargs)
-            if serializer.instance.pk != pk_before:
-                raise ValidationError(
-                    "The primary key cannot be changed by an update.",
-                    code="primary_key_changed",
-                )
-            persisted = self._persisted_instance(serializer.instance, db)
-            column_after = getattr(persisted, "rbac_context", _NO_RBAC_CONTEXT)
-            moved_column = column_after is not _NO_RBAC_CONTEXT and (
-                column_before is _NO_RBAC_CONTEXT or column_after != column_before
+        try:
+            self._save_check().update(
+                instance, lambda: self._save(serializer, save_kwargs), db=db
             )
-            self.check_post_save_permissions(
-                self.request,
-                persisted,
-                new_rbac_context=column_after if moved_column else None,
-            )
-            self.check_not_reserved_context(persisted)
+        except (access.ReservedContext, access.PrimaryKeyChanged) as exc:
+            raise ValidationError(exc.message, code=exc.code) from exc
+
+    @staticmethod
+    def _save(serializer, save_kwargs):
+        serializer.save(**save_kwargs)
+        return serializer.instance
+
+    def _save_check(self):
+        return access.SaveCheck(
+            self.request,
+            written_contexts=self._written_contexts,
+            recheck=lambda obj, ctx: self.check_post_save_permissions(
+                self.request, obj, new_rbac_context=ctx
+            ),
+            queryset=self.get_queryset(),
+        )
 
     def model_for(self, serializer):
         """
@@ -303,21 +249,12 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         copy read from `db` for the checks: through `get_queryset()`, so annotations
         are present, else (if it left the queryset) the base manager.
         """
-        if instance._state.db != db:
-            raise ImproperlyConfigured(
-                f"{type(instance).__name__} was saved to database "
-                f"{instance._state.db!r}, but its write database is {db!r}; the save "
-                "cannot be checked or rolled back."
-            )
-        instance.refresh_from_db(using=db)
-        model = type(instance)
-        queryset = self.get_queryset()
-        fresh = None
-        if queryset.model is model:
-            fresh = queryset.using(db).filter(pk=instance.pk).first()
-        if fresh is None:
-            fresh = model._base_manager.using(db).get(pk=instance.pk)
-        return fresh
+        return access.SaveCheck(
+            self.request,
+            written_contexts=self._written_contexts,
+            recheck=lambda obj, ctx: None,
+            queryset=self.get_queryset(),
+        ).persisted(instance, db)
 
     def _written_contexts(self, instance):
         """
@@ -344,12 +281,8 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         `_is_reserved_context`).
         """
         if any(_is_reserved_context(c) for c in self._written_contexts(instance)):
-            raise ValidationError(
-                f"rbac contexts starting with {_RESERVED_CONTEXT_PREFIX!r} (such as "
-                f"{SOME_CONTEXT!r}) and the context {_ANY_CONTEXT!r} are reserved and "
-                "cannot be assigned to an object.",
-                code="reserved_rbac_context",
-            )
+            exc = access.ReservedContext()
+            raise ValidationError(exc.message, code=exc.code)
 
     def delete(self, request, *args, **kwargs):
         # TODO authorize

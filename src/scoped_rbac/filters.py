@@ -1,5 +1,6 @@
 from rest_framework.filters import BaseFilterBackend
 
+from .access import filter_authorized
 from .permissions import http_action_iri_for, policy_for
 from .policy import Permission
 
@@ -17,14 +18,7 @@ class RbacFilter(BaseFilterBackend):
             return queryset
 
     def filter_queryset_for_get(self, request, queryset, view):
-        policy = policy_for(request)
-        contexts = policy.get_contexts_for(
-            Permission(
-                http_action_iri_for(request), view.resource_type_iri_for(request)
-            )
+        permission = Permission(
+            http_action_iri_for(request), view.resource_type_iri_for(request)
         )
-        if contexts is None:
-            return queryset
-        if not contexts:
-            return queryset.none()
-        return queryset.filter(rbac_context__in=contexts)
+        return filter_authorized(queryset, policy_for(request), permission)
