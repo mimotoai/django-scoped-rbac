@@ -161,7 +161,8 @@ policy JSON. Policy JSON's keys are checked as it is parsed (its structure has a
 fixed depth), and a condition value only to the 64-level limit, so a role whose
 condition value is nested more deeply, or contains itself, fails at once. The
 other keys of a condition object that policy JSON ignores (at the top level and
-under a resource type; issue #17) are not checked.
+two levels below it, which is under a resource type in a role definition and under
+an action in a settings default; issue #17) are not checked.
 
 Conditions cannot be changed once made: their attributes cannot be assigned, and
 everything that reads a condition's value (its ``expression`` or

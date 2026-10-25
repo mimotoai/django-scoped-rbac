@@ -133,8 +133,9 @@ new *Policies* documentation page.
   attribute on one, which 0.9.2 allowed, raises ``AttributeError``. (Its
   ``policy`` can still be replaced.)
 * ``RootPolicy.from_json`` raises ``ValueError`` for any input that is not in the
-  wire format, including Python values that JSON never produces (such as ``str``
-  subclasses).
+  wire format, including Python values in its structure that JSON never produces
+  (such as ``str`` subclass keys, or a tuple of conditions). A condition's value
+  is read as a condition made in Python is, so a tuple in it is read as a list.
 * Only ``PolicyNode``, ``Expression`` and ``Operator`` can be merged; any other
   ``Policy`` subclass raises ``NotImplementedError``.
 * A condition the grammar does not allow, such as ``{"condition": 42}`` (issue
