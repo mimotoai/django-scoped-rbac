@@ -7,7 +7,23 @@ scoped_rbac Change Log
 Unreleased
 ====================
 
+**Added:**
+
+* ``RootPolicy.list_scope(permission, *, exclude=())`` and ``ListScope``: from the
+  shape of the policy (no condition is evaluated), whether ``permission`` is
+  granted outright in any context (``unrestricted``), the named contexts that grant
+  it ``outright`` and those that may grant it by a condition (``conditional``), and
+  whether a condition that applies in every context may grant it
+  (``conditional_anywhere``). Contexts in ``exclude`` (e.g. ``SOME_CONTEXT``) are
+  left out.
+
 **Changed:**
+
+* ``get_contexts_for`` returns only the contexts in which the permission may be
+  granted (#5), sorted: those granting it outright or by a condition, no longer
+  every context with any grant. A policy granting nothing, or with only top-level
+  conditions, now lists no contexts (``[]``) instead of being unrestricted
+  (``None``), so list filtering fails closed.
 
 * Breaking: ``IsAuthorized`` now denies (403) and logs an ERROR for a view that lacks
   ``resource_type_iri_for`` (#13). Under ``DEFAULT_PERMISSION_CLASSES =

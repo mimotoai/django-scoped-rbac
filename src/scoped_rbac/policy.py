@@ -101,6 +101,27 @@ class Explanation:
         }
 
 
+@dataclass(frozen=True)
+class ListScope:
+    """Where a permission may be granted, as :meth:`RootPolicy.list_scope` finds
+    from the shape of a policy, e.g. to filter a list.
+
+    - `unrestricted`: it is granted outright in any context (:data:`ANY`), or the
+      root allows all.
+    - `outright`: the named contexts in which it is granted outright.
+    - `conditional`: the named contexts in which a condition may grant it, but
+      which do not grant it outright.
+    - `conditional_anywhere`: a condition that applies in every context may grant
+      it: one on the root, or a grant through the :data:`ANY` context that is not
+      outright. ``False`` if `unrestricted`.
+    """
+
+    unrestricted: bool
+    outright: frozenset
+    conditional: frozenset
+    conditional_anywhere: bool
+
+
 class Policy:
     """Base class of policies: :class:`PolicyNode` and the conditions
     :class:`Expression` and :class:`Operator`."""
@@ -654,6 +675,17 @@ class PolicyNode(Policy):
             child._grants_outright(keys[1:]) for child in self._children_for(keys[0])
         )
 
+    def _may_grant(self, keys):
+        """True if `keys` reach, through the children for them (named or
+        :data:`ANY`), a node that allows all or has conditions, this node and the
+        intermediate ones included: conditions at every level apply to the resource,
+        as :meth:`_evaluate` evaluates them. No condition is evaluated."""
+        if self.allow_all or self.conditions:
+            return True
+        return bool(keys) and any(
+            child._may_grant(keys[1:]) for child in self._children_for(keys[0])
+        )
+
     def sum_with(self, other_policy):
         other = as_node(other_policy)
         if other is self:  # Merging a node with itself adds nothing.
@@ -1183,35 +1215,55 @@ class RootPolicy:
         For a policy whose conditions are plain :class:`Expression` and
         :class:`Operator` instances, it evaluates and explains every request as the
         original did, and :meth:`to_json` is a fixpoint (a subclass of either is
-        read back as its base condition). Its
-        :meth:`get_contexts_for` may differ, either way: top-level conditions are
-        under :data:`ANY` in the wire format (so a policy of only those is no
-        longer unrestricted), and contexts whose entries grant nothing are left out
-        (so a policy naming only those becomes unrestricted). Raises
+        read back as its base condition). Its :meth:`list_scope` and
+        :meth:`get_contexts_for` may differ in one way: contexts whose entries
+        grant nothing are left out of the wire format, so they are no longer
+        listed as conditional where a condition applies in every context. Raises
         ``ValueError`` if `wire` is not in that format."""
         root = cls()
         root.policy = _node_from_wire(wire, ())
         return root
 
+    def list_scope(self, permission, *, exclude=()):
+        """The :class:`ListScope` of `permission`: where it may be granted, from the
+        shape of the policy alone (no condition is evaluated). Each named context
+        is classified as :meth:`should_allow` matches it: through its own entry,
+        the :data:`ANY` context's, and the conditions of the root. Contexts in
+        `exclude` (e.g. ``SOME_CONTEXT``) are left out of both sets."""
+        root = self.policy
+        keys = tuple(permission)
+        unrestricted = root._grants_outright((ANY, *keys))
+        outright, conditional = set(), set()
+        for context in root.children:
+            if context == ANY or context in exclude:
+                continue
+            if root._grants_outright((context, *keys)):
+                outright.add(context)
+            elif root._may_grant((context, *keys)):
+                conditional.add(context)
+        return ListScope(
+            unrestricted=unrestricted,
+            outright=frozenset(outright),
+            conditional=frozenset(conditional),
+            conditional_anywhere=not unrestricted and root._may_grant((ANY, *keys)),
+        )
+
     def get_contexts_for(self, permission):
         """The contexts a GET list for `permission` is restricted to, or ``None``
-        for no restriction.
+        for no restriction (issue #5).
 
-        - ``None`` if the policy allows everything, has no context grants at all
-          (e.g. only top-level conditions; issue #5), or grants `permission` in
-          any context (:data:`ANY`) without conditions.
-        - Otherwise the named contexts (including ``__SOME_CONTEXT__``), which may
-          be none. Top-level conditions and conditional or other grants in any
-          context are ignored, so filtering fails closed.
+        - ``None`` if the policy allows everything or grants `permission` in any
+          context (:data:`ANY`) without conditions.
+        - Otherwise, sorted, the named contexts (including ``__SOME_CONTEXT__``)
+          in which `permission` may be granted, outright or by a condition (see
+          :meth:`list_scope`), which may be none. A condition that applies in
+          every context (top-level, or in :data:`ANY`) does not leave the list
+          unrestricted, so filtering fails closed.
         """
-        # FIXME Named contexts are not filtered by `permission` (issue #5).
-        root = self.policy
-        if root.allow_all or not root.children:
+        scope = self.list_scope(permission)
+        if scope.unrestricted:
             return None
-        any_context = root.children.get(ANY)
-        if any_context is not None and any_context._grants_outright(tuple(permission)):
-            return None
-        return [context for context in root.children if context != ANY]
+        return sorted(scope.outright | scope.conditional)
 
 
 WIRE_DEPTH = 3
