@@ -130,6 +130,7 @@ def call_view(viewset, user, method, data=None, pk=None):
 
 
 def scrudful_preconditions(role):
+    # Under scrudful 0.6 the ETag is exactly `role.etag` (no version suffix).
     return {
         "HTTP_IF_MATCH": quote_etag(role.etag),
         "HTTP_IF_UNMODIFIED_SINCE": http_date(role.modified_at.timestamp()),

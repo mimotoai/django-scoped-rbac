@@ -50,6 +50,12 @@ Unreleased
   ``django-scoped-rbac[drf]``. A ``ninja`` extra is added; ``scrudful`` is pinned
   to 0.6.
 
+* **Breaking:** under scrudful 0.6, conditional writes require preconditions: a
+  ``PATCH`` (like ``PUT``) on a Role endpoint now returns 428 unless it sends
+  ``If-Match`` or ``If-Unmodified-Since``. ETag values changed: they no longer
+  have the scrudful version appended, so previously issued ETags now fail with 412
+  and clients must refetch.
+
 * ``get_contexts_for`` returns only the contexts in which the permission may be
   granted (#5), sorted: those granting it outright or by a condition, no longer
   every context with any grant. A policy granting nothing, or with only top-level
