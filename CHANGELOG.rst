@@ -9,6 +9,18 @@ Unreleased
 
 **Added:**
 
+* ``scoped_rbac.access``: the order of authorization checks, shared by the front
+  ends. ``authorize_request(request, permission, contexts, resource=None, *,
+  list_request)`` is the request-level check (an undetermined decision passes only
+  for a list, which is filtered per object); ``authorized_list`` gates a list and
+  filters it per object; ``authorized_object`` gates, loads and then checks one
+  object (403 before any lookup for a user without the method anywhere; then 404
+  for a missing or unreadable object, 403 for a readable one);
+  ``scope_queryset`` picks context-only (one object) or per-object (list)
+  filtering; ``recheck_saved`` is the post-save check of one permission;
+  ``may_read`` tells a 403 from a 404. ``IsAuthorized``, ``RbacFilter`` and
+  ``AccessControlledAPIView`` call them, with no change in behaviour.
+
 * ``scoped_rbac.semantic``: the registry of the JSON Schemas and JSON-LD contexts
   that responses link to (``register_schema``, ``register_context``, ``schema_for``,
   ``context_for``, ``schema_link``, ``context_link``, ``link_options``), shared by

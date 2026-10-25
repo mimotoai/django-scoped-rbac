@@ -199,3 +199,168 @@ def test_persisted_instance_override_is_honoured(user, hooked):
     updated = call_view(hooked, user, "patch", {"name": "y"}, pk=pk)
     assert updated.status_code == 200, updated.content
     assert hooked.persisted_calls == [pk, pk]
+
+
+# The order of checks, shared by the front ends (Ruling 12)
+
+
+@pytest.mark.parametrize(
+    "list_request, expected", [(False, False), (True, True)], ids=["detail", "list"]
+)
+@pytest.mark.django_db
+def test_authorize_request_passes_undetermined_only_for_lists(
+    user, list_request, expected
+):
+    grant(user, {"http.GET": {EXAMPLE: {"condition": "name == 'x'"}}}, "A")
+    perm = Permission("http.GET", EXAMPLE)
+
+    if expected:
+        access.authorize_request(
+            request_for(user), perm, [SOME_CONTEXT], list_request=list_request
+        )
+    else:
+        with pytest.raises(access.AccessDenied):
+            access.authorize_request(
+                request_for(user), perm, [SOME_CONTEXT], list_request=list_request
+            )
+
+
+@pytest.mark.django_db
+def test_authorize_request_uses_the_given_contexts_and_resource(user):
+    grant(user, {"http.POST": {EXAMPLE: {"condition": "name == 'x'"}}}, "A")
+    perm = Permission("http.POST", EXAMPLE)
+    request = request_for(user, "POST")
+
+    access.authorize_request(request, perm, ["A"], {"name": "x"}, list_request=False)
+    for contexts, resource in ((["B"], {"name": "x"}), (["A"], {"name": "y"})):
+        with pytest.raises(access.AccessDenied):
+            access.authorize_request(
+                request, perm, contexts, resource, list_request=False
+            )
+
+
+@pytest.mark.django_db
+def test_authorized_list_gates_then_filters_per_object(user):
+    for name, context in (("yes", "A"), ("no", "A"), ("yes", "B")):
+        ExampleAccessControlledModel.objects.create(name=name, rbac_context=context)
+    perm = Permission("http.GET", f"{EXAMPLE}/list")
+    queryset = ExampleAccessControlledModel.objects.order_by("pk")
+
+    with pytest.raises(access.AccessDenied):
+        access.authorized_list(request_for(user), queryset, perm)
+
+    grant(user, {"http.GET": {f"{EXAMPLE}/list": {"condition": "name == 'yes'"}}}, "A")
+    listed = access.authorized_list(request_for(user), queryset, perm)
+    assert [(o.name, o.rbac_context) for o in listed] == [("yes", "A")]
+
+
+@pytest.mark.django_db
+def test_authorized_object_gates_before_loading(user):
+    grant(user, {"http.GET": [EXAMPLE]}, "A")
+    perm = Permission("http.PATCH", EXAMPLE)
+
+    def load():
+        pytest.fail("loaded before the request-level check")
+
+    with pytest.raises(access.AccessDenied):
+        access.authorized_object(
+            request_for(user, "PATCH"), perm, load, access.object_contexts
+        )
+
+
+@pytest.mark.django_db
+def test_authorized_object_hidden_visible_missing_allowed(user):
+    grant(user, {"http.GET": [EXAMPLE], "http.PATCH": [EXAMPLE]}, "A")
+    grant(user, {"http.GET": [EXAMPLE]}, "B")
+    perm = Permission("http.PATCH", EXAMPLE)
+    request = request_for(user, "PATCH")
+    objects = {
+        c: ExampleAccessControlledModel.objects.create(name=c, rbac_context=c)
+        for c in ("A", "B", "C")
+    }
+
+    def authorized(obj):
+        return access.authorized_object(
+            request, perm, lambda: obj, access.object_contexts
+        )
+
+    assert authorized(objects["A"]) == objects["A"]
+    with pytest.raises(access.AccessDenied):
+        authorized(objects["B"])
+    with pytest.raises(access.ObjectNotFound):
+        authorized(objects["C"])
+
+    def missing():
+        raise access.ObjectNotFound()
+
+    with pytest.raises(access.ObjectNotFound):
+        access.authorized_object(request, perm, missing, access.object_contexts)
+    # A load returning None is missing too.
+    with pytest.raises(access.ObjectNotFound):
+        access.authorized_object(request, perm, lambda: None, access.object_contexts)
+
+
+@pytest.mark.django_db
+def test_authorized_object_gate_uses_body_contexts(user):
+    """PUT gates with the body's contexts and resource, as IsAuthorized does."""
+    grant(user, {"http.PUT": [EXAMPLE]}, "A")
+    obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+    perm = Permission("http.PUT", EXAMPLE)
+    request = request_for(user, "PUT")
+
+    def load():
+        return obj
+
+    assert (
+        access.authorized_object(
+            request, perm, load, access.object_contexts, contexts=["A"], resource={}
+        )
+        == obj
+    )
+    with pytest.raises(access.AccessDenied):
+        access.authorized_object(
+            request, perm, load, access.object_contexts, contexts=["B"], resource={}
+        )
+
+
+@pytest.mark.django_db
+def test_scope_queryset_detail_by_context_list_per_object(user):
+    for name in ("yes", "no"):
+        ExampleAccessControlledModel.objects.create(name=name, rbac_context="A")
+    grant(user, {"http.GET": {EXAMPLE: {"condition": "name == 'yes'"}}}, "A")
+    perm = Permission("http.GET", EXAMPLE)
+    queryset = ExampleAccessControlledModel.objects.order_by("pk")
+    effective_policy = access.policy_for(request_for(user))
+
+    detail = access.scope_queryset(queryset, effective_policy, perm, one_object=True)
+    listed = access.scope_queryset(queryset, effective_policy, perm, one_object=False)
+
+    assert [o.name for o in detail] == ["yes", "no"]
+    assert [o.name for o in listed] == ["yes"]
+
+
+@pytest.mark.django_db
+def test_recheck_saved(user):
+    grant(user, {"http.PATCH": [EXAMPLE]}, "A")
+    grant(user, {"http.PATCH": {EXAMPLE: {"condition": "name == 'x'"}}}, "B")
+    perm = Permission("http.PATCH", EXAMPLE)
+    request = request_for(user, "PATCH")
+    obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+
+    access.recheck_saved(request, perm, obj, ["A"], None)
+    access.recheck_saved(request, perm, obj, ["A"], "B")
+    with pytest.raises(access.AccessDenied):
+        access.recheck_saved(request, perm, obj, ["C"], None)
+    with pytest.raises(access.AccessDenied):
+        access.recheck_saved(request, perm, obj, ["A"], "C")
+    obj.name = "y"
+    with pytest.raises(access.AccessDenied):
+        access.recheck_saved(request, perm, obj, ["A"], "B")
+
+
+@pytest.mark.django_db
+def test_may_read(user):
+    grant(user, {"http.GET": [EXAMPLE]}, "A")
+    obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+    assert access.may_read(request_for(user, "PATCH"), EXAMPLE, obj, ["A"])
+    assert not access.may_read(request_for(user, "PATCH"), EXAMPLE, obj, ["B"])

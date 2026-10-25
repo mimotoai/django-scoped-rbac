@@ -8,7 +8,7 @@ except ImportError as exc:
 
 from rest_framework.filters import BaseFilterBackend
 
-from .access import filter_authorized, scope_by_context
+from .access import scope_queryset
 from .permissions import http_action_iri_for, policy_for
 from .policy import Permission
 
@@ -34,9 +34,12 @@ class RbacFilter(BaseFilterBackend):
         permission = Permission(
             http_action_iri_for(request), view.resource_type_iri_for(request)
         )
-        if self.is_detail_request(request, view):
-            return scope_by_context(queryset, policy_for(request), permission)
-        return filter_authorized(queryset, policy_for(request), permission)
+        return scope_queryset(
+            queryset,
+            policy_for(request),
+            permission,
+            one_object=self.is_detail_request(request, view),
+        )
 
     @staticmethod
     def is_detail_request(request, view):

@@ -247,6 +247,12 @@ def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) ->
     return any(may_act_in(request, permission, c, obj) for c in contexts)
 
 
+def may_read(request, resource_type: str, obj, contexts: Sequence[str]) -> bool:
+    """True if ``http.GET`` on `resource_type` is allowed on `obj` in any of
+    `contexts`: whether a denial of `obj` is a 403 (readable) or a 404 (hidden)."""
+    return may_act_on(request, Permission("http.GET", resource_type), obj, contexts)
+
+
 def check_object_access(
     request, permission: Permission, obj, contexts: Sequence[str]
 ) -> None:
@@ -256,10 +262,116 @@ def check_object_access(
     method, rather than revealed by a 403."""
     if may_act_on(request, permission, obj, contexts):
         return
-    read = Permission("http.GET", permission.resource_type)
-    if may_act_on(request, read, obj, contexts):
+    if may_read(request, permission.resource_type, obj, contexts):
         raise AccessDenied()
     raise ObjectNotFound()
+
+
+# The order of checks, shared by the front ends: the DRF classes call these
+# helpers (IsAuthorized, RbacFilter, AccessControlledAPIView) at the points DRF
+# gives them; the ninja building blocks call them in one go.
+
+
+def authorize_request(
+    request,
+    permission: Permission,
+    contexts: Sequence[str],
+    resource=None,
+    *,
+    list_request: bool,
+) -> None:
+    """
+    The request-level check, made before any object is looked up: raise
+    `AccessDenied` unless `permission` is allowed in one of `contexts` (for
+    `resource`, the request body of a POST or PUT; ``None`` otherwise).
+
+    A list request (`list_request`), whose objects are then filtered per object
+    and fail closed, also passes on an undetermined decision, so that a grant
+    conditional on the objects' fields reaches that filtering (#5). Any other
+    request, a request for one object included, is denied by it: a
+    conditional-only grantee gets 403 on detail requests.
+    """
+    if not may_request(
+        request, permission, contexts, resource, allow_undetermined=list_request
+    ):
+        raise AccessDenied()
+
+
+def scope_queryset(
+    queryset: QuerySet, policy: RootPolicy, permission: Permission, *, one_object: bool
+) -> QuerySet:
+    """
+    `queryset` restricted for a GET or HEAD request: by context only
+    (`scope_by_context`) when looking up one object whose condition an object
+    check then decides (`one_object`), else per object (`filter_authorized`).
+    """
+    if one_object:
+        return scope_by_context(queryset, policy, permission)
+    return filter_authorized(queryset, policy, permission)
+
+
+def authorized_list(request, queryset: QuerySet, permission: Permission) -> QuerySet:
+    """`authorize_request` for a list (`SOME_CONTEXT`, ``list_request=True``),
+    then `queryset` filtered per object (`filter_authorized`)."""
+    authorize_request(request, permission, [SOME_CONTEXT], list_request=True)
+    return filter_authorized(queryset, policy_for(request), permission)
+
+
+def authorized_object(
+    request,
+    permission: Permission,
+    load: Callable[[], models.Model | None],
+    contexts_for: Callable[[models.Model], Sequence[str]],
+    *,
+    contexts: Sequence[str] | None = None,
+    resource=None,
+) -> models.Model:
+    """
+    The object `load()` returns, if `permission` is allowed on it, in this order:
+
+    1. `authorize_request` (``list_request=False``) in `contexts` (default
+       `SOME_CONTEXT`; a POST or PUT passes the body's contexts and the body as
+       `resource`, as ``IsAuthorized.has_permission`` does). A user without the
+       method anywhere gets 403 before any lookup;
+    2. ``load()``, which raises `ObjectNotFound` for a missing object (a
+       ``None`` result is missing too);
+    3. `check_object_access` in ``contexts_for(obj)``: 403 if the user may read
+       the object, else 404.
+    """
+    authorize_request(
+        request,
+        permission,
+        [SOME_CONTEXT] if contexts is None else contexts,
+        resource,
+        list_request=False,
+    )
+    obj = load()
+    if obj is None:
+        raise ObjectNotFound()
+    check_object_access(request, permission, obj, contexts_for(obj))
+    return obj
+
+
+def recheck_saved(
+    request,
+    permission: Permission,
+    obj,
+    contexts: Sequence[str],
+    new_rbac_context: str | None,
+) -> None:
+    """
+    The post-save check of one RBAC permission (``SaveCheck``'s ``recheck``):
+    raise `AccessDenied` unless `permission` is allowed on the saved `obj` in one
+    of `contexts` and, when the save changed its ``rbac_context`` to
+    `new_rbac_context`, also in that context (objects are listed by
+    ``rbac_context``, whatever `contexts` says).
+    """
+    if not may_act_on(request, permission, obj, contexts):
+        raise AccessDenied()
+    if new_rbac_context is not None and not may_act_in(
+        request, permission, new_rbac_context, obj
+    ):
+        raise AccessDenied()
 
 
 _CANDIDATE_CHUNK_SIZE = 2000

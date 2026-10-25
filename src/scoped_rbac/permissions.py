@@ -119,16 +119,20 @@ class IsAuthorized(permissions.BasePermission):
         # A GET or HEAD has no resource here, so a grant conditional on the objects'
         # fields is undetermined. Let it through only to a view whose per-object
         # checks (list filtering, object permissions) follow and fail closed (#5).
-        return access.may_request(
-            request,
-            permission,
-            rbac_contexts,
-            resource,
-            allow_undetermined=(
-                request.method in ("GET", "HEAD")
-                and self._defers_to_object_checks(request, view)
-            ),
-        )
+        try:
+            access.authorize_request(
+                request,
+                permission,
+                rbac_contexts,
+                resource,
+                list_request=(
+                    request.method in ("GET", "HEAD")
+                    and self._defers_to_object_checks(request, view)
+                ),
+            )
+        except access.AccessDenied:
+            return False
+        return True
 
     @staticmethod
     def _defers_to_object_checks(request, view):

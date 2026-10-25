@@ -44,7 +44,7 @@ from . import access, problems, semantic
 from .filters import RbacFilter
 from .models import Role, RoleAssignment, UserResourceType
 from .permissions import IsAuthorized, policy_for
-from .policy import ANY, Permission
+from .policy import ANY
 from .serializers import (
     SCOPED_RBAC_INVALID,
     RoleAssignmentSerializer,
@@ -475,9 +475,8 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         ]
         if not leaves:
             return True
-        read = Permission("http.GET", obj.resource_type.iri)
         return any(
-            access.may_act_on(request, read, obj, leaf.contexts_for(obj))
+            access.may_read(request, obj.resource_type.iri, obj, leaf.contexts_for(obj))
             for leaf in leaves
         )
 
