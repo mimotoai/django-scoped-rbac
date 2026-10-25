@@ -9,6 +9,12 @@ Unreleased
 
 **Added:**
 
+* ``scoped_rbac.problems``: RFC 9457 problem details shared by the DRF and ninja
+  front ends (``problem``, ``from_access_error``, ``validation_problem``,
+  ``conditional_problem``, canonical validation codes and messages), and the
+  ``SCOPED_RBAC["UNIFORM_ERRORS"]`` setting (``True`` by default, ``False`` or
+  ``{"drf": bool, "ninja": bool}``) to opt out of them.
+
 * ``scoped_rbac.access``: the framework-neutral authorization core (it imports no
   web framework), shared by the DRF classes and other front ends. Public names:
   ``policy_for``; the errors ``AccessError`` and its subclasses ``AccessDenied``,

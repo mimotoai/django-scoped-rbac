@@ -7,6 +7,7 @@ DEFAULTS = {
     "POLICY_FOR_UNAUTHENTICATED": "scoped_rbac.policy.POLICY_FALSE",
     "CEL_FUNCTIONS": None,
     "OPERATORS": None,
+    "UNIFORM_ERRORS": True,
 }
 
 
@@ -100,6 +101,14 @@ def operators():
     return scoped_rbac_settings().operators
 
 
+def uniform_errors_enabled(front_end):
+    """Whether ``front_end`` (``"drf"`` or ``"ninja"``) serves the uniform
+    problem-details errors. ``SCOPED_RBAC["UNIFORM_ERRORS"]`` is ``True`` (the
+    default), ``False`` or a dict ``{"drf": bool, "ninja": bool}`` (a missing key
+    is ``True``)."""
+    return scoped_rbac_settings().uniform_errors(front_end)
+
+
 class Settings:
     """Lazy loading and resolution of `scoped_rbac` settings."""
 
@@ -156,6 +165,14 @@ class Settings:
             self._operators = self.resolve_dict_setting("OPERATORS")
             self._operators.update(REGISTERED_OPERATORS)
         return self._operators
+
+    def uniform_errors(self, front_end):
+        value = True
+        for source in self.sources:
+            value = source.get("UNIFORM_ERRORS", value)
+        if isinstance(value, dict):
+            return bool(value.get(front_end, True))
+        return bool(value)
 
     @property
     def sources(self):
