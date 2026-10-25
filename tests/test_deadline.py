@@ -304,7 +304,7 @@ def test_an_outer_deadline_whose_time_ran_out_in_an_inner_one_raises(cpu, monkey
 
 
 MIXED = """
-import signal, sys
+import signal, sys, time
 sys.path.insert(0, sys.argv[1])
 import deadline as module
 from deadline import deadline
@@ -312,16 +312,36 @@ from deadline import deadline
 def off():
     return [signal.getitimer(t) for t in (signal.ITIMER_REAL, signal.ITIMER_PROF)]
 
+def busy(seconds):
+    start = time.monotonic()
+    while time.monotonic() - start < seconds:
+        pass
+
 for outer, inner in ((False, True), (True, False)):
-    with deadline(30, cpu=outer):
+    (outer_timer, outer_signal), inner_timer = module.MODES[outer][:2], module.MODES[inner][0]
+    with deadline(30, cpu=outer) as kept:
         with deadline(20, cpu=inner):
-            assert signal.getitimer(module.MODES[outer][0])[0] > 0
-        # The inner one has ended: its timer is off, the outer one's on.
-        assert signal.getitimer(module.MODES[inner][0]) == (0.0, 0.0), inner
-        assert 0 < signal.getitimer(module.MODES[outer][0])[0] <= 30
+            assert signal.getitimer(outer_timer)[0] > 0
+        # The inner one has ended: its timer is off; the outer one's timer has
+        # (about) the time it had, and its handler is in place.
+        assert signal.getitimer(inner_timer) == (0.0, 0.0), inner
+        assert 25 < signal.getitimer(outer_timer)[0] <= 30, signal.getitimer(outer_timer)
+        assert signal.getsignal(outer_signal) == kept._expire, signal.getsignal(outer_signal)
         assert module._OUTER[inner] == [] and len(module._OUTER[outer]) == 1
     assert off() == [(0.0, 0.0), (0.0, 0.0)], (outer, off())
     assert module._OUTER == {False: [], True: []}
+
+    # And the outer one still raises in its block when its time is up.
+    try:
+        with deadline(0.3, cpu=outer):
+            with deadline(10, cpu=inner):
+                pass
+            busy(5)
+    except TimeoutError as e:
+        assert "more than 0.3 s" in str(e), e
+    else:
+        raise AssertionError(f"the outer deadline did not fire ({outer=})")
+    assert off() == [(0.0, 0.0), (0.0, 0.0)], (outer, off())
 print("ok")
 """
 
