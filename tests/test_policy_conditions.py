@@ -290,3 +290,24 @@ def test_an_operator_gets_an_empty_resource_as_it_is(monkeypatch):
 def test_a_conditions_repr_shows_its_message(condition, text):
     assert repr(condition) == text
     assert text in repr(PolicyNode(conditions=[condition]).conditions)
+
+
+def test_an_expression_is_compiled_once(monkeypatch):
+    compiled = []
+    compile_expression = policy.compile_expression
+
+    def counting(expression, *args, **kwargs):
+        compiled.append(expression)
+        return compile_expression(expression, *args, **kwargs)
+
+    monkeypatch.setattr(policy, "compile_expression", counting)
+    expression = Expression("a == 1")
+    root = RootPolicy().add_policy_for_context(
+        PolicyNode(children={"GET": PolicyNode(children={"T": expression})}), "c"
+    )
+
+    for a in range(5):
+        assert expression.evaluate_condition({"a": a}) is not None
+        root.should_allow(Permission("GET", "T"), "c", {"a": a})
+
+    assert compiled == ["a == 1"]
