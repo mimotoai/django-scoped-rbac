@@ -60,8 +60,8 @@ Unreleased
   candidates, one evaluation each) for which a condition grants it, with the object
   as the resource, in one queryset, so pagination and ``count`` are correct.
   Unless the list is unrestricted, objects stored in ``__SOME_CONTEXT__`` are not
-  listed. Only ``get_object`` lookups (``AccessControlledAPIView.get_object``) use
-  the context-only scope (``access.scope_by_context``); the object's condition is
+  listed. Only ``get_object`` lookups (``AccessControlledAPIView.get_object``) on a
+  view with a top-level ``IsAuthorized`` permission use the context-only scope (``access.scope_by_context``); the object's condition is
   decided once, by the object check, not per row. Every other GET or HEAD queryset
   is filtered per object, including a list whose URL has a keyword named like the
   lookup and a detail action that lists objects with ``filter_queryset``.

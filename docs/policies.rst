@@ -223,7 +223,9 @@ only grant is conditional. Unless the list is unrestricted, objects stored in
 model instance without it raises ``TypeError``.
 
 Only the lookup of one object in ``AccessControlledAPIView.get_object`` (as in
-``retrieve``) is narrowed by context only: to the contexts that may grant the
+``retrieve``), on a view whose ``get_permissions()`` includes an ``IsAuthorized``
+at the top level (not only inside a composition such as ``IsAuthorized | X``), is
+narrowed by context only: to the contexts that may grant the
 permission, outright or by a condition, or not at all where a condition applies in
 every context. No condition is evaluated per row; the object check then decides the
 object's condition once, and an object it denies is a 404 like a missing one. Every
@@ -231,8 +233,11 @@ other GET or HEAD queryset ``RbacFilter`` filters is filtered per object as a li
 is, including a list whose URL has a keyword named like the lookup (e.g.
 ``groups/<pk>/things/``) and a detail action that lists objects with
 ``filter_queryset``. A view that does not subclass ``AccessControlledAPIView``, or
-overrides ``get_object`` without calling ``super()``, also filters its lookup per
-object, which is slower but fails closed. Filtering for GET and HEAD
+overrides ``get_object`` without calling ``super()``, or has no top-level
+``IsAuthorized`` (e.g. ``AllowAny``), also filters its lookup per object, which is
+slower but fails closed. A ``get_queryset()`` that calls ``filter_queryset`` runs
+inside the lookup and gets the context-only scope; derive data from an unfiltered
+queryset with ``access.filter_authorized`` instead. Filtering for GET and HEAD
 uses the ``rbac_context`` column, so for a model whose ``rbac_contexts`` differ
 from that column a GET may answer 404 where a write is decided on
 ``rbac_contexts``.

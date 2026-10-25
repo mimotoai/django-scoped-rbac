@@ -124,15 +124,25 @@ class AccessControlledAPIView:
         (``{"detail": "Not found."}``): a missing object, one filtered out of the
         queryset and one hidden by `check_object_permissions` cannot be told apart.
 
-        While it runs, the view is marked as looking up one object, so that
-        `RbacFilter` narrows the queryset by context only (the object check then
-        decides the object's condition). Anywhere else, including a detail action
-        or a list whose URL has a keyword named like the lookup, `RbacFilter`
-        filters per object. An override must call ``super().get_object()``;
-        otherwise the lookup is filtered per object, which is slower but correct.
+        While it runs, if a top-level entry of `get_permissions()` is an
+        `IsAuthorized` (whose object check then decides the object's condition), the
+        view is marked as looking up one object, so that `RbacFilter` narrows the
+        queryset by context only. Otherwise (e.g. ``AllowAny``, or ``IsAuthorized``
+        only inside a composition such as ``IsAuthorized | X``), and anywhere else,
+        including a detail action or a list whose URL has a keyword named like the
+        lookup, `RbacFilter` filters per object. An override must call
+        ``super().get_object()``; otherwise the lookup is filtered per object, which
+        is slower but correct.
+
+        A `get_queryset()` that calls `filter_queryset` runs inside the lookup and
+        gets the context-only scope; derive data from an unfiltered queryset with
+        `access.filter_authorized` instead.
         """
         previous = getattr(self, "_rbac_one_object", False)
-        self._rbac_one_object = True
+        self._rbac_one_object = any(
+            isinstance(permission, IsAuthorized)
+            for permission in self.get_permissions()
+        )
         try:
             return super().get_object()
         except Http404:

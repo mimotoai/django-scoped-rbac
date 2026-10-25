@@ -11,8 +11,9 @@ class RbacFilter(BaseFilterBackend):
     the request. GET and HEAD are filtered; other methods are checked per object.
 
     A queryset is filtered per object (`filter_authorized`), except inside
-    `AccessControlledAPIView.get_object`, where it is filtered by context only
-    (`scope_by_context`): the object check then decides a condition once.
+    `AccessControlledAPIView.get_object` of a view with a top-level `IsAuthorized`
+    permission, where it is filtered by context only (`scope_by_context`): the
+    object check then decides a condition once.
     """
 
     def filter_queryset(self, request, queryset, view):
@@ -31,7 +32,8 @@ class RbacFilter(BaseFilterBackend):
 
     @staticmethod
     def is_detail_request(request, view):
-        """True if `view` is looking up one object: only while
-        `AccessControlledAPIView.get_object` runs. The URL keywords are not used:
+        """True if `view` is looking up one object whose condition an object check
+        decides: only while `AccessControlledAPIView.get_object` runs, on a view
+        with a top-level `IsAuthorized` permission. The URL keywords are not used:
         a list route or a detail action may carry the lookup keyword too."""
         return getattr(view, "_rbac_one_object", False) is True

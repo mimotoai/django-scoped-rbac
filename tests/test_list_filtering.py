@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 from django.http import Http404
 from rest_framework.decorators import action
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework.views import APIView
@@ -21,11 +21,13 @@ from scoped_rbac.rest import AccessControlledAPIView, AccessControlledModelViewS
 
 from .helpers import (
     EXAMPLE,
+    AllowAll,
     NamedModelViewSet,
     client_for,
     grant,
     make_role,
     multi,
+    with_permissions,
 )
 from .models import ExampleAccessControlledModel
 from .rest import (
@@ -630,3 +632,41 @@ def test_only_get_object_marks_a_detail_request(user, ok_and_secrets):
     assert response.status_code == 200, response.data
     assert response.data == [False, "404", False]
     assert MarkRecordingViewSet.inside == [True]
+
+
+@pytest.mark.parametrize(
+    "permission_classes",
+    [[AllowAny], [IsAuthenticated], [IsAuthorized | AllowAll]],
+    ids=["AllowAny", "IsAuthenticated", "IsAuthorized | AllowAll"],
+)
+@pytest.mark.parametrize("method", ["get", "head"])
+@pytest.mark.django_db
+def test_a_lookup_without_a_top_level_is_authorized_is_filtered_per_object(
+    user, method, permission_classes
+):
+    # Without a top-level IsAuthorized no object check decides the condition, so
+    # the lookup must not use the context-only scope: a denied object is a 404
+    # like a missing one.
+    ok = ExampleAccessControlledModel.objects.create(name="ok", rbac_context="c")
+    secret = ExampleAccessControlledModel.objects.create(
+        name="secret", rbac_context="c"
+    )
+    missing = ExampleAccessControlledModel.objects.create(name="m", rbac_context="c")
+    missing_pk = missing.pk
+    missing.delete()
+    grant(user, {"http.GET": {EXAMPLE: ONLY_OK, EXAMPLE_LIST: ONLY_OK}}, "c")
+    view = with_permissions(NamedModelViewSet, *permission_classes).as_view(
+        {"get": "retrieve"}
+    )
+
+    def retrieve(pk):
+        request = getattr(APIRequestFactory(), method)("/")
+        force_authenticate(request, user)
+        return view(request, pk=str(pk)).render()
+
+    hidden = retrieve(secret.pk)
+    absent = retrieve(missing_pk)
+
+    assert retrieve(ok.pk).status_code == 200
+    assert hidden.status_code == absent.status_code == 404
+    assert hidden.content == absent.content
