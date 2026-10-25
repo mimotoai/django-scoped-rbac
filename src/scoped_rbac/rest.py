@@ -188,7 +188,8 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             recheck=lambda obj, ctx: self.check_post_save_permissions(
                 self.request, obj, new_rbac_context=ctx
             ),
-            queryset=self.get_queryset(),
+            persisted=self._persisted_instance,
+            check_reserved=self.check_not_reserved_context,
         )
 
     def model_for(self, serializer):

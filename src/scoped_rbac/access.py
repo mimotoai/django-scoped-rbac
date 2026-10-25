@@ -109,7 +109,7 @@ def policy_for(request, *, assignment_manager=None):
     saving an update are not affected by changes the update itself made to the
     user's `RoleAssignment`s.
 
-    `assignment_manager` is the manager `RoleAssignment`s are read through (default
+    `assignment_manager` (keyword-only; a test seam, not public API) is the manager `RoleAssignment`s are read through (default
     `RoleAssignment.objects`); `permissions.policy_for` passes its own so tests that
     replace `permissions.RoleAssignment` keep working.
     """
@@ -262,11 +262,17 @@ class SaveCheck:
         written_contexts: Callable[[models.Model], Iterable[str]],
         recheck: Callable[[models.Model, str | None], None],
         queryset: QuerySet | None = None,
+        persisted: Callable[[models.Model, str], models.Model] | None = None,
+        check_reserved: Callable[[models.Model], None] | None = None,
     ):
         self.request = request
         self.written_contexts = written_contexts
         self.recheck = recheck
         self.queryset = queryset
+        # Hooks for front ends: how the saved copy is read, and how a reserved
+        # context is rejected. Defaults: `self.persisted` / `ReservedContext`.
+        self._persisted = persisted or self.persisted
+        self._check_reserved = check_reserved or self.check_not_reserved_context
 
     def check_not_reserved_context(self, instance):
         if any(is_reserved_context(c) for c in self.written_contexts(instance)):
@@ -277,8 +283,8 @@ class SaveCheck:
             result = save()
             for instance in created_items(result):
                 if is_saved_instance(instance):
-                    persisted = self.persisted(instance, db)
-                    self.check_not_reserved_context(persisted)
+                    persisted = self._persisted(instance, db)
+                    self._check_reserved(persisted)
         return result
 
     def update(
@@ -295,13 +301,13 @@ class SaveCheck:
             saved = save()
             if saved.pk != pk_before:
                 raise PrimaryKeyChanged()
-            persisted = self.persisted(saved, db)
+            persisted = self._persisted(saved, db)
             column_after = getattr(persisted, "rbac_context", _NO_RBAC_CONTEXT)
             moved_column = column_after is not _NO_RBAC_CONTEXT and (
                 column_before is _NO_RBAC_CONTEXT or column_after != column_before
             )
             self.recheck(persisted, column_after if moved_column else None)
-            self.check_not_reserved_context(persisted)
+            self._check_reserved(persisted)
         return persisted
 
     def persisted(self, instance: models.Model, db: str) -> models.Model:

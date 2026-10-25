@@ -3,11 +3,12 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from rest_framework.exceptions import ValidationError
 
 from scoped_rbac import access
 from scoped_rbac.policy import Permission
 
-from .helpers import EXAMPLE, grant
+from .helpers import EXAMPLE, NamedModelViewSet, call_view, grant
 from .models import ExampleAccessControlledModel
 
 
@@ -77,3 +78,63 @@ def test_errors_carry_codes():
         == "The primary key cannot be changed by an update."
     )
     assert access.AccessDenied("no").message == "no"
+
+
+# Viewset hooks stay honoured by perform_create / perform_update
+
+
+class HookedViewSet(NamedModelViewSet):
+    persisted_calls = []
+
+    def check_not_reserved_context(self, instance):
+        if instance.name == "forbidden":
+            raise ValidationError("hook rejected", code="hook_rejected")
+        super().check_not_reserved_context(instance)
+
+    def _persisted_instance(self, instance, db):
+        type(self).persisted_calls.append(instance.pk)
+        return super()._persisted_instance(instance, db)
+
+
+@pytest.fixture
+def hooked():
+    return type("Hooked", (HookedViewSet,), {"persisted_calls": []})
+
+
+@pytest.mark.django_db
+def test_check_not_reserved_context_override_is_honoured_on_create(user, hooked):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+
+    response = call_view(
+        hooked, user, "post", {"name": "forbidden", "rbac_context": "A"}
+    )
+
+    assert response.status_code == 400, response.content
+    assert "hook_rejected" in str(response.data)
+    assert not ExampleAccessControlledModel.objects.exists()
+
+
+@pytest.mark.django_db
+def test_check_not_reserved_context_override_is_honoured_on_update(user, hooked):
+    grant(user, {"http.PATCH": [EXAMPLE]}, "A")
+    target = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+
+    response = call_view(hooked, user, "patch", {"name": "forbidden"}, pk=target.pk)
+
+    assert response.status_code == 400, response.content
+    target.refresh_from_db()
+    assert target.name == "x"
+
+
+@pytest.mark.django_db
+def test_persisted_instance_override_is_honoured(user, hooked):
+    grant(user, {"http.POST": [EXAMPLE], "http.PATCH": [EXAMPLE]}, "A")
+
+    created = call_view(hooked, user, "post", {"name": "x", "rbac_context": "A"})
+    assert created.status_code == 201, created.content
+    pk = created.data["id"]
+    assert hooked.persisted_calls == [pk]
+
+    updated = call_view(hooked, user, "patch", {"name": "y"}, pk=pk)
+    assert updated.status_code == 200, updated.content
+    assert hooked.persisted_calls == [pk, pk]
