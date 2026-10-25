@@ -92,6 +92,12 @@ Merging is a logical OR: allow-all is or-ed, entries are merged key by key, and
 conditions are concatenated, left then right, keeping the first of any exact
 duplicates (the same condition with a different message is not a duplicate).
 
+A node that allows all has no entries and no conditions: it allows everything they
+could. They are dropped when such a node is made or merged (e.g. a role
+`{"http.GET": true}` merged with `[{"http.GET": "a == 1"}]` in a context gives just
+`{"http.GET": {"*": true}}` there), and when an allow-all moves down a `"*"` chain
+to a leaf in the wire format, that leaf becomes `true`.
+
 ## Running a case
 
 For each way the case gives its policy (its authoring inputs or `wire_input`, and
@@ -104,7 +110,11 @@ its expected `wire`), build the policy, then check that:
 Writing the wire format, a node's own allow-all and conditions above the resource
 type level go down its chain of `"*"` keys to the leaf, and are listed after the
 conditions already in that leaf (those of the node's `"*"` entry), as they are
-evaluated after them (case `own_conditions_after_the_any_chain`).
+evaluated after them (case `own_conditions_after_the_any_chain`), keeping the first
+of any exact duplicates (case `moved_condition_already_under_any`).
+
+Reading the wire format, a leaf's conditions are kept in order, without exact
+duplicates: `{"conditions": [A, A]}` reads as `{"conditions": [A]}`.
 
 Evaluating a probe walks the keys context, action, resource type. At a node
 (stopping at the first `allowed`): allow-all is `allowed`; then the entry for the
@@ -113,6 +123,8 @@ remaining keys; then the node's conditions in order. The result is `allowed` if
 any part is, otherwise `undetermined` if any part is, otherwise `denied`.
 
 Resources in the fixtures are JSON objects, `null` or, for operators only, `true`.
+(The Python engine raises an error for a CEL condition on any other resource, such
+as `true`, a number, a string or an array; no fixture has one.)
 Numbers in resources are integers, and so are those in operator configurations,
 except in `fixtures/numbers.json`, where the case `fraction_is_kept` has a `"min"`
 of `0.5`.
@@ -123,21 +135,33 @@ of `0.5`.
 type checking, whose variables are the resource object's top-level members (none if
 the resource is `null`). A `true` result is `allowed`, `false` is `denied`, and an
 evaluation error (such as a missing variable or field) or a non-boolean result is
-`undetermined`.
+`undetermined`. An expression that does not compile (such as `a ==`) is read and
+written like any other; the Python engine compiles it when it is first evaluated,
+and raises an error then.
 
 `{"condition": {"operator": "<name>", ...configuration}}`: a registered operator,
 called with the resource and the whole configuration object. A `null` (`None`)
 result is `undetermined`; otherwise a truthy result is `allowed` and a falsy one
-`denied`. The fixtures use two operators:
+`denied`. An operator that is not registered is read and written like any other;
+evaluating it raises an error (in the Python engine, a `TypeError`). The fixtures
+use two operators:
 
 - `istrue`: `allowed` if the resource is `true`, or an object whose member `"a"`
-  equals `3`; otherwise `denied`. Never `undetermined`.
+  equals `3` as a number (so `3.0` counts, and `true` or `"3"` does not);
+  otherwise `denied`. Never `undetermined`.
 - `a_at_least` (configuration `{"operator": "a_at_least", "min": <number>}`):
   `undetermined` if the resource is not an object, or its member `"a"` is missing
   or not a number (booleans are not numbers); otherwise `allowed` if `a >= min`,
   else `denied`.
 
-Either form may have a `"message"` string, which is part of the condition.
+Either form may have a `"message"` string, which is part of the condition. A
+condition object in the wire format has no other keys: a reader must reject one
+that has (`condition_extra_key` in `reject.json`; policy JSON, unlike the wire
+format, ignores them at the top level and two levels down, issue #17). In the wire
+format `"condition"` is a string or an object with a string `"operator"`; any other
+value must be rejected (`condition_object_without_operator`). (In policy JSON,
+`{"condition": {"x": 1}}` is kept as the invalid condition
+`{"invalid": {"x": 1}, "kind": "cel"}`.)
 
 Values follow I-JSON (RFC 7493):
 
@@ -149,8 +173,9 @@ Values follow I-JSON (RFC 7493):
   integer (`1`, not `1.0`; `0`, not `-0.0`), and a reader must accept one written
   otherwise (`1.0`, `1e0`, `-0.0`, `9007199254740991.0`) and read it as that
   integer, as the Python engine does.
-- Values have at most 64 levels of arrays and objects (an operator configuration
-  being the first); a reader must reject a deeper one.
+- Values have at most 64 levels of arrays and objects (an operator configuration,
+  or the value of an invalid condition, being the first); a reader must reject a
+  deeper one.
 - Strings, including object keys, have no lone surrogates (an escape such as
   `"\ud800"` that is not half of a pair); a reader must reject one.
 
@@ -163,7 +188,11 @@ what a reader does with one is undefined.
 a condition the policy JSON grammar does not allow, kept so that a policy keeps its
 meaning: a CEL expression that is not a string (`"kind": "cel"`), or an operator
 configuration whose `"operator"` is not a string (`"kind": "operator"`; the value is
-the whole configuration). The server raises an error when it evaluates one. An
+the whole configuration). A reader accepts `"kind": "operator"` with any object
+whose `"operator"` is missing or not a string (such as `{"x": 1}` or
+`{"operator": 5}`), and rejects any other value, and one whose `"operator"` is a
+string (`invalid_valid_operator`, `invalid_operator_not_object`). The server raises
+an error when it evaluates one. An
 implementation must treat evaluating an invalid condition as an error, and never as
 `allowed`. Because the outcome is an error rather than a decision, the fixtures
 (`invalid.json`, `wire.json`) include invalid conditions only where no probe

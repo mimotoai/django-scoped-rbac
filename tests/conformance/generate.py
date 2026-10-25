@@ -403,6 +403,26 @@ WIRE_CASES = [
         "probes": grid(["c1", "c2"], [GET], [THING, OTHER]),
     },
     {
+        "name": "wire_duplicate_conditions",
+        "description": "Exact duplicates in a leaf are read as one (the same "
+        "condition with a message is another).",
+        "wire_input": {
+            "c1": {
+                GET: {
+                    THING: {
+                        "conditions": [
+                            A1,
+                            {"condition": "a == 1", "message": "m"},
+                            A1,
+                            {"condition": "a == 1", "message": "m"},
+                        ]
+                    }
+                }
+            }
+        },
+        "probes": grid(["c1"], [GET], [THING], [{"a": 1}, {"a": 2}]),
+    },
+    {
         "name": "wire_canonical_form",
         "description": "Empty objects and leaves that grant nothing are left out, "
         "and a condition repeated in a leaf is kept once.",

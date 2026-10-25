@@ -196,6 +196,55 @@
       ]
     },
     {
+      "name": "wire_duplicate_conditions",
+      "description": "Exact duplicates in a leaf are read as one (the same condition with a message is another).",
+      "wire_input": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": "a == 1"
+                },
+                {
+                  "condition": "a == 1",
+                  "message": "m"
+                },
+                {
+                  "condition": "a == 1"
+                },
+                {
+                  "condition": "a == 1",
+                  "message": "m"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "wire": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": "a == 1"
+                },
+                {
+                  "condition": "a == 1",
+                  "message": "m"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 1}, "expected": "allowed", "conditions": [{"condition": "a == 1", "decision": "allowed"}]},
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 2}, "expected": "denied", "conditions": [{"condition": "a == 1", "decision": "denied"}, {"condition": "a == 1", "message": "m", "decision": "denied"}]}
+      ]
+    },
+    {
       "name": "wire_canonical_form",
       "description": "Empty objects and leaves that grant nothing are left out, and a condition repeated in a leaf is kept once.",
       "wire_input": {
