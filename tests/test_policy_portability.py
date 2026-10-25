@@ -785,16 +785,23 @@ def test_key_errors_are_plain_and_worded_alike(make, error, message):
     assert str(raised.value) == message
 
 
-def chain(kind, levels, deep_first=False):
-    """`levels` lists or dicts, one in another, each also holding a shallower item:
-    after the deeper one if `deep_first`, else before it (so that its height is
-    neither its first item's nor its last's)."""
+DEEP_AT = {
+    # Where the deeper item is among shallower ones, so that a list's or dict's
+    # height is neither its first item's nor its last's, nor one of its first 8.
+    "deep-last": lambda deep, shallow: [shallow, deep],
+    "deep-first": lambda deep, shallow: [deep, shallow],
+    "deep-at-9": lambda deep, shallow: [shallow] * 9 + [deep, shallow],
+}
+
+
+def chain(kind, levels, deep_at="deep-last"):
+    """`levels` lists or dicts, one in another, each also holding shallower items
+    (see `DEEP_AT`)."""
     value = [0] if kind == "list" else {"a": 0}
     for _ in range(levels - 1):
-        items = [[0], value] if kind == "list" else [{"x": 0}, value]
-        if deep_first:
-            items.reverse()
-        value = items if kind == "list" else dict(zip("ab", items, strict=True))
+        shallow = [0] if kind == "list" else {"x": 0}
+        items = DEEP_AT[deep_at](value, shallow)
+        value = items if kind == "list" else {f"k{i}": v for i, v in enumerate(items)}
     return value
 
 
@@ -824,17 +831,17 @@ LAYOUTS = {
 
 @pytest.mark.parametrize("total, accepted", [(64, True), (65, False)])
 @pytest.mark.parametrize("layout", LAYOUTS)
-@pytest.mark.parametrize("deep_first", [False, True], ids=["deep-last", "deep-first"])
+@pytest.mark.parametrize("deep_at", DEEP_AT)
 @pytest.mark.parametrize("kind", ["list", "dict"])
 def test_a_shared_value_counts_its_depth_where_it_is_deepest(
-    kind, deep_first, layout, total, accepted
+    kind, deep_at, layout, total, accepted
 ):
     """The configuration is level 1; its deepest use of the shared value decides."""
     shared_levels_, extra = 20, total - 1 - 20
     if layout == "several-levels":
         extra -= 1  # Within the list "a".
     configuration = {"operator": "o"} | LAYOUTS[layout](
-        kind, chain(kind, shared_levels_, deep_first), extra
+        kind, chain(kind, shared_levels_, deep_at), extra
     )
 
     if accepted:
