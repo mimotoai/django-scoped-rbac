@@ -6,6 +6,7 @@ unfiltered only for the permission it grants outright."""
 from types import SimpleNamespace
 
 import pytest
+from django.http import Http404
 from rest_framework.decorators import action
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -526,3 +527,106 @@ def test_a_list_under_a_conditional_grant_is_still_filtered_per_object(
     conditional_detail_grant(where)
 
     assert listed(user) == ["n7"]
+
+
+ONLY_OK = {"condition": "name == 'ok'"}
+
+
+class SiblingsViewSet(NamedModelViewSet):
+    """A detail action (its URL has the lookup keyword) that lists objects."""
+
+    @action(detail=True, methods=["get"])
+    def siblings(self, request, pk=None):
+        self.get_object()
+        return Response(
+            sorted(o.name for o in self.filter_queryset(self.get_queryset()))
+        )
+
+
+def call_as(user, view, **kwargs):
+    request = APIRequestFactory().get("/")
+    force_authenticate(request, user)
+    return view(request, **kwargs)
+
+
+@pytest.fixture
+def ok_and_secrets():
+    """'ok', 'secret1' and 'secret2' in "c", and 'b' in "B"."""
+    for name in ("ok", "secret1", "secret2"):
+        ExampleAccessControlledModel.objects.create(name=name, rbac_context="c")
+    ExampleAccessControlledModel.objects.create(name="b", rbac_context="B")
+    return ExampleAccessControlledModel.objects.get(name="ok")
+
+
+@pytest.mark.parametrize(
+    "outright, expected",
+    [(False, ["ok"]), (True, ["b", "ok"])],
+    ids=["conditional only", "outright and conditional"],
+)
+@pytest.mark.django_db
+def test_list_route_with_lookup_named_kwarg_is_filtered_per_object(
+    user, ok_and_secrets, outright, expected
+):
+    # e.g. path("groups/<pk>/things/", ViewSet.as_view({"get": "list"})): the URL
+    # has a keyword named like the lookup, but the request lists objects.
+    if outright:
+        grant(user, {"http.GET": [EXAMPLE, EXAMPLE_LIST]}, "B")
+    grant(user, {"http.GET": {EXAMPLE: ONLY_OK, EXAMPLE_LIST: ONLY_OK}}, "c")
+
+    response = call_as(user, NamedModelViewSet.as_view({"get": "list"}), pk="123")
+
+    assert response.status_code == 200, response.data
+    assert sorted(item["name"] for item in response.data) == expected
+
+
+@pytest.mark.django_db
+def test_detail_action_listing_via_filter_queryset_is_filtered_per_object(
+    user, ok_and_secrets
+):
+    grant(user, {"http.GET": [EXAMPLE, EXAMPLE_LIST]}, "B")
+    grant(user, {"http.GET": {EXAMPLE: ONLY_OK, EXAMPLE_LIST: ONLY_OK}}, "c")
+
+    response = call_as(
+        user, SiblingsViewSet.as_view({"get": "siblings"}), pk=str(ok_and_secrets.pk)
+    )
+
+    assert response.status_code == 200, response.data
+    assert response.data == ["b", "ok"]
+
+
+class MarkRecordingViewSet(NamedModelViewSet):
+    """Records `RbacFilter.is_detail_request` around a failing `get_object`."""
+
+    @action(detail=True, methods=["get"])
+    def marks(self, request, pk=None):
+        seen = [RbacFilter.is_detail_request(request, self)]
+        try:
+            self.get_object()
+        except Http404:
+            seen.append("404")
+        seen.append(RbacFilter.is_detail_request(request, self))
+        return Response(seen)
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        if self.action == "marks" and self.request.method == "GET":
+            self.inside.append(RbacFilter.is_detail_request(self.request, self))
+        return queryset
+
+
+@pytest.mark.django_db
+def test_only_get_object_marks_a_detail_request(user, ok_and_secrets):
+    # "ok" is in "c", where nothing is granted: get_object raises, and the mark
+    # is cleared all the same.
+    grant(user, {"http.GET": [EXAMPLE, EXAMPLE_LIST]}, "B")
+    MarkRecordingViewSet.inside = []
+
+    response = call_as(
+        user,
+        MarkRecordingViewSet.as_view({"get": "marks"}),
+        pk=str(ok_and_secrets.pk),
+    )
+
+    assert response.status_code == 200, response.data
+    assert response.data == [False, "404", False]
+    assert MarkRecordingViewSet.inside == [True]

@@ -10,9 +10,9 @@ class RbacFilter(BaseFilterBackend):
     Filter that only allows users to see the objects they're authorized to access for
     the request. GET and HEAD are filtered; other methods are checked per object.
 
-    A list is filtered per object (`filter_authorized`). A request for one object
-    (the view's lookup keyword is in its URL keywords) is filtered by context only
-    (`scope_by_context`): a condition is decided once, by the object check.
+    A queryset is filtered per object (`filter_authorized`), except inside
+    `AccessControlledAPIView.get_object`, where it is filtered by context only
+    (`scope_by_context`): the object check then decides a condition once.
     """
 
     def filter_queryset(self, request, queryset, view):
@@ -25,15 +25,13 @@ class RbacFilter(BaseFilterBackend):
         permission = Permission(
             http_action_iri_for(request), view.resource_type_iri_for(request)
         )
-        if self.is_detail_request(view):
+        if self.is_detail_request(request, view):
             return scope_by_context(queryset, policy_for(request), permission)
         return filter_authorized(queryset, policy_for(request), permission)
 
     @staticmethod
-    def is_detail_request(view):
-        """True if `view` is handling a request for one object: its
-        ``lookup_url_kwarg`` (or ``lookup_field``) is in its URL keywords."""
-        lookup = getattr(view, "lookup_url_kwarg", None) or getattr(
-            view, "lookup_field", None
-        )
-        return lookup is not None and lookup in (getattr(view, "kwargs", None) or {})
+    def is_detail_request(request, view):
+        """True if `view` is looking up one object: only while
+        `AccessControlledAPIView.get_object` runs. The URL keywords are not used:
+        a list route or a detail action may carry the lookup keyword too."""
+        return getattr(view, "_rbac_one_object", False) is True

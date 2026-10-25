@@ -123,11 +123,22 @@ class AccessControlledAPIView:
         DRF's `get_object`, except that every 404 has the same body
         (``{"detail": "Not found."}``): a missing object, one filtered out of the
         queryset and one hidden by `check_object_permissions` cannot be told apart.
+
+        While it runs, the view is marked as looking up one object, so that
+        `RbacFilter` narrows the queryset by context only (the object check then
+        decides the object's condition). Anywhere else, including a detail action
+        or a list whose URL has a keyword named like the lookup, `RbacFilter`
+        filters per object. An override must call ``super().get_object()``;
+        otherwise the lookup is filtered per object, which is slower but correct.
         """
+        previous = getattr(self, "_rbac_one_object", False)
+        self._rbac_one_object = True
         try:
             return super().get_object()
         except Http404:
             raise Http404 from None
+        finally:
+            self._rbac_one_object = previous
 
     def check_object_permissions(self, request, obj):
         """

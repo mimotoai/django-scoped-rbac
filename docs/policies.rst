@@ -222,11 +222,17 @@ only grant is conditional. Unless the list is unrestricted, objects stored in
 ``to_cel()`` (returning the fields conditions read): evaluating a condition on a
 model instance without it raises ``TypeError``.
 
-A GET or HEAD of one object (the view's lookup keyword is in the URL) is narrowed
-by context only: to the contexts that may grant the permission, outright or by a
-condition, or not at all where a condition applies in every context. No condition
-is evaluated per row; the object check then decides the object's condition once,
-and an object it denies is a 404 like a missing one. Filtering for GET and HEAD
+Only the lookup of one object in ``AccessControlledAPIView.get_object`` (as in
+``retrieve``) is narrowed by context only: to the contexts that may grant the
+permission, outright or by a condition, or not at all where a condition applies in
+every context. No condition is evaluated per row; the object check then decides the
+object's condition once, and an object it denies is a 404 like a missing one. Every
+other GET or HEAD queryset ``RbacFilter`` filters is filtered per object as a list
+is, including a list whose URL has a keyword named like the lookup (e.g.
+``groups/<pk>/things/``) and a detail action that lists objects with
+``filter_queryset``. A view that does not subclass ``AccessControlledAPIView``, or
+overrides ``get_object`` without calling ``super()``, also filters its lookup per
+object, which is slower but fails closed. Filtering for GET and HEAD
 uses the ``rbac_context`` column, so for a model whose ``rbac_contexts`` differ
 from that column a GET may answer 404 where a write is decided on
 ``rbac_contexts``.

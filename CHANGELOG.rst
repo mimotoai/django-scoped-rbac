@@ -60,9 +60,11 @@ Unreleased
   candidates, one evaluation each) for which a condition grants it, with the object
   as the resource, in one queryset, so pagination and ``count`` are correct.
   Unless the list is unrestricted, objects stored in ``__SOME_CONTEXT__`` are not
-  listed. A GET or HEAD of one object is narrowed by context only
-  (``access.scope_by_context``); its condition is decided once, by the object
-  check, not per row.
+  listed. Only ``get_object`` lookups (``AccessControlledAPIView.get_object``) use
+  the context-only scope (``access.scope_by_context``); the object's condition is
+  decided once, by the object check, not per row. Every other GET or HEAD queryset
+  is filtered per object, including a list whose URL has a keyword named like the
+  lookup and a detail action that lists objects with ``filter_queryset``.
   Migration: a model listed under a field-conditional grant must define
   ``to_cel()`` (returning the fields the conditions read), as object checks already
   require; without it the list raises ``TypeError``.
