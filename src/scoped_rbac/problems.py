@@ -10,6 +10,7 @@ from scrudful._adapter import reason_phrase
 from scrudful.conditional import ConditionalResult
 from scrudful.entity import Entity
 from scrudful.problem import PROBLEM_JSON, problem_details
+from scrudful.utils import join_links, link_content
 
 from . import access
 from .conf import uniform_errors_enabled
@@ -18,9 +19,11 @@ __all__ = [
     "PROBLEM_JSON",
     "PROBLEM_SCHEMA",
     "PROBLEM_CONTEXT",
+    "PROBLEM_LINKS",
     "VALIDATION_MESSAGES",
     "problem_entity",
     "problem",
+    "error_problem",
     "from_access_error",
     "validation_problem",
     "drf_error_code",
@@ -31,6 +34,14 @@ __all__ = [
 
 PROBLEM_SCHEMA = "https://w3id.org/semantic-http/0.1/problem-details.schema.json"
 PROBLEM_CONTEXT = "https://w3id.org/semantic-http/0.1/problem-details.context.jsonld"
+
+#: The Link field value of a problem details response, as scrudful sends it.
+PROBLEM_LINKS = join_links(
+    link_content(PROBLEM_SCHEMA, "describedby", "application/schema+json"),
+    link_content(
+        PROBLEM_CONTEXT, "http://www.w3.org/ns/json-ld#context", "application/ld+json"
+    ),
+)
 
 #: The message for each canonical validation code (scoped-rbac's own wording).
 VALIDATION_MESSAGES = {
@@ -67,6 +78,32 @@ def problem(
         "code": code,
         **extensions,
     }
+
+
+def error_problem(
+    status: int, *, code: str | None = None, detail: str | None = None
+) -> dict:
+    """
+    The problem details of a framework error (DRF's exceptions, ninja's errors),
+    worded the same in both front ends:
+
+    - 401 ``not_authenticated``, 405 ``method_not_allowed`` and a `code` of
+      ``parse_error``: the reason phrase is the ``detail``;
+    - 404 ``not_found`` and 403 (`code`, else ``permission_denied``): `detail`,
+      the exception's message (e.g. ``"Not found."``, ``"Invalid page."``);
+    - any other status: `code` (else ``"error"``) and `detail`.
+    """
+    if status == 401:
+        return problem(401, code="not_authenticated")
+    if status == 405:
+        return problem(405, code="method_not_allowed")
+    if code == "parse_error":
+        return problem(status, code=code)
+    if status == 404:
+        return problem(404, code="not_found", detail=detail)
+    if status == 403:
+        return problem(403, code=code or "permission_denied", detail=detail)
+    return problem(status, code=code or "error", detail=detail)
 
 
 _ACCESS_ERROR_STATUSES = {

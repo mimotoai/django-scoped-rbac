@@ -38,7 +38,6 @@ from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
 from scrudful.rest_framework import ScrudfulPagination, scrudful, scrudful_viewset
 from scrudful.rest_framework import exception_handler as scrudful_exception_handler
-from scrudful.utils import join_links, link_content
 
 from . import access, problems, semantic
 from .filters import RbacFilter
@@ -128,14 +127,7 @@ def _page_parameter_error(raw, maximum):
 # Problem details (RFC 9457): the DRF exception handler and the viewsets' Meta.
 
 #: The Link field value of a problem details response, as scrudful sends it.
-PROBLEM_LINKS = join_links(
-    link_content(problems.PROBLEM_SCHEMA, "describedby", "application/schema+json"),
-    link_content(
-        problems.PROBLEM_CONTEXT,
-        "http://www.w3.org/ns/json-ld#context",
-        "application/ld+json",
-    ),
-)
+PROBLEM_LINKS = problems.PROBLEM_LINKS
 
 # A non-field ValidationError with one of these codes is the access core's
 # ReservedContext / PrimaryKeyChanged: a plain problem with that code.
@@ -199,17 +191,18 @@ def _problem_for(exc, response):
                 400, code=detail[0].code, detail=str(detail[0])
             )
         return 400, problems.validation_problem(_validation_errors(detail))
+    # The wording of these is shared with the ninja front end.
     if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
-        return 401, problems.problem(401, code="not_authenticated")
+        return 401, problems.error_problem(401)
     if isinstance(exc, MethodNotAllowed):
-        return 405, problems.problem(405, code="method_not_allowed")
+        return 405, problems.error_problem(405)
     if isinstance(exc, ParseError):
-        return 400, problems.problem(400, code="parse_error")
+        return 400, problems.error_problem(400, code="parse_error")
     if isinstance(exc, (NotFound, Http404)):
-        return 404, problems.problem(404, code="not_found", detail=_detail(response))
+        return 404, problems.error_problem(404, detail=_detail(response))
     if isinstance(exc, (PermissionDenied, DjangoPermissionDenied)):
         code = _code(exc, "permission_denied")
-        return 403, problems.problem(403, code=code, detail=_detail(response))
+        return 403, problems.error_problem(403, code=code, detail=_detail(response))
     status_code = response.status_code
     return status_code, problems.problem(
         status_code, code=_code(exc, "error"), detail=_detail(response)

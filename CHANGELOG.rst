@@ -9,6 +9,33 @@ Unreleased
 
 **Added:**
 
+* ``scoped_rbac.ninja``: building blocks for django-ninja operations decorated
+  with ``scrudful.ninja``, over the access core, in the DRF front end's order of
+  checks (``pip install 'django-scoped-rbac[ninja]'``; DRF is not needed).
+  ``rbac_load(model, iri, ...)`` is an item operation's ``load`` (request-level
+  check, in the body's contexts for a PUT; lookup, scoped by context for GET and
+  HEAD; object check: 403 or 404 as in DRF); ``authorized_list(request,
+  queryset, iri)`` is a list handler's queryset; ``authorize_write(request, iri,
+  contexts, resource=None)`` authorizes a body's contexts; ``save_checked(request,
+  iri, *, instance, save, ...)`` saves in a transaction and re-checks the saved
+  object (reserved context, primary key change, a move to a forbidden context),
+  rolling back on failure; ``install_error_handlers(api)`` answers errors as the
+  DRF front end's problem details (validation errors are 400 with ``errors`` keyed
+  by dotted field path and the canonical codes, not ninja's 422), or, with
+  ``UNIFORM_ERRORS`` off for ``"ninja"``, maps only the access errors to ninja's
+  ``{"detail": ...}``; ``resolve_user(request)`` picks the user to authorize. Also
+  ``request_content`` and ``default_contexts_from``.
+
+* The ``SCOPED_RBAC["NINJA_USER"]`` setting: a callable ``(request) -> User`` (or
+  its dotted path) giving the user the ninja building blocks authorize, e.g. from
+  ``request.auth``. Without it, ``request.auth`` is used when a ninja auth class
+  authenticated a user, else Django's ``request.user``.
+
+* ``problems.error_problem(status, *, code=None, detail=None)``, the wording of
+  framework errors shared by both front ends (the reason phrase for 401, 405 and
+  ``parse_error``; the exception's message for 403 and 404), and
+  ``problems.PROBLEM_LINKS``. ``rest.PROBLEM_LINKS`` is now the same value.
+
 * ``scoped_rbac.access``: the order of authorization checks, shared by the front
   ends. ``authorize_request(request, permission, contexts, resource=None, *,
   list_request)`` is the request-level check (an undetermined decision passes only

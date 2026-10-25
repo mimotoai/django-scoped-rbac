@@ -10,6 +10,7 @@ DEFAULTS = {
     "UNIFORM_ERRORS": True,
     "USER_IRI": "scoped_rbac.iris.default_user_iri",
     "USER_FROM_IRI": "scoped_rbac.iris.default_user_from_iri",
+    "NINJA_USER": None,
 }
 
 
@@ -132,6 +133,14 @@ def user_from_iri_hook():
     callable or the dotted path of one. The default parses
     ``urn:scoped-rbac:user:<pk>``. Set it together with ``USER_IRI``."""
     return scoped_rbac_settings().hook("USER_FROM_IRI")
+
+
+def ninja_user_hook():
+    """The function ``(request) -> User`` by which the ninja front end resolves the
+    request's user (e.g. from ``request.auth``): ``SCOPED_RBAC["NINJA_USER"]``, a
+    callable or the dotted path of one, or ``None`` (the default; see
+    :func:`scoped_rbac.ninja.resolve_user`)."""
+    return scoped_rbac_settings().hook("NINJA_USER")
 
 
 class Settings:

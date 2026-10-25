@@ -52,3 +52,15 @@ def test_drf_modules_import_without_ninja():
 def test_metadata_declares_extras():
     extras = metadata("django-scoped-rbac").get_all("Provides-Extra")
     assert {"drf", "ninja"} <= set(extras)
+
+
+def test_ninja_imports_without_drf():
+    result = run(["rest_framework"], "import scoped_rbac.ninja")
+    assert result.returncode == 0, result.stderr
+
+
+def test_ninja_needs_ninja_with_a_helpful_error():
+    result = run(["ninja"], "import scoped_rbac.ninja")
+    assert result.returncode != 0
+    assert "ImportError" in result.stderr
+    assert "django-scoped-rbac[ninja]" in result.stderr
