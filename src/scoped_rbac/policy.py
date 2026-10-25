@@ -778,8 +778,12 @@ def _warn_deprecated(name):
 def _merged(policies, merges=None):
     """The merge of `policies`, in order: the same as merging them one by one,
     but in one pass. `merges` holds the merges made so far in this pass, by the
-    ids of their nodes, so that the same nodes merged under many keys (e.g. the
-    same roles assigned in many contexts) are merged once."""
+    ids of their nodes in order, so that the same nodes merged in the same order
+    under many keys are merged once: e.g. the same roles assigned in many
+    contexts, which ``policy_for`` puts in role order. (The order matters, since
+    it is the order of the conditions. So the same nodes in a different order
+    under each key, as ``build_policy`` may be given, are merged once per order:
+    an accepted cost.)"""
     if merges is None:
         merges = {}
     nodes = [as_node(p) for p in policies]

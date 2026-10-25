@@ -91,6 +91,11 @@ new *Policies* documentation page.
   policy), which 0.9.2 filtered to no contexts: it is the same as ``false``.
 * Merged conditions are kept in merge order, which can change the order in which
   conditions are evaluated and listed.
+* ``policy_for`` merges a user's role assignments in role order (by the role's
+  primary key, then the assignment's), so the conditions of several roles in one
+  context are evaluated, and listed in ``/policy``, in that order; before, they
+  followed the order in which the database returned the assignments, which is
+  unspecified. (So the same roles in many contexts are also merged once.)
 * ``to_json`` of a policy other than ``RootPolicy`` gives the node's form
   (``true``, ``false`` or ``{"children": ..., "conditions": [...]}``), and that of
   an ``Expression`` or ``Operator`` its condition object

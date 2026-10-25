@@ -76,9 +76,13 @@ def _build_policy_for(request):
     defaults = [policy_for_authenticated()]
     if request.user.is_staff:
         defaults.append(policy_for_staff())
-    role_assignments = RoleAssignment.objects.filter(
-        user=request.user
-    ).prefetch_related("role")
+    # In role order (then assignment order), not the database's unspecified one:
+    # so the same roles reach each context in the same order, and are merged once.
+    role_assignments = (
+        RoleAssignment.objects.filter(user=request.user)
+        .order_by("role_id", "pk")
+        .prefetch_related("role")
+    )
     policy_by_role = dict()
     assignments = []
     for role_assignment in role_assignments.all():

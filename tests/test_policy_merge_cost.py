@@ -169,6 +169,57 @@ def test_a_role_assigned_many_times_is_read_once_in_policy_for(counted, user, rf
     assert large <= 2 * small, (small, large)
 
 
+@pytest.mark.django_db
+def test_roles_assigned_in_different_orders_are_merged_once_in_policy_for(
+    counted, user, rf
+):
+    """The same roles, assigned (created) in a different order in each context,
+    are merged once: policy_for puts a user's assignments in role order."""
+    roles = [
+        make_role({"http.GET": [{"T": f"a == {i + 1000 * j}"} for i in range(100)]})
+        for j in range(4)
+    ]
+    orders = list(itertools.permutations(roles))  # 24
+
+    def looked_up(contexts):
+        user.roleassignment_set.all().delete()
+        for c in range(contexts):
+            for role in orders[c]:
+                assign(user, role, f"c{c}")
+        request = rf.get("/")
+        request.user = user
+        return counts_for(counted, lambda: policy_for(request))["identity"]
+
+    looked_up(0)  # Resolves (and caches) the settings defaults.
+    small = looked_up(4)
+    large = looked_up(24)
+
+    assert large <= 2 * small, (small, large)
+
+
+@pytest.mark.django_db
+def test_a_users_policy_does_not_depend_on_the_order_of_assignment(
+    django_user_model, rf
+):
+    roles = [make_role({"http.GET": [{"T": f"a == {j}"}]}) for j in range(4)]
+
+    def policy_of(name, order):
+        user = django_user_model.objects.create(username=name)
+        for j in order:
+            assign(user, roles[j], "c")
+        request = rf.get("/")
+        request.user = user
+        return policy_for(request).to_json()
+
+    in_order = policy_of("first", [0, 1, 2, 3])
+
+    assert [c["condition"] for c in in_order["c"]["http.GET"]["T"]["conditions"]] == [
+        f"a == {j}" for j in range(4)
+    ]
+    for i, order in enumerate([[3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]]):
+        assert policy_of(f"other{i}", order) == in_order, order
+
+
 def test_merging_the_same_node_again_reads_it_once(counted):
     role = big_role(200)
 
@@ -650,6 +701,9 @@ def test_a_deep_and_wide_role_fails_fast_in_policy_for(user, monkeypatch, rf):
         assignments = [SimpleNamespace(role=role, rbac_context="c1")]
 
         class Assignments(list):
+            def order_by(self, *fields):
+                return self
+
             def prefetch_related(self, *names):
                 return self
 

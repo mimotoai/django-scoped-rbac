@@ -8,7 +8,9 @@ A user's policy says which *permissions* (an action IRI and a resource type IRI)
 hold in which *contexts*, optionally only when *conditions* on the resource hold. It
 is merged from the ``SCOPED_RBAC`` settings defaults and the user's role assignments
 (each role's definition applies in the context of the assignment, and also in the
-special context ``__SOME_CONTEXT__`` used for list and create checks).
+special context ``__SOME_CONTEXT__`` used for list and create checks), in that
+order: the defaults, then the assignments in role order (by the role's primary key,
+then the assignment's). Conditions keep that order.
 
 
 Policy JSON
