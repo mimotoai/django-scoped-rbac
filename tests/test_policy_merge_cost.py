@@ -46,6 +46,7 @@ from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
 from .deadline import deadline
 from .helpers import assign, make_role
+from .sizes import WIDE
 from .test_policy_merge_properties import POLICIES as POOL
 from .test_policy_merge_properties import TRIPLE_POLICIES
 
@@ -201,7 +202,7 @@ def test_roles_assigned_in_different_orders_are_merged_once_in_policy_for(
 def test_a_users_policy_does_not_depend_on_the_order_of_assignment(
     django_user_model, rf
 ):
-    roles = [make_role({"http.GET": [{"T": f"a == {j}"}]}) for j in range(4)]
+    roles = [make_role({"http.GET": [{"T": f"a == {j}"}]}) for j in range(WIDE)]
 
     def policy_of(name, order):
         user = django_user_model.objects.create(username=name)
@@ -211,13 +212,61 @@ def test_a_users_policy_does_not_depend_on_the_order_of_assignment(
         request.user = user
         return policy_for(request).to_json()
 
-    in_order = policy_of("first", [0, 1, 2, 3])
+    in_order = policy_of("first", range(WIDE))
 
     assert [c["condition"] for c in in_order["c"]["http.GET"]["T"]["conditions"]] == [
-        f"a == {j}" for j in range(4)
+        f"a == {j}" for j in range(WIDE)
     ]
-    for i, order in enumerate([[3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]]):
+    rng = random.Random(0)
+    for i in range(3):
+        order = rng.sample(range(WIDE), WIDE)
         assert policy_of(f"other{i}", order) == in_order, order
+
+
+@pytest.mark.django_db
+def test_some_context_has_the_conditions_of_all_contexts_in_role_order(user, rf):
+    """Not by context: each role here is in a context that sorts before those of
+    the roles made before it."""
+    for j in range(WIDE):
+        role = make_role({"http.GET": [{"T": f"a == {j}"}]})
+        assign(user, role, f"c{WIDE - j:03}")
+    request = rf.get("/")
+    request.user = user
+
+    leaf = policy_for(request).to_json()[SOME_CONTEXT]["http.GET"]["T"]
+
+    assert [c["condition"] for c in leaf["conditions"]] == [
+        f"a == {j}" for j in range(WIDE)
+    ]
+
+
+@pytest.mark.django_db
+def test_the_defaults_come_before_the_staff_defaults_and_the_roles(
+    monkeypatch, django_user_model, rf
+):
+    from .test_role_merging import overridden_defaults
+
+    defaults = overridden_defaults(
+        monkeypatch,
+        POLICY_FOR_AUTHENTICATED={"c": {"GET": {"T": "a == 1"}}},
+        POLICY_FOR_STAFF={"c": {"GET": {"T": "a == 2"}}},
+    )
+    next(defaults)
+    try:
+        staff = django_user_model.objects.create(username="staff", is_staff=True)
+        assign(staff, make_role({"GET": [{"T": "a == 3"}]}), "c")
+        request = rf.get("/")
+        request.user = staff
+
+        leaf = policy_for(request).to_json()["c"]["GET"]["T"]
+    finally:
+        next(defaults, None)
+
+    assert [c["condition"] for c in leaf["conditions"]] == [
+        "a == 1",
+        "a == 2",
+        "a == 3",
+    ]
 
 
 def test_merging_the_same_node_again_reads_it_once(counted):
@@ -403,6 +452,34 @@ def test_build_policy_of_reused_roles_is_masters_sequential_build(seed):
     defaults = [random_default(rng) for _ in range(rng.randint(0, 1))]
 
     assert_same_build(defaults, assignments)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_build_policy_of_many_reused_roles_is_masters_sequential_build(seed):
+    """Like the test above, with more roles in each context than any small
+    cut-off: each context has nearly the same WIDE roles, in nearly the same
+    order, with one moved, swapped or replaced somewhere."""
+    rng = random.Random(seed)
+    roles = [
+        policy_from_json({"GET": {"T": {"condition": f"a == {i}"}}})
+        for i in range(WIDE + 5)
+    ]
+    roles += [policy_from_json({"DELETE": ["T"]}), policy_from_json({"PUT": ["T"]})]
+    base = rng.sample(roles, WIDE)
+    assignments = []
+    for context in ["a", "b", "c", "d", policy.ANY]:
+        order = list(base)
+        i, j = rng.randrange(WIDE), rng.randrange(WIDE)
+        change = rng.choice(["swap", "replace", "move"])
+        if change == "swap":
+            order[i], order[j] = order[j], order[i]
+        elif change == "replace":
+            order[i] = rng.choice(roles)
+        else:
+            order.insert(j, order.pop(i))
+        assignments += [(role, context) for role in order]
+
+    assert_same_build([], assignments)
 
 
 def test_lists_of_nodes_that_differ_only_in_the_middle_are_merged_apart():
@@ -734,7 +811,7 @@ def atoms(result):
 def test_the_wide_cases_keep_every_item(case):
     """The cases timed and counted make what they should, with every item (more
     than the 8 of a mutant keeping only the first 8 items)."""
-    n = 70
+    n = WIDE
     build = (WORK.get(case) or TIMED[case])(n)
     found = atoms(build())
 

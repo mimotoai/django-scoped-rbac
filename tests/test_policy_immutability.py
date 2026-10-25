@@ -276,16 +276,19 @@ def test_a_mapping_cannot_hide_a_key_from_the_check():
         PolicyNode(children=Sneaky({"ok": policy.POLICY_TRUE, 1: policy.POLICY_TRUE}))
 
 
-@pytest.mark.parametrize("safe_first", [False, True])
-def test_every_key_of_a_set_is_checked(safe_first):
-    """Before a dict keeps only the first of keys that are equal."""
+@pytest.mark.parametrize("where", ["first", "middle", "last"])
+def test_every_key_of_a_set_is_checked(where):
+    """Before a dict keeps only the first of keys that are equal; also after many
+    good ones."""
     import warnings
 
     from django.utils.safestring import SafeString
 
-    keys = ["a1", SafeString("a1"), "a1"]
-    if safe_first:
-        keys = keys[1:] + keys[:1]
+    from .sizes import WIDE
+
+    good = [f"a{i}" for i in range(WIDE)]
+    at = {"first": 0, "middle": 1, "last": WIDE}[where]
+    keys = good[:at] + [SafeString("a1")] + good[at:]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         with pytest.raises(TypeError, match="key"):

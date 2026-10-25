@@ -231,10 +231,13 @@ def test_get_contexts_for_a_condition_role_assigned_in_any_context(user, rf):
 
 
 def test_get_contexts_for_lists_every_named_context():
-    root = RootPolicy()
-    sum_policies(root, policy_from_json({"c1": True, "c2": {"GET": ["Thing"]}}))
+    from .sizes import WIDE
 
-    assert root.get_contexts_for(GET_THING) == ["c1", "c2", SOME_CONTEXT]
+    root = RootPolicy()
+    contexts = {f"c{i}": True if i % 2 else {"GET": ["Thing"]} for i in range(WIDE)}
+    sum_policies(root, policy_from_json(contexts))
+
+    assert root.get_contexts_for(GET_THING) == [*contexts, SOME_CONTEXT]
 
 
 def test_get_contexts_for_a_round_tripped_policy_may_be_stricter():
