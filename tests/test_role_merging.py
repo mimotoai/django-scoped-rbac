@@ -129,7 +129,9 @@ def context_condition_for_authenticated(monkeypatch):
         monkeypatch, POLICY_FOR_AUTHENTICATED={"condition": "false"}
     )
     for _ in defaults:
-        assert policy_for_authenticated().to_json() == "false"
+        assert policy_for_authenticated().to_json() == {
+            "conditions": [{"condition": "false"}]
+        }
         yield
     assert policy_for_authenticated().to_json() is False
 
@@ -248,3 +250,54 @@ def test_merging_roles_does_not_change_conditional_default_policies(
             )
         )
     ]
+
+
+@pytest.mark.django_db
+def test_the_staff_default_applies_to_staff_only(django_user_model):
+    staff = django_user_model.objects.create(username="staff", is_staff=True)
+    plain = django_user_model.objects.create(username="plain")
+    # Granted by tests.policy.policy_for_staff only.
+    staff_only = get("rbac.ExampleAccessControlledModel/list")
+
+    assert policy_for_user(staff).should_allow(staff_only, DEFAULT_CONTEXT)
+    assert policy_for_user(staff).should_allow(staff_only, SOME_CONTEXT)
+    for rbac_context in (DEFAULT_CONTEXT, SOME_CONTEXT):
+        assert not policy_for_user(plain).should_allow(staff_only, rbac_context)
+
+
+@pytest.mark.django_db
+def test_an_any_context_default_applies_first_in_some_context(
+    monkeypatch, django_user_model
+):
+    """As in 0.9.2, a default's grants in "*" are also granted in SOME_CONTEXT, so
+    a default that allows everything there allows before any role's condition is
+    evaluated (here one that raises without a resource)."""
+    operators = {
+        **settings.SCOPED_RBAC["OPERATORS"],
+        "owner_is": lambda resource, configuration: (
+            resource["owner"] == configuration["owner"]
+        ),
+    }
+    defaults = overridden_defaults(
+        monkeypatch, POLICY_FOR_STAFF={"*": True}, OPERATORS=operators
+    )
+    next(defaults)
+    try:
+        staff = django_user_model.objects.create(username="staff", is_staff=True)
+        grant(
+            staff,
+            {
+                "http.GET": {
+                    "app.Doc": {"condition": {"operator": "owner_is", "owner": 7}}
+                }
+            },
+            "team-a",
+        )
+
+        policy = policy_for_user(staff)
+
+        assert policy.should_allow(get("app.Doc"), SOME_CONTEXT) is True
+        assert policy.should_allow(get("app.Doc"), "team-b") is True
+        assert policy.policy.children[SOME_CONTEXT].allow_all
+    finally:
+        next(defaults, None)

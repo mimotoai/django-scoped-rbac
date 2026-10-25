@@ -9,19 +9,39 @@ NOT_ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_FALSE)
 ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_TRUE)
 
 
+def _default_policies(default_policy):
+    """The policies a settings default adds: itself, and the grants under each of
+    its contexts (including "*", any context) in `SOME_CONTEXT`, as 0.9.2 did. A
+    top-level condition or allow-all is not copied: it already applies there."""
+    yield default_policy
+    for p in policy.as_node(default_policy).children.values():
+        yield policy.PolicyNode(children={SOME_CONTEXT: p})
+
+
+def _assignment_policies(role_policy, context):
+    """The policies a role assignment adds: the role's in its context and in
+    `SOME_CONTEXT`."""
+    yield policy.PolicyNode(children={context: role_policy})
+    yield policy.PolicyNode(children={SOME_CONTEXT: role_policy})
+
+
 def sum_policies(total_policy, additional_policy):
     """Add the `additional_policy` to the `total_policy` and also cache the permissions
     granted by `additional_policy` as also granted in `SOME_CONTEXT`.
     """
-    total_policy.add_policy(additional_policy)
-    if isinstance(additional_policy, policy.PolicyDict):
-        policy_dict = additional_policy
-    elif isinstance(additional_policy, policy.CompoundPolicy):
-        policy_dict = additional_policy.policy_dict
-    else:
-        policy_dict = policy.PolicyDict({})
-    for context, p in policy_dict.policies.items():
-        total_policy.add_policy_for_context(p, SOME_CONTEXT)
+    total_policy.add_policies(_default_policies(additional_policy))
+
+
+def build_policy(defaults, assignments):
+    """The `RootPolicy` of settings `defaults` (as :func:`sum_policies` adds them)
+    and role `assignments` ((role policy, context) pairs, each also granted in
+    `SOME_CONTEXT`), merged in that order in one pass."""
+    policies = []
+    for default_policy in defaults:
+        policies.extend(_default_policies(default_policy))
+    for role_policy, context in assignments:
+        policies.extend(_assignment_policies(role_policy, context))
+    return policy.RootPolicy().add_policies(policies)
 
 
 _POLICY_CACHE_ATTR = "_scoped_rbac_policy"
@@ -51,27 +71,26 @@ def policy_for(request):
 def _build_policy_for(request):
     if request.user.is_superuser:
         return ALLOWED
-    total_policy = policy.RootPolicy()
     if request.user is None or request.user.is_anonymous:
-        sum_policies(total_policy, policy_for_unauthenticated())
-    else:
-        sum_policies(total_policy, policy_for_authenticated())
-        if request.user.is_staff:
-            sum_policies(total_policy, policy_for_staff())
-        role_assignments = RoleAssignment.objects.filter(
-            user=request.user
-        ).prefetch_related("role")
-        policy_by_role = dict()
-        for role_assignment in role_assignments.all():
-            role = role_assignment.role
-            if role not in policy_by_role:
-                policy_by_role[role] = role.as_policy
-            policy_for_role = policy_by_role[role]
-            total_policy.add_policy_for_context(
-                policy_for_role, role_assignment.rbac_context
-            )
-            total_policy.add_policy_for_context(policy_for_role, SOME_CONTEXT)
-    return total_policy
+        return build_policy([policy_for_unauthenticated()], [])
+    defaults = [policy_for_authenticated()]
+    if request.user.is_staff:
+        defaults.append(policy_for_staff())
+    # In role order (then assignment order), not the database's unspecified one:
+    # so the same roles reach each context in the same order, and are merged once.
+    role_assignments = (
+        RoleAssignment.objects.filter(user=request.user)
+        .order_by("role_id", "pk")
+        .prefetch_related("role")
+    )
+    policy_by_role = dict()
+    assignments = []
+    for role_assignment in role_assignments.all():
+        role = role_assignment.role
+        if role not in policy_by_role:
+            policy_by_role[role] = role.as_policy
+        assignments.append((policy_by_role[role], role_assignment.rbac_context))
+    return build_policy(defaults, assignments)
 
 
 def http_action_iri_for(request):

@@ -1,0 +1,342 @@
+.. _Policies:
+
+********
+Policies
+********
+
+A user's policy says which *permissions* (an action IRI and a resource type IRI) they
+hold in which *contexts*, optionally only when *conditions* on the resource hold. It
+is merged from the ``SCOPED_RBAC`` settings defaults and the user's role assignments
+(each role's definition applies in the context of the assignment, and also in the
+special context ``__SOME_CONTEXT__`` used for list and create checks), in that
+order: the defaults, then the assignments in role order (by the role's primary key,
+then the assignment's). Conditions keep that order.
+
+
+Policy JSON
+===========
+
+Role definitions and settings defaults are written in the policy JSON grammar. A
+role definition starts at the action level; a settings default starts one level
+higher, at the context level. At the top level of either, and in a key's value:
+
+- ``true`` allows everything below it, and ``false`` nothing.
+- A string, or a list of strings, names the keys under which everything is allowed,
+  e.g. ``["http.GET", "http.PUT"]``.
+- An object maps keys to the policy below them, e.g.
+  ``{"http.GET": ["app.Thing"], "http.PUT": true}``.
+- A list may also contain ``{"<key>": <condition>}`` items, which allow the key
+  when the condition holds, e.g. ``[{"http.DELETE": "status == 'draft'"}]``. The
+  item's value is a CEL string or a condition object (below).
+
+A *condition* is a CEL expression string, or an operator configuration such as
+``{"operator": "is_allowed_transition", "field": "status"}``. It is mostly written
+as a *condition object*, ``{"condition": <condition>}``, which allows when the
+condition holds, whatever the remaining keys. A CEL string may also be written as
+it is as a list item's value, and three levels down in a settings default; an
+operator configuration, in a list two levels down (see the table below). An
+operator configuration written as it is anywhere else is not a condition: as a list
+item's value, for example, it is an invalid condition (see below), which raises
+when evaluated.
+
+Where conditions go
+-------------------
+
+The grammar counts levels from the top of the definition, so a value means
+different things at different levels, and a role definition and a settings default
+(which has one more level above) differ. In particular, a condition object is read
+as one only at the top, as a list item's value, and two levels below the top.
+Anywhere else it is read as something else, without an error, except in a list two
+levels down, where it raises an error when the policy is read (see below the
+table):
+
+.. list-table::
+   :widths: 22 39 39
+   :header-rows: 1
+
+   * - Level
+     - Role definition
+     - Settings default
+   * - Top
+     - Keys are actions. A condition object applies to every action and resource
+       type.
+     - Keys are contexts. A condition object applies to every request.
+   * - In a key's value
+     - Keys are resource types. ``{"condition": ...}`` names a resource type
+       ``"condition"``. Give the action a condition with a list item at the top,
+       ``[{"http.GET": "<CEL>"}]``.
+     - Keys are actions. ``{"condition": ...}`` names an action ``"condition"``.
+       Give the context a condition with a list item at the top,
+       ``[{"ctx": "<CEL>"}]``.
+   * - Two levels down
+     - The resource type's grant: ``true``, ``false``, a condition object, or a
+       list of operator configurations as they are (each a condition), e.g.
+       ``{"http.GET": {"app.Thing": [{"operator": ...}]}}``. A string in the list,
+       or a string or other object instead of the list, names keys below the
+       resource type, which no request reaches, so it grants nothing.
+     - The action's grant: ``true``, ``false``, a resource type name (e.g.
+       ``{"ctx": {"http.GET": "app.Thing"}}`` allows ``app.Thing``), a condition
+       object (a condition on the action, for every resource type), an object
+       mapping resource types to their grant (three levels down), or a list of
+       resource type names and operator configurations as they are (each a
+       condition on the action, for every resource type), e.g.
+       ``{"ctx": {"http.GET": [{"operator": ...}]}}``.
+   * - Three levels down
+     - Not reached by requests.
+     - The resource type's grant: ``true``, ``false`` or a CEL string, which is a
+       condition. A condition object, or any other value, is an invalid
+       condition: evaluating it raises an error.
+
+Two levels down, a list item that is an object without ``"operator"`` (such as
+``{"<key>": <condition>}`` or a condition object) raises an error when the policy
+is read, e.g. the role ``{"http.GET": {"app.Thing": [{"condition": "a == 3"}]}}``.
+
+For example, the same grant, a condition on ``http.PUT`` of ``app.Thing``:
+
+.. code-block:: python
+
+   # Role definition
+   {"http.PUT": {"app.Thing": {"condition": "status == 'draft'"}}}
+   {"http.PUT": [{"app.Thing": "status == 'draft'"}]}
+   # Settings default, in the context "ctx"
+   {"ctx": {"http.PUT": {"app.Thing": "status == 'draft'"}}}
+
+Messages
+--------
+
+A condition object may carry a ``"message"`` string describing the condition, for
+example for a client to show when it is not met (a message that is not a string is
+ignored):
+
+.. code-block:: json
+
+   {
+     "http.PUT": {
+       "app.Thing": {"condition": "status == 'draft'", "message": "Only drafts can be edited"}
+     }
+   }
+
+The value of an item in the list form may be such an object too:
+``[{"http.DELETE": {"condition": "status == 'draft'", "message": "..."}}]``; only an
+object with exactly these keys counts as one. The same condition with a different
+message is a different condition, as are operator configurations whose values differ
+in JSON type (``true`` is not ``1``). Configurations that differ only in the order
+of their keys, or in numbers that are equal (``1`` and ``1.0``), are the same
+condition, so an operator must not depend on the order of its configuration's keys,
+and must treat its numbers by value.
+
+JSON values only
+----------------
+
+Policies are portable, and JSON is their serialisation format: the server and a
+client must see the same policy. So a condition may hold only JSON values: a CEL
+expression, operator configuration or message given in Python (for example in a
+``SCOPED_RBAC`` settings default built with ``Operator(...)``) must be made of
+dicts with ``str`` keys, lists, ``str``, ``int``, finite ``float``, ``bool`` and
+``None``, of exactly those types. Tuples are stored as lists. Anything else, such as
+``bytes``, a ``Decimal``, a ``datetime``, a set, an enum member, a ``str`` subclass
+or a lazy translation string, raises ``TypeError`` when the condition is made; the
+message names the offending value's place.
+
+Numbers follow I-JSON (RFC 7493), so that they mean the same in JavaScript: a
+number must be within ±(2**53 − 1) however it is written (``9007199254740992``,
+``9007199254740992.0`` and ``1e16`` are all rejected; every ``float`` outside that
+range is integral), and an integral ``float`` within it is stored as an ``int``
+(``1.0`` as ``1``, ``-0.0`` as ``0``). Condition values may have at most 64 levels
+of lists and objects (an operator configuration being the first). A ``float`` that
+is not finite, a number out of range, a value nested more deeply, or a value that
+contains itself raises ``ValueError``. A value shared on several paths (built in
+Python) is checked once, and a value containing itself fails as soon as it is
+reached.
+
+Strings, including keys, must not have lone surrogates (code points U+D800 to
+U+DFFF: JSON text can write one only as a ``\u`` escape, which I-JSON forbids, and
+UTF-8 cannot carry one); one raises ``ValueError``.
+
+A message must be a ``str`` (in policy JSON, a message that is not exactly a
+``str``, or has a lone surrogate, is ignored). The keys of a policy (contexts,
+actions, resource types) must be ``str`` too, or making the policy raises
+``TypeError`` (``ValueError`` for a lone surrogate), naming the key's place in
+policy JSON. Policy JSON's keys are checked as it is parsed (its structure has a
+fixed depth), and a condition value only to the 64-level limit, so a role whose
+condition value is nested more deeply, or contains itself, fails at once. The
+other keys of a condition object that policy JSON ignores (at the top level and
+two levels below it, which is under a resource type in a role definition and under
+an action in a settings default; issue #17) are not checked.
+
+Conditions cannot be changed once made: their attributes cannot be assigned, and
+everything that reads a condition's value (its ``expression`` or
+``configuration``, ``to_json``, ``explain``, and the operator function, which is
+called with the configuration) gets a fresh copy, so changing what it gets changes
+no condition. Policies and conditions have no instance ``__dict__`` (only slots),
+so nothing can be stored in one to override their values or methods, and
+``__init__`` cannot be run again on one that has been made. Out of scope:
+``object.__setattr__`` on a policy's slots, reaching a node's children dict
+through CPython internals (such as rich comparison of its read-only mapping or
+``gc.get_referents``), and assigning ``RootPolicy.policy`` (a ``RootPolicy`` is a
+user's mutable, per-request accumulator).
+
+Subclasses of ``Expression`` and ``Operator`` are host implementations, like the
+operator functions registered in settings: ``/policy`` carries only their base
+condition (the CEL text, or the operator name and configuration), so a client
+evaluates the base condition, not the subclass's own behaviour. The Python class
+is part of a condition's identity, so merging never drops a subclass for its base
+condition.
+
+Invalid conditions
+------------------
+
+A condition the grammar does not allow, such as ``{"condition": 42}``, an operator
+configuration whose ``"operator"`` is not a string, or an object in the list form
+that is not a condition object, is kept as an *invalid* condition. Evaluating it
+raises an error; it never allows.
+
+Any key: ``"*"``
+----------------
+
+The key ``"*"`` matches any key at its level: any context in a settings default, any
+action, or any resource type. ``{"http.GET": {"*": true}}`` is the same as
+``{"http.GET": true}``, and ``{"*": ["app.Thing"]}`` allows every action on
+``app.Thing``. ``"*"`` is therefore reserved and cannot name a context, action or
+resource type, and writing an object into the context ``"*"`` is rejected (as for
+contexts starting with ``__``).
+
+A GET list is restricted to the contexts the user's policy names (all of them,
+whatever they grant; issue #5). It is not restricted when the policy allows
+everything, when it has no context entries at all (for example when it is only
+top-level conditions; issue #5), or when it grants the listed permission in any
+context (``"*"``) without conditions. Otherwise grants in any context and top-level
+conditions are ignored when filtering, so they do not widen a list that is
+restricted to named contexts. A ``"*"`` entry counts as a context entry: a policy
+whose only context entry is a conditional grant in ``"*"`` is filtered to no
+contexts.
+
+Listing and reading an object are different permissions (e.g. ``http.GET`` on
+``app.Thing/list`` and on ``app.Thing``). A grant of only the list permission in any
+context leaves lists unfiltered, so a list may include objects in contexts where
+the user may not read them one by one, as with grants in named contexts (issue
+#5).
+
+
+Evaluation
+==========
+
+Evaluating a policy for a request gives one of three decisions
+(:class:`scoped_rbac.policy.Decision`): ``ALLOWED``, ``DENIED`` or ``UNDETERMINED``.
+``UNDETERMINED`` means a condition could not be decided, for instance because there
+is no resource yet or it lacks a value the condition refers to. The server allows a
+request only when the decision is ``ALLOWED``; a client may choose to treat
+``UNDETERMINED`` as "possibly allowed", for example when deciding what to offer a
+user before a resource exists.
+
+A policy is a tree of nodes (:class:`scoped_rbac.policy.PolicyNode`). A request's
+keys are its context, action IRI and resource type IRI. Starting at the root and
+stopping at the first ``ALLOWED``:
+
+#. a node that allows everything is ``ALLOWED``;
+#. the entry for the next key is evaluated with the remaining keys, then the
+   ``"*"`` entry;
+#. the node's conditions are evaluated, in order.
+
+The decision is ``ALLOWED`` if any of these is, otherwise ``UNDETERMINED`` if any is,
+otherwise ``DENIED``.
+
+Conditions:
+
+- A CEL expression is ``ALLOWED`` when it evaluates to ``true`` and ``DENIED`` when
+  ``false``. An evaluation error (such as a missing variable, which includes any
+  variable when there is no resource) or a non-boolean result is ``UNDETERMINED``.
+  The resource's top-level members are the expression's variables.
+- An operator function is called with the resource and its configuration. A result
+  of ``None`` is ``UNDETERMINED``; otherwise a truthy result is ``ALLOWED`` and a
+  falsy one ``DENIED``. An operator can return ``None`` when it cannot tell, e.g.
+  without a resource.
+
+``RootPolicy.evaluate(permission, context, resource)`` gives the decision,
+``RootPolicy.should_allow`` is ``True`` only for ``ALLOWED``, and
+``RootPolicy.explain`` also lists each condition evaluated to reach the decision,
+with its own decision and message:
+
+.. code-block:: python
+
+   explanation = policy.explain(Permission("http.PUT", "app.Thing"), "ctx", draft)
+   explanation.to_json()
+   # {"decision": "denied",
+   #  "conditions": [{"condition": "status == 'draft'",
+   #                  "message": "Only drafts can be edited",
+   #                  "decision": "denied"}]}
+
+Merging policies (``sum_with``) is a logical OR and never changes the policies
+merged.
+
+
+Wire format
+===========
+
+``GET /policy`` returns the user's policy (``RootPolicy.to_json()``) in a format with
+exactly three levels of keys, context, action IRI and resource type IRI, for clients
+to evaluate as the server does. At each level the keys are names or ``"*"``, and a
+client unions the entry for the name with the ``"*"`` entry. A leaf (at the resource
+type level) is ``true`` or ``{"conditions": [<condition>, ...]}``, where each
+condition is written as in policy JSON, with its message if it has one.
+
+- Grants that apply whatever the remaining keys are under a chain of ``"*"`` keys:
+  a superuser's policy is ``{"*": {"*": {"*": true}}}``, and a role
+  ``[{"http.DELETE": "status == 'draft'"}]`` assigned in ``ctx`` gives
+  ``{"ctx": {"http.DELETE": {"*": {"conditions": [{"condition": "status == 'draft'"}]}}}}``.
+  Such conditions are listed after those already at the end of the chain (from the
+  node's ``"*"`` entry), as they are evaluated after them: settings defaults
+  ``[{"condition": "a == 1"}, {"*": {"*": {"*": "a == 2"}}}]`` give
+  ``{"*": {"*": {"*": {"conditions": [<a == 2>, <a == 1>]}}}}``.
+- Entries for names are not expanded with what the ``"*"`` entry at their level
+  grants: a client must union the named entry and the ``"*"`` entry at each level.
+- An invalid condition is ``{"invalid": <its value>, "kind": "cel"}`` (a CEL
+  expression that is not a string) or ``{"invalid": <the configuration>, "kind":
+  "operator"}`` (an operator whose name is not a string), with its message if it
+  has one. A client must treat evaluating one as an error, never as allowing.
+- Leaves that grant nothing, and then empty objects, are left out; a user with no
+  grants gets ``{}``.
+- Keys are sorted. ``__SOME_CONTEXT__`` appears as an ordinary context.
+
+``RootPolicy.from_json(wire)`` reads the format back into a policy, for clients and
+tests. For a policy whose conditions are plain ``Expression`` and ``Operator``
+instances, ``RootPolicy.from_json(policy.to_json())`` evaluates and explains every
+request as the original does (and raises where the original raises), and
+``to_json`` is a fixpoint. A policy holding a subclass next to its own base
+condition keeps both on the server but reads back as one base condition. GET list
+filtering of such a policy may differ from the original's, in either direction:
+top-level conditions are under ``"*"`` in the wire format, so a policy of only
+top-level conditions (unfiltered) reads back as filtered to no contexts; and
+contexts whose entries grant nothing (such as a role ``false``) are left out, so a
+policy naming only such contexts (filtered to them) reads back as naming none
+(unfiltered).
+
+Policies are immutable, so copies of them are the policies themselves; they can be
+pickled.
+
+``/policy`` is available to every user, and shows them their policy in full,
+including the configuration of every operator condition in it: do not put secrets
+in operator configurations.
+
+For example, an editor role assigned in ``project-1``:
+
+.. code-block:: json
+
+   {
+     "__SOME_CONTEXT__": {
+       "http.GET": {"app.Thing": true},
+       "http.PUT": {"app.Thing": {"conditions": [{"condition": "status == 'draft'"}]}}
+     },
+     "project-1": {
+       "http.GET": {"app.Thing": true},
+       "http.PUT": {"app.Thing": {"conditions": [{"condition": "status == 'draft'"}]}}
+     }
+   }
+
+Conformance fixtures
+--------------------
+
+``tests/conformance`` in the source repository holds language-neutral test cases,
+generated with this engine, for other implementations: policies given as policy JSON
+or in the wire format, their expected wire format, and requests with their expected
+decisions and explanations. Its ``README.md`` describes the format.

@@ -20,11 +20,16 @@ A PostToolUse hook ruff-formats Python files after each edit.
 
 ## Architecture
 
-- `policy.py` — the policy algebra. JSON role definitions are parsed by
-  `policy_from_json` into `PolicySet` / `PolicyDict` / `Expression` (CEL) /
-  `Operator` / `ExpressionList` / `CompoundPolicy`; `sum_with` merges policies.
-  `RootPolicy.should_allow(permission, context_id, resource)` is the entry point;
-  lookups are nested `context → action IRI → resource type IRI`.
+- `policy.py` — the policy algebra. Every policy is one immutable
+  `PolicyNode(allow_all, children, conditions)`, with `Expression` (CEL) /
+  `Operator` conditions; `policy_from_json` builds nodes and `sum_with` merges them
+  (OR). `RootPolicy.should_allow(permission, context_id, resource)` is the entry
+  point; lookups are nested `context → action IRI → resource type IRI`, and `"*"`
+  matches any key. `evaluate` is three-valued (`Decision`), `explain` lists the
+  conditions evaluated, and `RootPolicy.to_json`/`from_json` is the fixed-depth
+  `/policy` wire format (see `docs/policies.rst`, `tests/conformance/`).
+  `PolicySet` / `PolicyDict` / `ExpressionList` / `CompoundPolicy` are deprecated
+  functions returning nodes.
 - `permissions.py` — `policy_for(request)` builds a user's `RootPolicy` from the
   settings defaults plus their `RoleAssignment`s; `IsAuthorized` is the DRF
   permission class. Every grant is also added under `SOME_CONTEXT` so "allowed in

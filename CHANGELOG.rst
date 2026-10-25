@@ -4,6 +4,196 @@ scoped_rbac Change Log
 
 .. current developments
 
+v0.10.1
+====================
+
+Policy engine release. The branch carries version 0.10.0; CI's publish job bumps the
+patch version, so 0.10.1 is the first release published with these changes. See the
+new *Policies* documentation page.
+
+**Added:**
+
+* ``PolicyNode``: every policy is now one immutable node type with ``allow_all``,
+  ``children`` (a read-only mapping of key to node) and ``conditions`` (a tuple of
+  ``Expression``/``Operator``, the new ``Condition`` base class). ``sum_with``
+  returns a new node: allow-all is or-ed, children are merged key by key, and
+  conditions are concatenated left then right without exact duplicates (the same
+  class and kind, the same JSON value, by value for numbers but not for other
+  JSON types, and not by key order, and the same message).
+  ``policy_from_json`` returns a ``PolicyNode`` for every input.
+* Three-valued evaluation: ``Decision`` (``ALLOWED``, ``DENIED``,
+  ``UNDETERMINED``), ``evaluate(*keys, resource=None)`` on policies and
+  ``RootPolicy.evaluate(permission, context_id, resource=None)``. A CEL condition
+  that fails to evaluate (e.g. a missing value, or no resource) or is not a boolean
+  is ``UNDETERMINED``, as is an operator returning ``None``. ``should_allow`` is
+  unchanged: ``True`` only for ``ALLOWED``, so the server still denies.
+* ``RootPolicy.explain(permission, context_id, resource=None)`` (and ``explain`` on
+  policies): the decision and each condition evaluated to reach it, with its own
+  decision and message (``Explanation``, ``ConditionResult``).
+* ``scoped_rbac.cel.evaluate(compiled_expression, data)``, returning ``True``,
+  ``False`` or ``None`` (undetermined). The existing ``scoped_rbac.cel`` functions
+  are unchanged.
+* Policy JSON: a condition object may carry a ``"message"`` string
+  (``{"condition": "...", "message": "..."}``; a message that is not a string is
+  ignored), and a condition in the list form (``[{"http.DELETE": ...}]``) may be
+  exactly such an object, which is now evaluated (0.9.2 raised ``TypeError`` for
+  it). Any other object there is still taken as a CEL expression, which raises
+  when evaluated.
+* Policy JSON: the key ``"*"`` matches any context, action or resource type at its
+  level (``{"http.GET": {"*": true}}`` is ``{"http.GET": true}``). A settings
+  default's grants in ``"*"`` are also granted in ``__SOME_CONTEXT__``, like its
+  other context grants, as in 0.9.2.
+* ``RootPolicy.from_json``, reading the ``/policy`` wire format back into a policy
+  for clients and tests: for a policy of plain ``Expression`` and ``Operator``
+  conditions, one that evaluates and explains every request as the original (a
+  subclass of either is read back as its base condition). (Its GET list
+  filtering may differ in either direction: top-level conditions are under
+  ``"*"`` in the wire format, and contexts that grant nothing are left out of
+  it.)
+* ``permissions.build_policy(defaults, assignments)`` and
+  ``RootPolicy.add_policies(policies)``, which build a user's policy in one pass;
+  ``policy_for`` uses them. Policies can be copied (a copy is the policy itself)
+  and pickled.
+* Conformance fixtures in ``tests/conformance`` for other implementations of the
+  policy engine.
+
+**Changed:**
+
+* ``GET /policy`` (``RootPolicy.to_json()``) uses an explicit wire format: exactly
+  three levels of keys (context, action IRI, resource type IRI), each a name or
+  ``"*"`` (any), with leaves ``true`` or ``{"conditions": [...]}``. Clients reading
+  it must be updated. For a role ``{"http.GET": ["app.Thing"]}`` assigned in
+  ``ctx`` (``__SOME_CONTEXT__`` entries omitted), and for a superuser:
+
+  .. code-block:: text
+
+     0.9.2:  {"ctx": {"http.GET": ["app.Thing"]}}        true
+     0.10:   {"ctx": {"http.GET": {"app.Thing": true}}}  {"*": {"*": {"*": true}}}
+
+* ``"*"`` is reserved in policies: it no longer names a context, action or resource
+  type. A GET list is not restricted to particular contexts when the user's policy
+  grants the listed permission in any context (``"*"``) without conditions, as when
+  it allows everything; other grants in any context are ignored when filtering, so
+  they do not widen a list restricted to named contexts. (As with named contexts,
+  a grant of only the list permission does not grant reading each object; #5.)
+* Writes that would put an object in the context ``"*"`` (after the same
+  normalisation as for ``__``-prefixed contexts, so e.g. ``" *"`` and the
+  fullwidth ``"＊"`` too) are rejected with 400, code ``reserved_rbac_context``.
+* A settings default that is only a context name or a list of context names (e.g.
+  ``"ctx1"`` or ``["ctx1", "ctx2"]``, or the deprecated ``PolicySet("ctx1")``) is
+  treated like any other context grant: GET lists are restricted to those
+  contexts (0.9.2 left them unfiltered), and the grants also apply in
+  ``__SOME_CONTEXT__`` (0.9.2 did not copy them there), so list and other
+  requests checked in some context are allowed by them.
+* A policy made only of top-level conditions leaves GET lists unfiltered however it
+  was built; 0.9.2 filtered one built as a ``CompoundPolicy``, or merged with an
+  empty grant, to no contexts (#5). So does a policy that grants nothing, such as a
+  settings default ``{}`` or ``PolicyDict({})`` (alone or merged with another such
+  policy), which 0.9.2 filtered to no contexts: it is the same as ``false``.
+* Merged conditions are kept in merge order, which can change the order in which
+  conditions are evaluated and listed.
+* ``policy_for`` merges a user's role assignments in role order (by the role's
+  primary key, then the assignment's), so the conditions of several roles in one
+  context are evaluated, and listed in ``/policy``, in that order; before, they
+  followed the order in which the database returned the assignments, which is
+  unspecified. (So the same roles in many contexts are also merged once.)
+* ``to_json`` of a policy other than ``RootPolicy`` gives the node's form
+  (``true``, ``false`` or ``{"children": ..., "conditions": [...]}``), and that of
+  an ``Expression`` or ``Operator`` its condition object
+  (``{"condition": ..., "message": ...}``).
+* Policies are portable, and JSON is their serialisation format: a condition may
+  hold only JSON values. A CEL expression, operator configuration or message
+  given in Python that is not made of exactly ``dict`` (with ``str`` keys),
+  ``list``, ``str``, ``int``, finite ``float``, ``bool`` and ``None`` raises
+  ``TypeError`` or ``ValueError`` when the condition is made, naming the
+  offending value (0.9.2 accepted any value, and some, such as ``bytes``, behaved
+  differently on the server and in a client). Numbers follow I-JSON: a number
+  outside ±(2**53 − 1) is rejected however written (``1e16`` too), and an
+  integral ``float`` within that range is stored as an ``int``. Condition values
+  are nested at most 64 levels deep; a shared value is checked once, and one that
+  contains itself fails at once. Tuples are stored as lists. A CEL expression
+  that is a JSON value but not a string is still kept as an invalid condition.
+  Strings and keys must not have lone surrogates. Policy keys (contexts,
+  actions, resource types) must be ``str``, checked as policy JSON is parsed;
+  errors are ``TypeError`` or ``ValueError``, worded alike, naming the key's
+  place. A message in policy JSON that is not exactly a ``str``, or has a lone
+  surrogate, is ignored. A role definition stored with a lone surrogate in a key
+  or condition value (e.g. a ``"\ud800"`` escape) now raises when it is parsed,
+  like other malformed definitions (#17).
+* Conditions are immutable: their attributes cannot be assigned, and their
+  ``expression``, ``configuration``, ``condition_json()``, ``to_json()``,
+  ``explain()`` results and the configuration an operator function is called
+  with are fresh copies, so changing them changes no decision. Policies and
+  conditions have slots and no instance ``__dict__``, and ``__init__`` cannot be
+  run again on one. Subclasses of ``Expression`` and ``Operator`` are host
+  implementations: ``/policy`` carries only their base condition, and their class
+  is part of their identity. An ``Operator``'s configuration that is not a
+  ``dict`` is named by its type in the error.
+* ``RootPolicy`` has slots too (``policy`` and ``__weakref__``): setting any other
+  attribute on one, which 0.9.2 allowed, raises ``AttributeError``. (Its
+  ``policy`` can still be replaced.)
+* ``RootPolicy.from_json`` raises ``ValueError`` for any input that is not in the
+  wire format, including Python values in its structure that JSON never produces
+  (such as ``str`` subclass keys, or a tuple of conditions). A condition's value
+  is read as a condition made in Python is, so a tuple in it is read as a list.
+* Only ``PolicyNode``, ``Expression`` and ``Operator`` can be merged; any other
+  ``Policy`` subclass raises ``NotImplementedError``.
+* A condition the grammar does not allow, such as ``{"condition": 42}`` (issue
+  #17), is kept as a condition that raises when evaluated (0.9.2 stored ``None``,
+  which raised when reached or merged), and appears in ``/policy`` as
+  ``{"invalid": 42, "kind": "cel"}``. A client must treat it as an error, never as
+  allowing.
+* Grants in a deprecated ``ExpressionList(...)`` or
+  ``CompoundPolicy(expressions=...)`` (members that are not conditions) are now
+  treated like any other grants: also granted in ``__SOME_CONTEXT__``, and
+  counted when GET lists are filtered. 0.9.2 evaluated them in their own
+  contexts, but left them out of both.
+
+**Deprecated:**
+
+* ``PolicyTrue``, ``PolicyFalse``, ``PolicySet``, ``PolicyDict``, ``ExpressionList``
+  and ``CompoundPolicy`` are now functions that emit a ``DeprecationWarning`` and
+  return the equivalent ``PolicyNode`` (``POLICY_TRUE``/``POLICY_FALSE`` for the
+  first two). They are no longer classes, so ``isinstance`` checks against them
+  raise ``TypeError``, and their results do not have the old attributes and methods
+  (``policies``, ``allowed``, ``expressions``, ``policy_dict``, ``keys()``,
+  ``add_*``); use ``allow_all``, ``children`` and ``conditions``. They cannot be
+  subclassed.
+
+**Fixed:**
+
+* ``RootPolicy.to_json`` and ``/policy`` no longer fail for policies with operator
+  conditions (``Operator.to_json`` raised), and for plain conditions the output
+  round-trips through ``RootPolicy.from_json``; ``Operator.from_json`` returns an
+  ``Operator`` (#28).
+
+**Upgrade notes:**
+
+* Check for existing rows whose ``rbac_context`` is ``"*"``, which are not changed
+  or rejected: a ``RoleAssignment`` there now applies in every context.
+* Conditions built in Python in ``SCOPED_RBAC`` settings (``Expression(...)``,
+  ``Operator(...)``, or values in a JSON-style default) must use JSON values only
+  (see **Changed**); otherwise resolving the setting now raises ``TypeError`` or
+  ``ValueError``. Replace e.g. ``Decimal``, ``datetime``, enum members and lazy
+  translation strings with plain strings or numbers.
+* Check stored role definitions before upgrading. A definition with a number
+  outside ±(2**53 − 1) (however written, e.g. ``1e16``), a condition value nested
+  more than 64 levels deep, or a lone surrogate in a key or condition value now
+  fails when it is parsed: every request of a user it is assigned to then fails
+  with a server error (failing closed) until the definition is fixed.
+* Such definitions can still be created through the REST API, which does not
+  validate them: a role posted with, e.g., ``1e16`` or ``9007199254740992`` in an
+  operator configuration is saved (201), and its assignees' requests then fail
+  as above. (Numbers that are not finite, such as ``1e400`` or ``NaN``, are
+  rejected by the JSON parser with 400, as before.)
+* Role definitions and settings defaults with a ``"*"`` key (as a context,
+  action or resource type) now grant in every context, action or resource type
+  at that level, widening what they allow; check for existing ones, as for rows
+  stored with ``rbac_context`` ``"*"``.
+* ``/policy`` shows a user the configuration of every operator condition in their
+  policy (the view allows any user), so do not put secrets in operator
+  configurations.
+
 v0.9.2
 ====================
 

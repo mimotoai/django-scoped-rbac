@@ -1,6 +1,6 @@
 [project]
 name = "django-scoped-rbac"
-version = "0.9.2"
+version = "0.10.0"
 description = "A rich and flexible Django application for role-based access control within distinct access control scopes supporting Django Rest Framework."
 readme = "README.rst"
 authors = [{ name = "David Charboneau", email = "david@adadabase.com" }]
@@ -109,6 +109,3 @@ ignore = ["E501"]
 # ConditionalAnonymousAuthentication references undefined names and is unused; it
 # needs a redesign rather than a lint fix.
 "src/scoped_rbac/authentication.py" = ["F821"]
-# sum_policies' loop ignores its context variable (every grant is re-added under
-# SOME_CONTEXT); whether that is intended needs review before changing it.
-"src/scoped_rbac/permissions.py" = ["B007"]

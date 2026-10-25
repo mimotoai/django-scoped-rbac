@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from scoped_rbac.policy import Permission, PolicyDict, RootPolicy, policy_from_json
 
 permission_one = Permission(action="GET", resource_type="One")
@@ -115,3 +117,47 @@ def test_get_contexts_for_ignores_context_conditions():
     policy.add_json_policy_for_context({"GET": ["One"]}, "a")
 
     assert set(policy.get_contexts_for(permission_one)) == {"a"}
+
+
+@pytest.mark.parametrize(
+    "json_policy, path",
+    [
+        ({"condition": "a == 1", "x": {1}}, []),
+        ({"G": {"T": {"condition": "a == 1", "x": {1}}}}, ["G", "T"]),
+        # The same place in a settings default, which is one level higher.
+        ({"c": {"G": {"condition": "a == 1", "x": {1}}}}, ["c", "G"]),
+    ],
+    ids=["top", "role-two-levels-down", "default-two-levels-down"],
+)
+def test_other_keys_of_a_condition_object_are_ignored_unchecked(json_policy, path):
+    """As in 0.9.2 (issue #17): even a value that is not JSON."""
+    from scoped_rbac.policy import Expression
+
+    node = policy_from_json(json_policy)
+    for key in path:
+        node = node.children[key]
+
+    assert node.conditions == (Expression("a == 1"),)
+
+
+def test_an_object_without_operator_in_a_list_two_levels_down_raises():
+    """As in 0.9.2 (issue #17): when the policy is read, not when evaluated."""
+    with pytest.raises(NotImplementedError):
+        policy_from_json({"G": {"T": [{"x": "a == 1"}]}})
+    with pytest.raises(NotImplementedError):
+        policy_from_json({"G": {"T": [{"condition": "a == 1"}]}})
+
+
+def test_the_wire_format_reads_a_tuple_in_a_condition_as_a_list():
+    """As a condition made in Python does; a tuple in the structure is not the
+    wire format."""
+    condition = {"condition": {"operator": "o", "v": (1, 2)}}
+    read = RootPolicy.from_json({"c": {"G": {"T": {"conditions": [condition]}}}})
+
+    assert read.to_json() == {
+        "c": {
+            "G": {"T": {"conditions": [{"condition": {"operator": "o", "v": [1, 2]}}]}}
+        }
+    }
+    with pytest.raises(ValueError, match="Invalid policy wire format"):
+        RootPolicy.from_json({"c": {"G": {"T": {"conditions": (condition,)}}}})

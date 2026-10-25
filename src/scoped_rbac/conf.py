@@ -83,7 +83,11 @@ def operators():
     """Policy operators to be registered for use as policy conditions. The value of the
     setting may be either a function that returns the operator or the string fully
     qualified name of an Operator instance or a function that returns an Operator
-    instance. For example:
+    instance. An operator is called as ``operator(resource, configuration)`` and
+    returns a truthy value to allow, a falsy one to deny or ``None`` when it cannot
+    tell. It must not depend on the order of the configuration's keys: conditions
+    whose configurations differ only in key order are the same condition. For
+    example:
 
     .. code-block:: python
 

@@ -1,6 +1,5 @@
 import os
 import sys
-from collections.abc import Mapping
 
 import pytest
 
@@ -9,6 +8,15 @@ from .fixtures import editor_user, not_authorized_user, staff_user, superuser
 # Fixtures for the update-authorization tests. `.helpers` imports Django models, so
 # it is imported lazily: this module is loaded before `pytest_configure` sets up
 # Django.
+
+
+@pytest.fixture(autouse=True)
+def trace_function_is_kept():
+    """A test that sets a trace function puts back the one before (such as
+    coverage's, which would otherwise measure nothing for the rest of the run)."""
+    before = sys.gettrace()
+    yield
+    assert sys.gettrace() is before, "the test changed the trace function"
 
 
 @pytest.fixture
@@ -55,6 +63,8 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     from django.conf import settings
 
+    from .conformance.operators import OPERATORS as CONFORMANCE_OPERATORS
+
     settings.configure(
         DEBUG_PROPAGATE_EXCEPTIONS=True,
         # "other" and "replica" are separate in-memory databases for multi-database
@@ -100,14 +110,10 @@ def pytest_configure(config):
         SCOPED_RBAC={
             "POLICY_FOR_UNAUTHENTICATED": "tests.policy.policy_for_unauthenticated",
             "POLICY_FOR_STAFF": "tests.policy.policy_for_staff",
-            "OPERATORS": {
-                # True for the resource `True`, and for a mapping whose "a" is 3 (so
-                # that the merge property tests can see operators next to CEL).
-                "istrue": lambda resource, configuration: (
-                    resource == True
-                    or (isinstance(resource, Mapping) and resource.get("a") == 3)
-                ),
-            },
+            # `istrue` is true for the resource `True`, and for a mapping whose "a"
+            # is 3 (so that the merge property tests can see operators next to
+            # CEL). These operators are also those of the conformance fixtures.
+            "OPERATORS": CONFORMANCE_OPERATORS,
         },
     )
 
