@@ -371,6 +371,77 @@ def test_build_policy_is_masters_sequential_build(seed):
         )
 
 
+def assert_same_build(defaults, assignments):
+    built = build_policy(defaults, assignments)
+    expected = masters_sequential_build(defaults, assignments)
+
+    assert built.policy == expected.policy
+    assert built.to_json() == expected.to_json()
+    for context, node in expected.policy.children.items():
+        assert list(built.policy.children[context].children) == list(node.children)
+    return built, expected
+
+
+@pytest.mark.parametrize("seed", range(80))
+def test_build_policy_of_reused_roles_is_masters_sequential_build(seed):
+    """The same few role objects, in different orders, groupings and subsets in
+    each context: a merge remembered for one list of nodes must not be used for
+    another. Each role also has its own condition on one permission, so that the
+    order of the roles shows in the order of the conditions."""
+    rng = random.Random(seed)
+    roles = [
+        POOL[name][0]().sum_with(
+            policy_from_json({"GET": {"T": {"condition": f"a == {i}"}}})
+        )
+        for i, name in enumerate(rng.sample(list(POOL), 4))
+    ]
+    assignments = [
+        (role, context)
+        for context in rng.sample(["a", "b", "c", "d", "e", "f", policy.ANY], 6)
+        for role in rng.choices(roles, k=rng.randint(1, 4))
+    ]
+    defaults = [random_default(rng) for _ in range(rng.randint(0, 1))]
+
+    assert_same_build(defaults, assignments)
+
+
+def test_lists_of_nodes_that_differ_only_in_the_middle_are_merged_apart():
+    first, last = policy_from_json({"GET": ["T1"]}), policy_from_json({"GET": ["T3"]})
+    delete, put = policy_from_json({"DELETE": ["T"]}), policy_from_json({"PUT": ["T"]})
+    assignments = [(first, "x"), (delete, "x"), (last, "x")]
+    assignments += [(first, "y"), (put, "y"), (last, "y")]
+
+    built, _ = assert_same_build([], assignments)
+
+    assert built.should_allow(Permission("DELETE", "T"), "x")
+    assert not built.should_allow(Permission("DELETE", "T"), "y")
+    assert built.should_allow(Permission("PUT", "T"), "y")
+    assert not built.should_allow(Permission("PUT", "T"), "x")
+
+
+def test_the_same_nodes_in_reversed_order_keep_their_order(monkeypatch):
+    def raises(resource, configuration):
+        raise TypeError("cannot evaluate")
+
+    monkeypatch.setattr(policy, "operators", lambda: {"raises": raises})
+    a1 = policy_from_json({"GET": {"T": {"condition": "a == 1"}}})
+    a2 = policy_from_json({"GET": {"T": {"condition": "a == 2"}}})
+    bad = policy_from_json({"GET": {"T": {"condition": {"operator": "raises"}}}})
+    assignments = [(a1, "x"), (a2, "x"), (bad, "x")]
+    assignments += [(bad, "y"), (a2, "y"), (a1, "y")]
+
+    built, _ = assert_same_build([], assignments)
+
+    conditions = [
+        c["condition"] for c in built.to_json()["y"]["GET"]["T"]["conditions"]
+    ]
+    assert conditions == [{"operator": "raises"}, "a == 2", "a == 1"]
+    get = Permission("GET", "T")
+    assert built.should_allow(get, "x", {"a": 1})  # Allowed before the raising one.
+    with pytest.raises(TypeError):
+        built.should_allow(get, "y", {"a": 1})
+
+
 def test_build_policy_with_the_same_condition_in_two_contexts():
     a1 = {"condition": "a == 1"}
     # Settings defaults start at the context level, where "T": "<CEL>" is a
