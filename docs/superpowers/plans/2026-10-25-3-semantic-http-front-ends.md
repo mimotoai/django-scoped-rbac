@@ -38,7 +38,7 @@
 - Parity, the main anti-goal: for the same request and data, both front ends give the same status, the same `ETag`, `Last-Modified`, `Link`, `Location`, `Allow` and `Content-Type`, and the same JSON body. The only normalization allowed is:
   - replacing the mount prefix (`/drf/…` vs `/ninja/…`);
   - ignoring `Date`, `Vary`, `WWW-Authenticate` and framework cookies;
-  - ignoring the `message` text inside validation `errors` entries, which is framework wording (pydantic vs DRF). Their `code`s must match.
+  - nothing else. Validation messages are scoped-rbac's own wording (below), so they match too.
 - Semantic HTTP 0.1 Links come from scrudful:
   - schema: `rel="describedby"`, `type="application/schema+json"`;
   - context: `rel="http://www.w3.org/ns/json-ld#context"`, `type="application/ld+json"`.
@@ -50,6 +50,16 @@
   - The canonical codes are `required`, `null`, `blank`, `invalid`, `min_length`, `max_length`, `min_value`, `max_value`.
   - DRF `ErrorDetail.code`s map to themselves when they are in that set. `incorrect_type`, `not_a_dict`, `not_a_list`, `does_not_exist` and every other code map to `invalid`.
   - pydantic error `type`s map as follows: `missing` → `required`; a `*_type` error whose input is `None` → `null`; `string_too_short` → `min_length`; `string_too_long` → `max_length`; `greater_than*` → `min_value`; `less_than*` → `max_value`; everything else → `invalid`.
+  - Owner decision (2026-10-25): **the message is scoped-rbac's own wording**, fixed per code, never the framework's text. `problems.VALIDATION_MESSAGES`:
+    - `required`: "This field is required."
+    - `null`: "This field may not be null."
+    - `blank`: "This field may not be blank."
+    - `invalid`: "This value is not valid."
+    - `min_length`: "This value is too short."
+    - `max_length`: "This value is too long."
+    - `min_value`: "This value is too small."
+    - `max_value`: "This value is too large."
+  - Errors scoped-rbac raises itself (for example `{"role": ["Not a role of this API."]}`) keep their own message, with code `invalid`.
 - Unauthenticated is **401** in both front ends.
 - OPTIONS needs no RBAC grant and no authenticated user in either front end. The body lists every method the endpoint serves, as scrudful generates it.
 - Hidden vs missing: plan 1's rule, through `access.check_object_access`. PUT never creates.
@@ -107,7 +117,8 @@
   - `problem_entity() -> scrudful.entity.Entity` (media type `PROBLEM_JSON`, the two links)
   - `problem(status: int, *, code: str, detail: str | None = None, **extensions) -> dict`. It returns `{"type": "about:blank", "title": reason_phrase(status), "status": status, "detail": detail or title, "code": code, **extensions}`, with `reason_phrase` from `scrudful._adapter`.
   - `from_access_error(exc: access.AccessError) -> tuple[int, dict]`. The statuses are: `AccessDenied` 403, `ObjectNotFound` 404, `ReservedContext` 400, `PrimaryKeyChanged` 400.
-  - `validation_problem(errors: Mapping[str, list[tuple[str, str]]]) -> dict` takes `(code, message)` pairs per field. It returns `problem(400, code="invalid", detail="Invalid input.", errors={field: [{"code": c, "message": m}, ...]})`.
+  - `validation_problem(errors: Mapping[str, list[tuple[str, str | None]]]) -> dict` takes `(code, message)` pairs per field. A `None` message means "use `VALIDATION_MESSAGES[code]`". It returns `problem(400, code="invalid", detail="Invalid input.", errors={field: [{"code": c, "message": m}, ...]})`.
+  - `VALIDATION_MESSAGES: dict[str, str]`, as in Global Constraints.
   - `drf_error_code(code: str) -> str` and `pydantic_error_code(error: dict) -> str` implement the canonical-code mapping in Global Constraints.
   - `conditional_problem(request, result) -> dict`. It is the `error_body_func` for scrudful, delegating to `scrudful.problem.problem_details` and adding `code`: `"precondition_failed"` for 412, `"precondition_required"` for 428, `"malformed_precondition"` for 400.
   - `uniform_errors(front_end: Literal["drf", "ninja"]) -> bool`, read from `SCOPED_RBAC["UNIFORM_ERRORS"]` through `scoped_rbac.conf`.
@@ -226,7 +237,7 @@
   - `RoleViewSet` / `RoleAssignmentViewSet` lose their unscoped `Meta` callbacks (#14).
   - `UserRbacPolicyView` gets the policy schema/context Links.
   - `exception_handler(exc, context)` is the scoped-rbac DRF handler. It calls `scrudful.rest_framework.exception_handler` for Links, then, when `problems.uniform_errors("drf")`, rewrites the body to problem details:
-    - `ValidationError` → `validation_problem`, with DRF's `non_field_errors` mapped to `""` and each `ErrorDetail` to `(drf_error_code(d.code), str(d))`;
+    - `ValidationError` → `validation_problem`, with DRF's `non_field_errors` mapped to `""` and each `ErrorDetail` to `(drf_error_code(d.code), None)`, so the canonical wording is used. scoped-rbac's own field errors, marked with the code `scoped_rbac_invalid` when raised, pass their message instead;
     - `NotAuthenticated` / `AuthenticationFailed` → 401, `not_authenticated`;
     - `PermissionDenied` → 403;
     - `NotFound` / `Http404` → 404;
@@ -251,7 +262,7 @@
     - the mount prefix becomes `{mount}`, in bodies and headers;
     - only `ETag`, `Last-Modified`, `Link`, `Location`, `Allow` and `Content-Type` are kept;
     - `Link` values are split and sorted;
-    - `message` is removed from each validation `errors` entry, and `code` is kept.
+    - validation `errors` entries are compared whole (code and message).
 - The test URLconf gains `path("drf/", include(...DRF router + scoped_rbac.urls...))`. Existing `/api/...` paths stay for the existing tests.
 
 - [ ] **Step 1: Write failing contract tests** in `tests/semantic/test_contract.py`, each parametrized with `front_end` in `["drf"]`:
@@ -299,7 +310,7 @@
 - `save_checked(request, iri: str, *, instance: Model | None, save: Callable[[], Model], contexts_for=access.object_contexts, written_contexts=None, queryset=None) -> Model`. It runs `access.SaveCheck`'s `create` (instance `None`) or `update`, with `recheck = lambda obj, ctx: access.recheck_saved(request, Permission(action, iri), obj, contexts_for(obj), ctx)` and `db = router.db_for_write(type)`.
 - `install_error_handlers(api: NinjaAPI) -> None`. It registers handlers for:
   - `access.AccessError` → `problems.from_access_error`;
-  - `ninja.errors.ValidationError` → 400 `validation_problem`, mapping each `loc` to a dotted path: drop the leading `"body"` and the payload parameter name, or the leading `"query"` / `"path"`. Each error becomes `(pydantic_error_code(e), e["msg"])`;
+  - `ninja.errors.ValidationError` → 400 `validation_problem`, mapping each `loc` to a dotted path: drop the leading `"body"` and the payload parameter name, or the leading `"query"` / `"path"`. Each error becomes `(pydantic_error_code(e), None)`, which uses the canonical wording;
   - a body that isn't JSON (whichever exception, or `HttpError(400)`, ninja 1.x raises for it) → 400 `parse_error`;
   - `ninja.errors.AuthenticationError` → 401;
   - `ninja.errors.HttpError` → `problem(status, code=…)` (404 `not_found`, 405 `method_not_allowed`, else `"error"`);
