@@ -45,8 +45,10 @@ Where conditions go
 The grammar counts levels from the top of the definition, so a value means
 different things at different levels, and a role definition and a settings default
 (which has one more level above) differ. In particular, a condition object is read
-as one only at the top, as a list item's value, and two levels below the top;
-anywhere else it is read as something else, without an error:
+as one only at the top, as a list item's value, and two levels below the top.
+Anywhere else it is read as something else, without an error, except in a list two
+levels down, where it raises an error when the policy is read (see below the
+table):
 
 .. list-table::
    :widths: 22 39 39
@@ -72,11 +74,13 @@ anywhere else it is read as something else, without an error:
        ``{"http.GET": {"app.Thing": [{"operator": ...}]}}``. A string in the list,
        or a string or other object instead of the list, names keys below the
        resource type, which no request reaches, so it grants nothing.
-     - The action's grant: ``true``, ``false``, a condition object (a condition
-       on the action, for every resource type), an object mapping resource types
-       to their grant (three levels down), or a list of resource type names and
-       operator configurations as they are (each a condition on the action, for
-       every resource type), e.g. ``{"ctx": {"http.GET": [{"operator": ...}]}}``.
+     - The action's grant: ``true``, ``false``, a resource type name (e.g.
+       ``{"ctx": {"http.GET": "app.Thing"}}`` allows ``app.Thing``), a condition
+       object (a condition on the action, for every resource type), an object
+       mapping resource types to their grant (three levels down), or a list of
+       resource type names and operator configurations as they are (each a
+       condition on the action, for every resource type), e.g.
+       ``{"ctx": {"http.GET": [{"operator": ...}]}}``.
    * - Three levels down
      - Not reached by requests.
      - The resource type's grant: ``true``, ``false`` or a CEL string, which is a
@@ -84,7 +88,8 @@ anywhere else it is read as something else, without an error:
        condition: evaluating it raises an error.
 
 Two levels down, a list item that is an object without ``"operator"`` (such as
-``{"<key>": <condition>}``) raises an error.
+``{"<key>": <condition>}`` or a condition object) raises an error when the policy
+is read, e.g. the role ``{"http.GET": {"app.Thing": [{"condition": "a == 3"}]}}``.
 
 For example, the same grant, a condition on ``http.PUT`` of ``app.Thing``:
 
