@@ -84,3 +84,14 @@ def test_object_permission_without_iri_is_denied(user):
 @pytest.mark.django_db
 def test_api_root_view_opts_out(client):
     assert client.get("/api/").status_code == 200
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("authenticated", [False, True])
+def test_library_api_root_is_open(authenticated, user, client, caplog):
+    if authenticated:
+        client.force_login(user)
+    with caplog.at_level(logging.ERROR, logger="scoped_rbac"):
+        response = client.get("/api/scoped-rbac/")
+    assert response.status_code == 200
+    assert [r for r in caplog.records if r.name == "scoped_rbac"] == []

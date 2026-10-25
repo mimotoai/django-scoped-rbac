@@ -17,23 +17,11 @@ Including another URLconf
 from django.contrib import admin
 from django.urls import include, path, re_path
 from rest_framework.permissions import AllowAny
-from rest_framework.routers import APIRootView, DefaultRouter
 from rest_framework.schemas import get_schema_view
 
 import scoped_rbac.urls
 
-
-class OpenAPIRootView(APIRootView):
-    """The API root is not an RBAC resource; it opts out of IsAuthorized."""
-
-    permission_classes = [AllowAny]
-
-
-class OpenRouter(DefaultRouter):
-    APIRootView = OpenAPIRootView
-
-
-router = OpenRouter()
+router = scoped_rbac.urls.OpenRouter()
 router.registry.extend(scoped_rbac.urls.router.registry)
 schema_view = get_schema_view(
     "Example Django Scoped RBAC API", permission_classes=[AllowAny]
