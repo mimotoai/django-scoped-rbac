@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Policy",
+  "description": "RootPolicy.to_json(): context -> action IRI -> resource type IRI -> leaf; '*' matches any key at its level.",
+  "$defs": {
+    "condition": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "condition": {},
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "condition"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "invalid": {},
+            "kind": {
+              "enum": [
+                "cel",
+                "operator"
+              ]
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "invalid",
+            "kind"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "leaf": {
+      "oneOf": [
+        {
+          "const": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "conditions": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/condition"
+              }
+            }
+          },
+          "required": [
+            "conditions"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "type": "object",
+  "additionalProperties": {
+    "type": "object",
+    "additionalProperties": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/leaf"
+      }
+    }
+  }
+}

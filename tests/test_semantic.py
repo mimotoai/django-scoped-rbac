@@ -1,0 +1,231 @@
+import json
+from pathlib import Path
+
+import jsonschema
+import pytest
+from django.core import checks
+from django.test import Client, RequestFactory
+
+from scoped_rbac import semantic
+from scoped_rbac.permissions import build_policy
+from scoped_rbac.policy import RootPolicy, policy_from_json
+
+from .test_conformance import CASES
+
+DATA = Path(semantic.__file__).parent / "semantic"
+ROLE_IRI = "rbac.Role"
+ALL_IRIS = [
+    "rbac.Role",
+    "rbac.RoleAssignment",
+    "rbac.Policy",
+    "rbac.Role.list",
+    "rbac.RoleAssignment.list",
+]
+
+
+def validator(iri):
+    return jsonschema.Draft202012Validator(semantic.schema_for(iri))
+
+
+@pytest.fixture
+def clean_registry(monkeypatch):
+    monkeypatch.setattr(semantic, "_explicit_schemas", dict(semantic._explicit_schemas))
+    monkeypatch.setattr(
+        semantic, "_generated_schemas", dict(semantic._generated_schemas)
+    )
+    monkeypatch.setattr(semantic, "_contexts", dict(semantic._contexts))
+    monkeypatch.setattr(semantic, "served_by", {})
+
+
+def test_shipped_files_exist():
+    for iri in ALL_IRIS:
+        assert (DATA / f"{iri}.schema.json").is_file()
+        assert (DATA / f"{iri}.context.jsonld").is_file()
+
+
+@pytest.mark.parametrize("iri", ALL_IRIS)
+def test_shipped_schemas_are_valid_json_schema(iri):
+    jsonschema.Draft202012Validator.check_schema(semantic.schema_for(iri))
+
+
+def test_list_variants_are_scrudful_collections():
+    from scrudful.collection import collection_context, collection_schema
+
+    for item in ("rbac.Role", "rbac.RoleAssignment"):
+        assert semantic.schema_for(f"{item}.list") == collection_schema(
+            f"{item}.json", title=f"{item} list"
+        )
+        assert semantic.context_for(f"{item}.list") == collection_context(
+            f"{item}.jsonld", vocabulary=semantic.VOCABULARY
+        )
+
+
+def test_role_representation_validates_against_shipped_schema():
+    v = validator("rbac.Role")
+    role = {"url": "http://t/roles/1/", "rbac_context": "c", "definition": {"a": 1}}
+    v.validate(role)
+    v.validate({k: role[k] for k in ("rbac_context", "definition")})  # write shape
+    for bad in (
+        {**role, "extra": 1},
+        {**role, "definition": "x"},
+        {**role, "rbac_context": 3},
+    ):
+        assert not v.is_valid(bad)
+
+
+def test_role_assignment_representation_validates():
+    v = validator("rbac.RoleAssignment")
+    ra = {
+        "url": "http://t/ra/1/",
+        "rbac_context": "c",
+        "user": "urn:scoped-rbac:user:1",
+        "role": "http://t/roles/1/",
+    }
+    v.validate(ra)
+    v.validate({k: ra[k] for k in ("rbac_context", "user", "role")})
+    assert not v.is_valid({**ra, "user": 1})
+    assert not v.is_valid({**ra, "extra": 1})
+
+
+def test_url_is_read_only_in_the_schemas():
+    for iri in ("rbac.Role", "rbac.RoleAssignment"):
+        assert semantic.schema_for(iri)["properties"]["url"]["readOnly"] is True
+
+
+def test_policy_to_json_validates_against_shipped_schema():
+    v = validator("rbac.Policy")
+    wires = [
+        RootPolicy().to_json(),
+        build_policy([policy_from_json(True)], []).to_json(),
+    ]
+    wires += [RootPolicy.from_json(c["wire"]).to_json() for c in CASES.values()]
+    wires.append(
+        build_policy(
+            [policy_from_json({"ctx": [{"http.PUT": "status == 'draft'"}]})],
+            [(policy_from_json(["http.GET"]), "p1")],
+        ).to_json()
+    )
+    assert len(wires) > 50
+    for wire in wires:
+        v.validate(wire)
+    assert not v.is_valid({"c": {"a": {"t": "yes"}}})
+    assert not v.is_valid({"c": {"a": {"t": {"conditions": [{"x": 1}]}}}})
+
+
+def walk_terms(context):
+    for term, definition in context.items():
+        if term.startswith("@"):
+            continue
+        if isinstance(definition, str):
+            assert definition == "@id" or definition.startswith("https://")
+        else:
+            assert isinstance(definition, dict), term
+            assert "@id" in definition or "@type" in definition, term
+
+
+@pytest.mark.parametrize("iri", ALL_IRIS)
+def test_contexts_are_valid_json_ld(iri):
+    document = semantic.context_for(iri)
+    assert set(document) == {"@context"}
+    walk_terms(document["@context"])
+
+
+def test_role_contexts_map_references():
+    role = semantic.context_for("rbac.Role")["@context"]
+    ra = semantic.context_for("rbac.RoleAssignment")["@context"]
+    assert role["url"] == "@id"
+    assert role["definition"]["@type"] == "@json"
+    assert role["rbac_context"] == semantic.VOCABULARY + "rbacContext"
+    assert ra["user"]["@type"] == "@id" and ra["role"]["@type"] == "@id"
+    assert semantic.type_for("rbac.Role") == semantic.VOCABULARY + "Role"
+
+
+def test_schema_and_context_views_serve_media_types():
+    client = Client()
+    response = client.get("/api/semantic/schemas/rbac.Role.json")
+    assert response.status_code == 200
+    assert response["Content-Type"].startswith("application/schema+json")
+    assert json.loads(response.content) == semantic.schema_for("rbac.Role")
+    response = client.get("/api/semantic/contexts/rbac.Role.jsonld")
+    assert response.status_code == 200
+    assert response["Content-Type"].startswith("application/ld+json")
+    assert json.loads(response.content) == semantic.context_for("rbac.Role")
+
+
+def test_unknown_iri_is_404():
+    client = Client()
+    assert client.get("/api/semantic/schemas/nope.Thing.json").status_code == 404
+    assert client.get("/api/semantic/contexts/nope.Thing.jsonld").status_code == 404
+
+
+def test_links_are_absolute_urls_of_the_views():
+    request = RequestFactory().get("/x")
+    assert (
+        semantic.schema_link(request, ROLE_IRI)
+        == "http://testserver/api/semantic/schemas/rbac.Role.json"
+    )
+    assert (
+        semantic.context_link(request, ROLE_IRI)
+        == "http://testserver/api/semantic/contexts/rbac.Role.jsonld"
+    )
+
+
+def test_link_options_per_front_end():
+    request = RequestFactory().get("/x")
+    expected = semantic.schema_link(request, ROLE_IRI)
+    ninja = semantic.link_options(ROLE_IRI, front_end="ninja")
+    drf = semantic.link_options(ROLE_IRI, front_end="drf")
+    assert ninja["schema_link_or_func"](request, object()) == expected
+    assert drf["schema_link_or_func"](object(), request, pk=1) == expected
+    assert ninja["context_link_or_func"](request, None) == semantic.context_link(
+        request, ROLE_IRI
+    )
+    assert semantic.served_by[ROLE_IRI] == {"ninja", "drf"}
+
+
+def test_explicit_schema_wins_over_generated(clean_registry):
+    semantic.register_schema("app.Thing", {"generated": 1}, front_end="drf")
+    assert semantic.schema_for("app.Thing") == {"generated": 1}
+    semantic.register_schema("app.Thing", lambda: {"explicit": 1})
+    semantic.register_schema("app.Thing", {"generated": 2}, front_end="ninja")
+    assert semantic.schema_for("app.Thing") == {"explicit": 1}
+
+
+def test_unknown_registry_lookups_raise_key_error(clean_registry):
+    with pytest.raises(KeyError):
+        semantic.schema_for("nope")
+    with pytest.raises(KeyError):
+        semantic.context_for("nope")
+
+
+def scoped_rbac_errors():
+    return [e for e in checks.run_checks(tags=None) if e.id == "scoped_rbac.E001"]
+
+
+def test_check_e001_when_served_by_both_without_schema(clean_registry):
+    semantic.served_by["app.Thing"] = {"drf", "ninja"}
+    semantic.register_schema("app.Thing", {}, front_end="drf")
+    errors = scoped_rbac_errors()
+    assert len(errors) == 1
+    assert "app.Thing" in errors[0].msg
+    assert "served by both DRF and ninja" in errors[0].msg
+
+    semantic.register_schema("app.Thing", {})
+    assert scoped_rbac_errors() == []
+
+
+def test_check_e001_ignores_single_front_end(clean_registry):
+    semantic.served_by["app.Thing"] = {"drf"}
+    assert scoped_rbac_errors() == []
+
+
+def test_registered_context_url_is_linked_not_served(clean_registry):
+    semantic.register_context("app.Thing", "https://example.com/ctx/thing.jsonld")
+    request = RequestFactory().get("/x")
+    assert (
+        semantic.context_link(request, "app.Thing")
+        == "https://example.com/ctx/thing.jsonld"
+    )
+    assert semantic.context_for("app.Thing") == "https://example.com/ctx/thing.jsonld"
+    response = Client().get("/api/semantic/contexts/app.Thing.jsonld")
+    assert response.status_code == 404

@@ -34,6 +34,7 @@ schema_view = get_schema_view("Test Scoped RBAC API", permission_classes=[AllowA
 urlpatterns = [
     re_path(r"^api/", include(router.urls), name="api"),
     re_path(r"^api/scoped-rbac/", include(scoped_rbac.urls), name="scoped-rbac"),
+    re_path(r"^api/semantic/", include("scoped_rbac.semantic_urls")),
     re_path(r"^api/schema", schema_view, name="api-schema"),
     re_path(
         r"^api/rest-framework/auth",

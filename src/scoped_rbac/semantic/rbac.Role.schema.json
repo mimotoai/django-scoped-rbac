@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Role",
+  "type": "object",
+  "properties": {
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "readOnly": true,
+      "description": "The absolute detail URL. Read-only: omit it when writing."
+    },
+    "rbac_context": {
+      "type": "string"
+    },
+    "definition": {
+      "type": "object",
+      "description": "A policy JSON role definition."
+    }
+  },
+  "required": [
+    "rbac_context",
+    "definition"
+  ],
+  "additionalProperties": false
+}

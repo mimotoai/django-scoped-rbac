@@ -1,0 +1,40 @@
+{
+  "@context": {
+    "@version": 1.1,
+    "count": "https://w3id.org/scoped-rbac/0.1#count",
+    "page_count": "https://w3id.org/scoped-rbac/0.1#page_count",
+    "first": {
+      "@id": "https://w3id.org/scoped-rbac/0.1#first",
+      "@type": "@id"
+    },
+    "previous": {
+      "@id": "https://w3id.org/scoped-rbac/0.1#previous",
+      "@type": "@id"
+    },
+    "next": {
+      "@id": "https://w3id.org/scoped-rbac/0.1#next",
+      "@type": "@id"
+    },
+    "last": {
+      "@id": "https://w3id.org/scoped-rbac/0.1#last",
+      "@type": "@id"
+    },
+    "href": {
+      "@id": "https://w3id.org/scoped-rbac/0.1#href",
+      "@type": "@id"
+    },
+    "etag": "https://w3id.org/scoped-rbac/0.1#etag",
+    "last_modified": "https://w3id.org/scoped-rbac/0.1#last_modified",
+    "link": "https://w3id.org/scoped-rbac/0.1#link",
+    "content": {
+      "@id": "https://w3id.org/scoped-rbac/0.1#content",
+      "@container": "@list",
+      "@context": {
+        "content": {
+          "@id": "https://w3id.org/scoped-rbac/0.1#content",
+          "@context": "rbac.Role.jsonld"
+        }
+      }
+    }
+  }
+}
