@@ -165,9 +165,11 @@ def test_sum_policies_copies_any_context_too():
         True,
         ["GET"],
         # A conditional entry for the name beside an outright "*" entry, at the
-        # action level and at the resource type level.
+        # action level and at the resource type level; and the other way round.
         {"GET": {"Thing": "a == 1"}, "*": True},
         {"GET": {"Thing": "a == 1", "*": True}},
+        {"GET": {"Thing": True}, "*": {"Thing": "a == 1"}},
+        {"GET": {"Thing": True, "*": "a == 1"}},
     ],
     ids=repr,
 )
@@ -183,12 +185,20 @@ def test_get_contexts_for_a_permission_granted_in_any_context(any_context):
     [
         {"*": {"GET": {"Thing": "a == 1"}, "*": True}},
         {"*": {"GET": {"Thing": "a == 1", "*": True}}},
+        {"*": {"GET": {"Thing": True}, "*": {"Thing": "a == 1"}}},
+        {"*": {"GET": {"Thing": True, "*": "a == 1"}}},
     ],
-    ids=["action-level", "resource-type-level"],
+    ids=[
+        "any-outright-action-level",
+        "any-outright-resource-type-level",
+        "name-outright-action-level",
+        "name-outright-resource-type-level",
+    ],
 )
-def test_get_contexts_for_an_outright_any_entry_beside_a_conditional_name(default):
-    """Through build_policy, with a role in a named context too: the "*" entry
-    grants outright, whatever the named entry beside it."""
+def test_get_contexts_for_an_outright_entry_beside_a_conditional_one(default):
+    """Through build_policy, with a role in a named context too: the "*" context
+    grants outright through whichever entry does, the named one or the "*" one,
+    whatever the other."""
     from scoped_rbac.permissions import build_policy
 
     root = build_policy(
