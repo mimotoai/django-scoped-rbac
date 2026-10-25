@@ -1,3 +1,5 @@
+import logging
+
 from rest_framework import permissions
 
 from . import access, policy
@@ -10,6 +12,12 @@ from .access import (  # noqa: F401  (re-exported)
 from .models import RoleAssignment
 from .rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
 
+logger = logging.getLogger("scoped_rbac")
+
+# View classes already reported as lacking ``resource_type_iri_for``; each is logged
+# once. Tests clear it between cases.
+_REPORTED_VIEW_CLASSES: set[type] = set()
+
 
 def policy_for(request):
     """See :func:`scoped_rbac.access.policy_for`."""
@@ -18,6 +26,26 @@ def policy_for(request):
 
 def http_action_iri_for(request):
     return access.action_iri_for(request.method)
+
+
+def _deny_unconfigured(request, view) -> bool:
+    """
+    A view without ``resource_type_iri_for`` cannot be authorized: log the
+    configuration error (once per view class) and deny.
+    """
+    view_class = type(view)
+    if view_class not in _REPORTED_VIEW_CLASSES:
+        _REPORTED_VIEW_CLASSES.add(view_class)
+        logger.error(
+            "IsAuthorized denied a request to %s.%s at %s: the view has no "
+            "resource_type_iri_for, so it cannot be authorized. Use "
+            "AccessControlledAPIView or set permission_classes explicitly "
+            "(e.g. [AllowAny]) on the view.",
+            view_class.__module__,
+            view_class.__qualname__,
+            request.path,
+        )
+    return False
 
 
 class IsAuthorized(permissions.BasePermission):
@@ -38,7 +66,7 @@ class IsAuthorized(permissions.BasePermission):
         Requires that the object is `AccessControlled`.
         """
         if not hasattr(view, "resource_type_iri_for"):
-            return True
+            return _deny_unconfigured(request, view)
         contexts = self.contexts_for(obj)
         if not contexts:
             # An object with no contexts is granted by no role; only superusers
@@ -55,7 +83,7 @@ class IsAuthorized(permissions.BasePermission):
         `context`, with `obj` as the resource for any condition.
         """
         if not hasattr(view, "resource_type_iri_for"):
-            return True
+            return _deny_unconfigured(request, view)
         return access.may_act_in(
             request,
             policy.Permission(http_action_iri_for(request), obj.resource_type.iri),
@@ -68,7 +96,7 @@ class IsAuthorized(permissions.BasePermission):
         Requires the view to be an `AccessControlledAPIView`.
         """
         if not hasattr(view, "resource_type_iri_for"):
-            return True
+            return _deny_unconfigured(request, view)
         if request.method in ("PUT", "POST"):
             resource = request.data if request.method in ("PUT", "POST") else None
             rbac_contexts = self.contexts_from(view, resource)

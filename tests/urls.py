@@ -1,5 +1,6 @@
 from django.urls import include, re_path
-from rest_framework.routers import DefaultRouter
+from rest_framework.permissions import AllowAny
+from rest_framework.routers import APIRootView, DefaultRouter
 from rest_framework.schemas import get_schema_view
 
 import scoped_rbac.urls
@@ -9,7 +10,18 @@ from . import rest
 
 # from . import rest
 
-router = DefaultRouter()
+
+class OpenAPIRootView(APIRootView):
+    """The API root is not an RBAC resource; it opts out of IsAuthorized."""
+
+    permission_classes = [AllowAny]
+
+
+class OpenRouter(DefaultRouter):
+    APIRootView = OpenAPIRootView
+
+
+router = OpenRouter()
 router.register(r"users", UserViewSet)
 router.register(
     r"example-access-controlled-models", rest.ExampleAccessControlledModelViewSet
@@ -28,7 +40,7 @@ router.register(
 )
 
 # router.registry.extend(scoped_rbac.urls.router.registry)
-schema_view = get_schema_view("Test Scoped RBAC API")
+schema_view = get_schema_view("Test Scoped RBAC API", permission_classes=[AllowAny])
 
 urlpatterns = [
     re_path(r"^api/", include(router.urls), name="api"),

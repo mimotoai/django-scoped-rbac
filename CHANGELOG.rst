@@ -4,6 +4,16 @@ scoped_rbac Change Log
 
 .. current developments
 
+Unreleased
+====================
+
+**Changed:**
+
+* Breaking: ``IsAuthorized`` now denies (403) and logs an ERROR for a view that lacks
+  ``resource_type_iri_for`` (#13). Under ``DEFAULT_PERMISSION_CLASSES =
+  [IsAuthorized]``, DRF's API root, schema views and other non-RBAC views must set
+  ``permission_classes = [AllowAny]`` (or another class) explicitly.
+
 v0.10.1
 ====================
 
