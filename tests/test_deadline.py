@@ -14,6 +14,11 @@ MODES = {
 }
 
 
+# How much more a timer can read than it was set to: Linux rounds timer values up
+# to its clock's resolution (e.g. a CPU timer set to 30 s reads 30.000991).
+TIMER_ROUNDING = 0.05
+
+
 def state(cpu):
     timer, signum = MODES[cpu]
     return signal.getitimer(timer), signal.getsignal(signum)
@@ -89,7 +94,7 @@ def test_an_inner_deadline_applies_and_the_outer_one_continues(cpu):
             busy(2)
         timer, _ = MODES[cpu]
         remaining, _ = signal.getitimer(timer)
-        assert 0 < remaining <= 5
+        assert 0 < remaining <= 5 + TIMER_ROUNDING
 
 
 def test_a_timer_that_fires_while_cleaning_up_is_cancelled(cpu, monkeypatch):
@@ -162,7 +167,7 @@ def test_the_outer_deadline_keeps_only_the_time_it_has_left(cpu):
             busy(0.2)
         timer, _ = MODES[cpu]
         left, _ = signal.getitimer(timer)
-        assert 0 < left < 0.15
+        assert 0 < left < 0.15 + TIMER_ROUNDING
         busy(0.2)
 
 
@@ -309,6 +314,8 @@ sys.path.insert(0, sys.argv[1])
 import deadline as module
 from deadline import deadline
 
+ROUNDING = float(sys.argv[2])
+
 def off():
     return [signal.getitimer(t) for t in (signal.ITIMER_REAL, signal.ITIMER_PROF)]
 
@@ -325,7 +332,8 @@ for outer, inner in ((False, True), (True, False)):
         # The inner one has ended: its timer is off; the outer one's timer has
         # (about) the time it had, and its handler is in place.
         assert signal.getitimer(inner_timer) == (0.0, 0.0), inner
-        assert 25 < signal.getitimer(outer_timer)[0] <= 30, signal.getitimer(outer_timer)
+        left = signal.getitimer(outer_timer)[0]
+        assert 25 < left <= 30 + ROUNDING, left
         assert signal.getsignal(outer_signal) == kept._expire, signal.getsignal(outer_signal)
         assert module._OUTER[inner] == [] and len(module._OUTER[outer]) == 1
     assert off() == [(0.0, 0.0), (0.0, 0.0)], (outer, off())
@@ -354,7 +362,7 @@ def test_a_deadline_of_one_mode_in_one_of_the_other_keeps_them_apart():
     from pathlib import Path
 
     run = subprocess.run(
-        [sys.executable, "-c", MIXED, str(Path(__file__).parent)],
+        [sys.executable, "-c", MIXED, str(Path(__file__).parent), str(TIMER_ROUNDING)],
         capture_output=True,
         text=True,
         timeout=60,
