@@ -143,6 +143,63 @@ Unreleased
   and the post-save re-check (moving an object into a context the user may not
   write).
 
+* **Breaking:** the DRF front end serves Semantic HTTP 0.1 through scrudful 0.6.
+  Every ``AccessControlledModelViewSet`` subclass is decorated with
+  ``scrudful_viewset`` when it is created, with a ``Meta`` that a ``Meta`` on the
+  subclass can override (``AccessControlledModelViewSet.scrudful_meta``):
+
+  - **Links:** 2xx responses carry the schema Link (``rel="describedby"``,
+    ``type="application/schema+json"``) and the JSON-LD context Link of the view's
+    resource type IRI (lists: ``"<iri>.list"``), pointing at
+    ``scoped_rbac.semantic_urls``, which must now be included in the URLconf.
+    ``UserRbacPolicyView`` links the ``rbac.Policy`` documents. A resource type IRI
+    containing ``/`` gets no default Links.
+  - **Conditional requests:** validators come from the object ``get_object()``
+    returns, after every authorization check, and default to the model's ``etag`` /
+    ``modified_at`` where it has them. PUT, PATCH and DELETE on such a model
+    (Role and RoleAssignment included) now return 428 without ``If-Match`` or
+    ``If-Unmodified-Since``; a 201 carries ``Location``, ``ETag`` and
+    ``Last-Modified`` (not for a ``many=True`` create). Migration: the validator
+    callbacks of a declared ``Meta`` now take the object (``etag_func(obj)``);
+    set ``object_validators = False`` on it to keep the
+    ``(view, request, **kwargs)`` form, which runs before authorization.
+  - **List envelope:** lists use scrudful's envelope (``count``, ``page_count``,
+    ``first``, ``previous``, ``next``, ``last``, ``content``: entries with
+    ``href``, ``etag``, ``last_modified``, ``link`` and ``content``) through
+    ``rest.RbacPagination``, with ``page`` (from 1) and ``page_size`` (100, at most
+    1000), in place of ``results``. A bad ``page``/``page_size`` is a 400 with the
+    canonical codes ``invalid``, ``min_value`` or ``max_value``.
+    ``DefaultPageNumberPagination`` is no longer the default.
+  - **Errors** are RFC 9457 problem details (``application/problem+json``, with
+    the problem-details schema and context Links) when ``REST_FRAMEWORK
+    ["EXCEPTION_HANDLER"]`` is the new ``"scoped_rbac.rest.exception_handler"``:
+    ``type``, ``title``, ``status``, ``detail`` and a ``code``
+    (``permission_denied``, ``not_found``, ``reserved_rbac_context``,
+    ``primary_key_changed``, ``not_authenticated``, ``method_not_allowed``,
+    ``parse_error``, ``precondition_required``, ...). Validation errors are 400
+    with ``errors: {"<dotted.path>": [{"code", "message"}]}`` (non-field errors
+    under ``""``), in scoped-rbac's own wording per canonical code; scoped-rbac's
+    own messages (e.g. "Not a role of this API.") are kept, with code ``invalid``.
+    Unauthenticated requests are 401 (DRF answered 403 with session
+    authentication). scrudful's 400/412/428 are problem details too.
+  - **OPTIONS** answers with the HTTP Schema Resource and needs no RBAC grant and
+    no authenticated user (it was RBAC-checked and could be 403). A method the
+    view does not serve is now 405 for every user (it could be 403).
+  - ``Allow`` is sent only on OPTIONS and 405 responses.
+
+  ``perform_create`` / ``perform_update`` raise the DRF equivalent (same ``code``)
+  of an ``access.AccessError`` from the save hooks. The stub ``list``, ``retrieve``,
+  ``update`` and ``delete`` overrides of ``AccessControlledModelViewSet`` are
+  removed (``delete`` made DRF list DELETE as allowed on list routes).
+
+**Fixed:**
+
+* ``RoleViewSet`` and ``RoleAssignmentViewSet`` computed ``ETag`` and
+  ``Last-Modified`` with an unscoped lookup before authorization, so a 304 or 412
+  could reveal an object the user may not read (#14), and
+  ``RoleAssignmentViewSet``'s callbacks never ran. Hidden and missing objects now
+  answer identically for conditional requests too.
+
 v0.10.1
 ====================
 

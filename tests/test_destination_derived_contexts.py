@@ -24,6 +24,7 @@ from .helpers import (
     derived,
     grant,
     multi,
+    problem_body,
     tagged,
 )
 from .models import (
@@ -291,7 +292,7 @@ def test_patch_changing_primary_key_to_another_object_is_rejected(user):
     )
 
     assert response.status_code == 400, response.content
-    assert [error.code for error in response.data] == ["primary_key_changed"]
+    assert problem_body(response)["code"] == "primary_key_changed"
     victim.refresh_from_db()
     mine.refresh_from_db()
     assert (victim.name, victim.rbac_context) == ("victim", "B")

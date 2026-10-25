@@ -1,0 +1,363 @@
+"""The DRF front end's own pieces: the problem-details exception handler, the
+scrudful configuration of AccessControlledModelViewSet and IsAuthorized's OPTIONS
+rule. The HTTP contract itself is in tests/semantic."""
+
+import json
+
+import pytest
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.http import Http404
+from rest_framework import exceptions
+from rest_framework.exceptions import ErrorDetail
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.test import APIRequestFactory
+from rest_framework.views import APIView
+
+from scoped_rbac import access, conf, rest, semantic
+from scoped_rbac.models import Role
+from scoped_rbac.permissions import IsAuthorized
+from scoped_rbac.rest import AccessControlledModelViewSet, RoleViewSet
+
+from .helpers import (
+    EXAMPLE,
+    PERMISSION_DENIED,
+    NamedModelViewSet,
+    call_view,
+    grant,
+    make_role,
+)
+from .models import ExampleAccessControlledModel
+
+PROBLEM_JSON = "application/problem+json"
+
+
+class Raises(APIView):
+    """A plain (not scrudful) view raising `exc`."""
+
+    permission_classes = [AllowAny]
+    exc = None
+
+    def get(self, request):
+        raise self.exc
+
+
+def raise_through_view(exc, accept="application/json"):
+    view = type("RaisesNow", (Raises,), {"exc": exc}).as_view()
+    request = APIRequestFactory().get("/", HTTP_ACCEPT=accept)
+    return view(request).render()
+
+
+def body(response):
+    return json.loads(response.content)
+
+
+def test_exception_handler_carries_scrudful_marker():
+    from scrudful.rest_framework import exception_handler as scrudful_handler
+
+    assert rest.exception_handler.scrudful_error_links is True
+    assert rest.exception_handler.__wrapped__ is scrudful_handler
+    assert rest.exception_handler.__name__ == "exception_handler"
+    assert "scoped-rbac" in rest.exception_handler.__doc__
+
+
+@pytest.mark.parametrize(
+    "exc, status, code, detail",
+    [
+        (exceptions.NotAuthenticated(), 401, "not_authenticated", "Unauthorized"),
+        (exceptions.AuthenticationFailed(), 401, "not_authenticated", "Unauthorized"),
+        (exceptions.PermissionDenied(), 403, "permission_denied", PERMISSION_DENIED),
+        (exceptions.PermissionDenied("Locked."), 403, "permission_denied", "Locked."),
+        (DjangoPermissionDenied(), 403, "permission_denied", PERMISSION_DENIED),
+        (exceptions.NotFound(), 404, "not_found", "Not found."),
+        (Http404(), 404, "not_found", "Not found."),
+        (exceptions.MethodNotAllowed("PATCH"), 405, "method_not_allowed", None),
+        (exceptions.ParseError("JSON parse error"), 400, "parse_error", None),
+        (exceptions.Throttled(), 429, "throttled", "Request was throttled."),
+        (
+            exceptions.ValidationError(
+                access.ReservedContext.default_message,
+                code=access.ReservedContext.code,
+            ),
+            400,
+            "reserved_rbac_context",
+            access.ReservedContext.default_message,
+        ),
+        (
+            exceptions.ValidationError(
+                access.PrimaryKeyChanged.default_message,
+                code=access.PrimaryKeyChanged.code,
+            ),
+            400,
+            "primary_key_changed",
+            access.PrimaryKeyChanged.default_message,
+        ),
+    ],
+)
+def test_exceptions_become_problem_details(exc, status, code, detail):
+    response = raise_through_view(exc)
+
+    assert response.status_code == status
+    assert response["Content-Type"] == PROBLEM_JSON
+    # A view without scrudful's error entity gets the problem Links too.
+    assert response["Link"] == rest.PROBLEM_LINKS
+    payload = body(response)
+    assert payload["type"] == "about:blank"
+    assert payload["status"] == status
+    assert payload["code"] == code
+    assert payload["detail"] == (detail or payload["title"])
+
+
+def test_problem_is_json_whatever_renderer_was_negotiated():
+    response = raise_through_view(exceptions.NotFound(), accept="text/html")
+
+    assert response["Content-Type"] == PROBLEM_JSON
+    assert body(response)["code"] == "not_found"
+
+
+def test_validation_errors_are_keyed_by_dotted_path():
+    detail = {
+        "name": [ErrorDetail("Too long.", code="max_length")],
+        "non_field_errors": [ErrorDetail("Bad pair.", code="unique")],
+        "nested": {
+            "inner": [ErrorDetail("Wrong type.", code="incorrect_type")],
+            "non_field_errors": [ErrorDetail("Nope.", code="invalid")],
+        },
+        "items": [{}, {"label": [ErrorDetail("Required.", code="required")]}],
+        "tags": {0: [ErrorDetail("Null.", code="null")]},
+        "role": [ErrorDetail("Not a role of this API.", code="scoped_rbac_invalid")],
+    }
+
+    payload = body(raise_through_view(exceptions.ValidationError(detail)))
+
+    def canonical(code):
+        return {"code": code, "message": rest.problems.VALIDATION_MESSAGES[code]}
+
+    assert payload["status"] == 400
+    assert payload["code"] == "invalid"
+    assert payload["detail"] == "Invalid input."
+    assert payload["errors"] == {
+        "name": [canonical("max_length")],
+        "": [canonical("invalid")],
+        "nested.inner": [canonical("invalid")],
+        "nested": [canonical("invalid")],
+        "items.1.label": [canonical("required")],
+        "tags.0": [canonical("null")],
+        "role": [{"code": "invalid", "message": "Not a role of this API."}],
+    }
+
+
+def test_top_level_list_of_errors_is_non_field():
+    payload = body(
+        raise_through_view(
+            exceptions.ValidationError(["One.", ErrorDetail("Two.", code="blank")])
+        )
+    )
+
+    assert payload["errors"] == {
+        "": [
+            {"code": "invalid", "message": "This value is not valid."},
+            {"code": "blank", "message": "This field may not be blank."},
+        ]
+    }
+
+
+def test_other_exceptions_are_left_to_django():
+    with pytest.raises(ValueError):
+        raise_through_view(ValueError("boom"))
+
+
+def test_uniform_errors_off_leaves_drf_bodies(monkeypatch):
+    monkeypatch.setattr(
+        conf, "RESOLVED_SETTINGS", conf.Settings([{"UNIFORM_ERRORS": False}])
+    )
+
+    response = raise_through_view(exceptions.NotFound())
+
+    assert response.status_code == 404
+    assert response["Content-Type"] != PROBLEM_JSON
+    assert body(response) == {"detail": "Not found."}
+
+
+# AccessError from the save hooks: the DRF equivalent, same code
+
+
+def raising_hook(error):
+    class Hooked(NamedModelViewSet):
+        def check_not_reserved_context(self, instance):
+            raise error
+
+    return Hooked
+
+
+@pytest.mark.parametrize(
+    "error, status, code",
+    [
+        (access.AccessDenied(), 403, "permission_denied"),
+        (access.ObjectNotFound(), 404, "not_found"),
+        (access.ReservedContext(), 400, "reserved_rbac_context"),
+        (access.PrimaryKeyChanged(), 400, "primary_key_changed"),
+    ],
+)
+@pytest.mark.parametrize("method", ["post", "patch"])
+@pytest.mark.django_db
+def test_access_errors_from_saves_keep_their_code(user, error, status, code, method):
+    grant(user, {"http.POST": [EXAMPLE], "http.PATCH": [EXAMPLE]}, "A")
+    target = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+
+    response = call_view(
+        raising_hook(error),
+        user,
+        method,
+        {"name": "y", "rbac_context": "A"},
+        pk=None if method == "post" else target.pk,
+    )
+
+    assert response.status_code == status, response.content
+    assert body(response)["code"] == code
+    assert body(response)["detail"] == error.message
+    # Rolled back.
+    assert list(ExampleAccessControlledModel.objects.values_list("name")) == [("x",)]
+
+
+# The scrudful configuration
+
+
+@pytest.mark.django_db
+def test_role_viewsets_take_validators_from_the_object():
+    role = make_role({}, "A")
+    meta = RoleViewSet.Meta
+
+    assert meta.object_validators is True
+    assert meta.etag_func(role) == role.etag
+    assert meta.last_modified_func(role) == role.modified_at
+    assert meta.error == rest.problems.problem_entity()
+
+
+def test_a_model_without_validators_gets_no_preconditions():
+    meta = NamedModelViewSet.Meta
+
+    assert meta.object_validators is False
+    assert getattr(meta, "etag_func", None) is None
+    assert getattr(meta, "last_modified_func", None) is None
+    assert meta.href_func is not None
+
+
+def test_a_declared_meta_overrides_and_is_inherited():
+    def etag(obj):
+        return "custom"
+
+    class Custom(RoleViewSet):
+        class Meta:
+            etag_func = etag
+
+    class Child(Custom):
+        pass
+
+    for viewset in (Custom, Child):
+        assert viewset.Meta.etag_func is etag
+        assert viewset.Meta.object_validators is True
+        assert viewset.Meta.last_modified_func is not None
+
+
+def test_declaring_object_validators_off_drops_the_object_defaults():
+    class Unconditional(RoleViewSet):
+        class Meta:
+            object_validators = False
+
+    assert getattr(Unconditional.Meta, "etag_func", None) is None
+    assert getattr(Unconditional.Meta, "last_modified_func", None) is None
+
+
+def test_served_by_records_drf_when_the_class_is_created():
+    assert "drf" in semantic.served_by["rbac.Role"]
+    assert "drf" in semantic.served_by["rbac.Role.list"]
+    assert "drf" in semantic.served_by["rbac.RoleAssignment"]
+    assert "drf" in semantic.served_by["rbac.Policy"]
+
+
+class RequestIRIViewSet(AccessControlledModelViewSet):
+    """Its IRI needs the request: its Links are computed per request."""
+
+    queryset = ExampleAccessControlledModel.objects.all()
+
+    @property
+    def resource_type_iri(self):
+        return self.request.iri
+
+
+class SlashIRIViewSet(AccessControlledModelViewSet):
+    queryset = ExampleAccessControlledModel.objects.all()
+    resource_type_iri = "https://example.com/vocab/Thing"
+
+
+def test_links_of_an_iri_known_only_per_request():
+    request = APIRequestFactory().get("/")
+    request.iri = "rbac.Role"
+    view = RequestIRIViewSet()
+    view.request = request
+    meta = RequestIRIViewSet.Meta
+
+    assert meta.schema_link_or_func(view, request) == semantic.schema_link(
+        request, "rbac.Role"
+    )
+    assert meta.list_context_link_or_func(view, request) == semantic.context_link(
+        request, "rbac.Role.list"
+    )
+    request.iri = "https://example.com/vocab/Thing"
+    assert meta.schema_link_or_func(view, request) is None
+
+
+def test_an_iri_with_a_slash_gets_no_links():
+    assert getattr(SlashIRIViewSet.Meta, "schema_link_or_func", None) is None
+    assert "https://example.com/vocab/Thing" not in semantic.served_by
+
+
+# IsAuthorized: OPTIONS and unserved methods
+
+
+class Described(AccessControlledModelViewSet):
+    queryset = Role.objects.all()
+    resource_type_iri = "rbac.Role"
+    permission_classes = [IsAuthorized]
+
+
+def described(method, user):
+    """A `Described` list view for a `method` request by `user` (GET only is
+    served)."""
+    request = APIRequestFactory().generic(method, "/")
+    request.user = user
+    view = Described()
+    view.get = view.list
+    view.action = "list" if method == "GET" else None
+    return request, view
+
+
+@pytest.mark.parametrize("method", ["OPTIONS", "DELETE"])
+@pytest.mark.django_db
+def test_options_and_unserved_methods_need_no_grant(user, method):
+    request, view = described(method, user)
+
+    assert IsAuthorized().has_permission(request, view) is True
+
+
+@pytest.mark.django_db
+def test_a_served_method_still_needs_a_grant(user):
+    request, view = described("GET", user)
+
+    assert IsAuthorized().has_permission(request, view) is False
+
+
+def test_allow_is_sent_only_on_options_and_405():
+    class Plain(rest.SemanticHTTPHeaders, APIView):
+        permission_classes = [AllowAny]
+
+        def get(self, request):
+            return Response({})
+
+    view = Plain.as_view()
+    factory = APIRequestFactory()
+
+    assert "Allow" not in view(factory.get("/"))
+    assert "Allow" in view(factory.options("/"))
+    assert "Allow" in view(factory.delete("/"))

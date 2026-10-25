@@ -106,6 +106,10 @@ def pytest_configure(config):
             "DEFAULT_PERMISSION_CLASSES": [
                 "scoped_rbac.permissions.IsAuthorized",
             ],
+            "EXCEPTION_HANDLER": "scoped_rbac.rest.exception_handler",
+            # The conformance suite's DRF mount (tests/urls.py) is namespaced, so
+            # that detail URLs of its requests are reversed under it.
+            "DEFAULT_VERSIONING_CLASS": "rest_framework.versioning.NamespaceVersioning",
         },
         SCOPED_RBAC={
             "POLICY_FOR_UNAUTHENTICATED": "tests.policy.policy_for_unauthenticated",

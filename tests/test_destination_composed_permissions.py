@@ -16,6 +16,7 @@ from .helpers import (
     assert_reserved_context_rejected,
     call_view,
     grant,
+    scrudful_preconditions,
     with_permissions,
 )
 from .models import (
@@ -37,6 +38,7 @@ def test_patch_through_composed_permission_classes_checks_saved_context(
         "patch",
         {"rbac_context": "V"},
         pk=ra_patcher_in_a.pk,
+        headers=scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_permission_denied(response)

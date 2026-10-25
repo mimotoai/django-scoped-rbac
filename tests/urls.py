@@ -1,4 +1,4 @@
-from django.urls import include, re_path
+from django.urls import include, path, re_path
 from rest_framework.permissions import AllowAny
 from rest_framework.schemas import get_schema_view
 
@@ -28,6 +28,20 @@ router.register(
     r"example-cached-contexts-models", rest.ExampleCachedContextsModelViewSet
 )
 
+# The worked example of the conformance suite (tests/semantic), under each mount.
+example_router = scoped_rbac.urls.OpenRouter()
+example_router.register(
+    r"example-access-controlled-models", rest.ExampleAccessControlledModelViewSet
+)
+
+# The DRF mount of the conformance suite. Its namespace makes DRF's
+# NamespaceVersioning (the test settings' DEFAULT_VERSIONING_CLASS) reverse the
+# detail URLs of a request to this mount under this mount.
+drf_patterns = [
+    path("scoped-rbac/", include(scoped_rbac.urls)),
+    path("example/", include(example_router.urls)),
+]
+
 # router.registry.extend(scoped_rbac.urls.router.registry)
 schema_view = get_schema_view("Test Scoped RBAC API", permission_classes=[AllowAny])
 
@@ -40,4 +54,5 @@ urlpatterns = [
         r"^api/rest-framework/auth",
         include("rest_framework.urls", namespace="rest_framework"),
     ),
+    path("drf/", include((drf_patterns, "drf"), namespace="drf")),
 ]

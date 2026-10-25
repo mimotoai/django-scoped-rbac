@@ -17,6 +17,7 @@ from .helpers import (
     assert_permission_denied,
     call_view,
     grant,
+    scrudful_preconditions,
     with_permissions,
 )
 from .models import ExampleAccessControlledModel, ExampleBothContextsModel
@@ -54,7 +55,12 @@ def test_composed_rbac_permission_still_checks_the_destination(
     viewset = with_permissions(RoleAssignmentViewSet, *permissions)
 
     response = call_view(
-        viewset, user, "patch", {"rbac_context": "V"}, pk=ra_patcher_in_a.pk
+        viewset,
+        user,
+        "patch",
+        {"rbac_context": "V"},
+        pk=ra_patcher_in_a.pk,
+        headers=scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_permission_denied(response)
@@ -73,7 +79,12 @@ def test_destination_requires_rbac_even_when_another_permission_allows(
     viewset = with_permissions(RoleAssignmentViewSet, AllowAll | IsAuthorized)
 
     response = call_view(
-        viewset, user, "patch", {"rbac_context": "V"}, pk=ra_patcher_in_a.pk
+        viewset,
+        user,
+        "patch",
+        {"rbac_context": "V"},
+        pk=ra_patcher_in_a.pk,
+        headers=scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_permission_denied(response)
@@ -95,6 +106,7 @@ def test_overriding_post_save_permissions_to_none_skips_the_check(
         "patch",
         {"rbac_context": "V"},
         pk=ra_patcher_in_a.pk,
+        headers=scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert response.status_code == 200, response.content

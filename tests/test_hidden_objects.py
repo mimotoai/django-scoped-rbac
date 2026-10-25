@@ -4,6 +4,7 @@ not act on is 403 (design section 3)."""
 from types import SimpleNamespace
 
 import pytest
+from django.utils.http import http_date, quote_etag
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -28,6 +29,7 @@ from .helpers import (
     client_for,
     grant,
     make_role,
+    problem_body,
     with_permissions,
 )
 from .models import ExampleAccessControlledModel, ExampleProjectModel
@@ -64,7 +66,7 @@ def call_named(viewset, user, method, pk, data=None):
 
 def assert_not_found(response):
     assert response.status_code == 404, response.content
-    assert response.data["detail"].code == "not_found"
+    assert problem_body(response)["code"] == "not_found"
 
 
 @pytest.fixture
@@ -191,8 +193,8 @@ def test_unauthenticated_object_denial_is_not_turned_into_404():
 
     response = call_named(viewset, None, "DELETE", target.pk)
 
-    assert response.status_code in (401, 403), response.content
-    assert response.data["detail"].code == "not_authenticated"
+    assert response.status_code == 401, response.content
+    assert problem_body(response)["code"] == "not_authenticated"
 
 
 @pytest.mark.django_db
@@ -226,7 +228,9 @@ def test_hidden_and_missing_objects_get_identical_responses(user, hidden, method
 
     assert hidden_response.status_code == missing_response.status_code == 404
     assert hidden_response.content == missing_response.content
-    assert hidden_response.data["detail"] == access.ObjectNotFound.default_message
+    assert (
+        problem_body(hidden_response)["detail"] == access.ObjectNotFound.default_message
+    )
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])
@@ -254,3 +258,58 @@ def test_hidden_and_missing_roles_get_identical_responses(user, method, resource
     assert hidden_response.get("Content-Length") == missing_response.get(
         "Content-Length"
     )
+
+
+def _conditional_headers(obj):
+    """Each precondition a client could send for `obj`, by method: with the
+    validators computed before authorization, each would answer other than 404."""
+    etag = quote_etag(obj.etag)
+    later = http_date(obj.modified_at.timestamp() + 3600)
+    return [
+        ("GET", {"HTTP_IF_NONE_MATCH": etag}),
+        ("GET", {"HTTP_IF_NONE_MATCH": "*"}),
+        ("GET", {"HTTP_IF_MODIFIED_SINCE": later}),
+        ("HEAD", {"HTTP_IF_NONE_MATCH": etag}),
+        ("HEAD", {"HTTP_IF_MODIFIED_SINCE": later}),
+        ("PUT", {"HTTP_IF_MATCH": etag}),
+        ("PUT", {"HTTP_IF_MATCH": '"stale"'}),
+        ("PATCH", {"HTTP_IF_MATCH": etag}),
+        ("PATCH", {}),
+        ("DELETE", {"HTTP_IF_MATCH": etag}),
+        ("DELETE", {"HTTP_IF_MATCH": "*"}),
+    ]
+
+
+@pytest.mark.parametrize("case", range(11))
+@pytest.mark.parametrize("resource", ["role", "role-assignment"])
+@pytest.mark.django_db
+def test_hidden_and_missing_roles_get_identical_conditional_responses(
+    user, resource, case
+):
+    # Plan 1's "404 for every method" holds for conditional requests too: the
+    # preconditions are evaluated only after the object checks (#14).
+    iri = ROLE if resource == "role" else RA
+    grant(user, {m: [iri] for m in access_methods()}, "B")
+    if resource == "role":
+        url = ROLE_URL
+        hidden_object, missing = make_role({}, "A"), make_role({}, "A")
+    else:
+        url = RA_URL
+        hidden_object, missing = (assign(user, make_role({}), "A") for _ in "ab")
+    missing_pk = missing.pk
+    missing.delete()
+    method, headers = _conditional_headers(hidden_object)[case]
+    client = client_for(user)
+
+    def send_to(pk):
+        return getattr(client, method.lower())(
+            url.format(pk), {"rbac_context": "B"}, format="json", **headers
+        )
+
+    hidden_response, missing_response = send_to(hidden_object.pk), send_to(missing_pk)
+
+    assert hidden_response.status_code == missing_response.status_code == 404
+    assert hidden_response.content == missing_response.content
+    assert dict(hidden_response.headers) == dict(missing_response.headers)
+    assert "ETag" not in hidden_response
+    assert "Last-Modified" not in hidden_response

@@ -28,6 +28,7 @@ from .helpers import (
     grant,
     make_role,
     role_link,
+    scrudful_preconditions,
     tagged,
     user_link,
     with_permissions,
@@ -62,6 +63,7 @@ def test_patch_into_reserved_some_context_is_rejected(user, ra_patcher_in_a):
         RA_URL.format(ra_patcher_in_a.pk),
         {"rbac_context": SOME_CONTEXT, "role": role_link(powerful_role)},
         format="json",
+        **scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_reserved_context_rejected(response)
@@ -125,7 +127,10 @@ def test_patch_into_reserved_context_variant_is_rejected(
     grant(user, {"http.PATCH": [RA]}, variant, variant.strip())
 
     response = client_for(user).patch(
-        RA_URL.format(ra_patcher_in_a.pk), {"rbac_context": variant}, format="json"
+        RA_URL.format(ra_patcher_in_a.pk),
+        {"rbac_context": variant},
+        format="json",
+        **scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_reserved_context_rejected(response)
@@ -175,6 +180,7 @@ def test_reserved_context_check_uses_permission_contexts_for(user, ra_patcher_in
         "patch",
         {"role": role_link(reserved_role)},
         pk=ra_patcher_in_a.pk,
+        headers=scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_reserved_context_rejected(response)

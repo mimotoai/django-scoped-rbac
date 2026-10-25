@@ -100,7 +100,7 @@ def get_role_list():
 @step
 def role_list_contains(*role_urls):
     list_json = http_response.json()
-    urls = [x["url"] for x in list_json["results"]]
+    urls = [x["href"] for x in list_json["content"]]
     for role_url in role_urls:
         assert role_url in urls, f"No matching role for {role_url} in {urls}"
 
@@ -108,7 +108,7 @@ def role_list_contains(*role_urls):
 @step
 def role_list_does_not_contain(*role_urls):
     list_json = http_response.json()
-    urls = [x["url"] for x in list_json["results"]]
+    urls = [x["href"] for x in list_json["content"]]
     for role_url in role_urls:
         assert role_url not in urls, f"Found a matching role for {role_url} in {urls}"
 

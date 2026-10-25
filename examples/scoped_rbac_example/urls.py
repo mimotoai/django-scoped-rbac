@@ -30,6 +30,8 @@ schema_view = get_schema_view(
 urlpatterns = [
     path("admin/", admin.site.urls),
     re_path(r"^api/", include(router.urls), name="api"),
+    # The schemas and JSON-LD contexts the responses' Links point to.
+    path("api/semantic/", include("scoped_rbac.semantic_urls")),
     re_path(r"^api/schemas", schema_view, name="api-schema"),
     re_path(
         r"^api/rest-framework/auth",

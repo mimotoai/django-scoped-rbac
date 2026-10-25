@@ -96,10 +96,17 @@ class IsAuthorized(permissions.BasePermission):
 
     def has_permission(self, request, view):
         """
-        Requires the view to be an `AccessControlledAPIView`.
+        Requires the view to be an `AccessControlledAPIView`. OPTIONS needs no
+        grant, and a method the view does not serve is left to its 405.
         """
         if not hasattr(view, "resource_type_iri_for"):
             return _deny_unconfigured(request, view)
+        if request.method == "OPTIONS":
+            # OPTIONS needs no grant: it describes the endpoint, not its objects.
+            return True
+        if request.method not in getattr(view, "allowed_methods", (request.method,)):
+            # Not served: let the view answer 405, as for any user.
+            return True
         if request.method in ("PUT", "POST"):
             resource = request.data if request.method in ("PUT", "POST") else None
             rbac_contexts = self.contexts_from(view, resource)

@@ -578,7 +578,8 @@ def test_list_route_with_lookup_named_kwarg_is_filtered_per_object(
     response = call_as(user, NamedModelViewSet.as_view({"get": "list"}), pk="123")
 
     assert response.status_code == 200, response.data
-    assert sorted(item["name"] for item in response.data) == expected
+    names = sorted(entry["content"]["name"] for entry in response.data["content"])
+    assert names == expected
 
 
 @pytest.mark.django_db

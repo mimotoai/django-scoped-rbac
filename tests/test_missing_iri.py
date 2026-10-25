@@ -51,7 +51,8 @@ def test_view_without_iri_is_denied(who, user, local_staff, caplog):
     account = {"anonymous": None, "user": user, "staff": local_staff}[who]
     with caplog.at_level(logging.ERROR, logger="scoped_rbac"):
         response = call(PlainView, account)
-    assert response.status_code == 403
+    # Unauthenticated is 401 (with uniform errors), however the view denies.
+    assert response.status_code == (401 if account is None else 403)
     records = [r for r in caplog.records if r.name == "scoped_rbac"]
     assert len(records) == 1
     assert records[0].levelno == logging.ERROR

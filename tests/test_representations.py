@@ -11,6 +11,7 @@ from .helpers import (
     assign,
     client_for,
     make_role,
+    scrudful_preconditions,
 )
 
 ROLE_LIST_URL = "/api/scoped-rbac/roles/"
@@ -40,7 +41,7 @@ def test_role_representation(superuser):
     assert detail.status_code == 200, detail.content
     assert detail.json() == expected
     assert list(detail.json()) == ["url", "rbac_context", "definition"]
-    assert listed.json()["results"] == [expected]
+    assert [entry["content"] for entry in listed.json()["content"]] == [expected]
 
 
 @pytest.mark.django_db
@@ -77,7 +78,7 @@ def test_role_assignment_representation(superuser, django_user_model):
     assert detail.status_code == 200, detail.content
     assert detail.json() == expected
     assert list(detail.json()) == ["url", "rbac_context", "user", "role"]
-    assert listed.json()["results"] == [expected]
+    assert [entry["content"] for entry in listed.json()["content"]] == [expected]
 
 
 @pytest.mark.django_db
@@ -94,7 +95,7 @@ def test_role_assignment_list_queries_do_not_grow_per_row(
     with django_assert_max_num_queries(6):
         response = client.get(RA_LIST_URL)
 
-    assert len(response.json()["results"]) == 8
+    assert len(response.json()["content"]) == 8
 
 
 @pytest.mark.django_db
@@ -127,6 +128,7 @@ def test_role_assignment_accepts_iris(superuser, django_user_model):
         RA_URL.format(assignment.pk),
         {"role": absolute(ROLE_URL.format(other_role.pk))},
         format="json",
+        **scrudful_preconditions(assignment),
     )
 
     assert patched.status_code == 200, patched.content
@@ -166,8 +168,10 @@ def test_role_assignment_rejects_bad_role_iri_with_400(
     )
 
     assert response.status_code == 400, response.content
-    assert response.data == {"role": ["Not a role of this API."]}
-    assert response.data["role"][0].code == "scoped_rbac_invalid"
+    # scoped-rbac's own error (code scoped_rbac_invalid) keeps its message.
+    assert response.json()["errors"] == {
+        "role": [{"code": "invalid", "message": "Not a role of this API."}]
+    }
     assert not RoleAssignment.objects.exists()
 
 
@@ -189,8 +193,9 @@ def test_role_assignment_rejects_bad_user_iri_with_400(superuser, user_iri):
     )
 
     assert response.status_code == 400, response.content
-    assert response.data == {"user": ["Not a user of this API."]}
-    assert response.data["user"][0].code == "scoped_rbac_invalid"
+    assert response.json()["errors"] == {
+        "user": [{"code": "invalid", "message": "Not a user of this API."}]
+    }
     assert not RoleAssignment.objects.exists()
 
 
@@ -209,7 +214,8 @@ def test_role_assignment_rejects_non_string_references(
     )
 
     assert response.status_code == 400, response.content
-    assert {key: [e.code for e in errors] for key, errors in response.data.items()} == {
+    errors = response.json()["errors"]
+    assert {key: [e["code"] for e in values] for key, values in errors.items()} == {
         "user": [code],
         "role": [code],
     }
@@ -222,8 +228,9 @@ def test_role_assignment_requires_user_and_role_on_create(superuser):
     )
 
     assert response.status_code == 400, response.content
-    assert set(response.data) == {"user", "role"}
-    assert {errors[0].code for errors in response.data.values()} == {"required"}
+    errors = response.json()["errors"]
+    assert set(errors) == {"user", "role"}
+    assert {values[0]["code"] for values in errors.values()} == {"required"}
 
 
 @pytest.mark.django_db

@@ -235,15 +235,15 @@ def test_unauthenticated_user():
     Then.http.status_code_is(200)
 
     When.http.put(location, {"name": "bar"}, format="json")
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(401)
 
     When.http.delete(location)
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(401)
 
     When.http.get(reverse("exampleaccesscontrolledmodel-list"))
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(401)
     When.http.head(reverse("exampleaccesscontrolledmodel-list"))
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(401)
 
 
 @pytest.mark.django_db

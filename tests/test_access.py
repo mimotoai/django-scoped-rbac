@@ -167,8 +167,11 @@ def test_check_not_reserved_context_override_is_honoured_on_create(user, hooked)
         hooked, user, "post", {"name": "forbidden", "rbac_context": "A"}
     )
 
+    # The hook's error (its own code is not a canonical one) is a non-field error.
     assert response.status_code == 400, response.content
-    assert "hook_rejected" in str(response.data)
+    assert response.data["errors"] == {
+        "": [{"code": "invalid", "message": "This value is not valid."}]
+    }
     assert not ExampleAccessControlledModel.objects.exists()
 
 

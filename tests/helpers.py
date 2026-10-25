@@ -1,5 +1,7 @@
 """Shared helpers for the update-authorization tests (GitLab issue #1)."""
 
+import json
+
 from django.db import router
 from django.test import override_settings
 from django.utils.http import http_date, quote_etag
@@ -121,9 +123,12 @@ VIEW_ACTIONS = {
 }
 
 
-def call_view(viewset, user, method, data=None, pk=None):
-    """Call `viewset`'s action for `method` directly (no URL routing) as `user`."""
-    request = getattr(APIRequestFactory(), method)("/", data, format="json")
+def call_view(viewset, user, method, data=None, pk=None, headers=None):
+    """Call `viewset`'s action for `method` directly (no URL routing) as `user`,
+    with `headers` (WSGI names, e.g. those of `scrudful_preconditions`)."""
+    request = getattr(APIRequestFactory(), method)(
+        "/", data, format="json", **(headers or {})
+    )
     force_authenticate(request, user=user)
     view = viewset.as_view({method: VIEW_ACTIONS[method]})
     kwargs = {} if pk is None else {"pk": str(pk)}
@@ -142,15 +147,22 @@ def scrudful_preconditions(obj):
 # Assertions
 
 
+def problem_body(response):
+    """The problem details body of a (rendered) error response."""
+    assert response["Content-Type"] == "application/problem+json", response.content
+    return json.loads(response.content)
+
+
 def assert_permission_denied(response):
     assert response.status_code == 403, response.content
-    assert response.data["detail"] == PERMISSION_DENIED
-    assert response.data["detail"].code == "permission_denied"
+    body = problem_body(response)
+    assert body["detail"] == PERMISSION_DENIED
+    assert body["code"] == "permission_denied"
 
 
 def assert_reserved_context_rejected(response):
     assert response.status_code == 400, response.content
-    assert [error.code for error in response.data] == ["reserved_rbac_context"]
+    assert problem_body(response)["code"] == "reserved_rbac_context"
 
 
 # Permissions and views
