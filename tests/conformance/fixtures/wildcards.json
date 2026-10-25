@@ -457,6 +457,58 @@
       ]
     },
     {
+      "name": "moved_condition_already_under_any",
+      "description": "A condition on an action, moved down to the \"*\" resource type, where the same condition is, is listed once.",
+      "assignments": [
+        {
+          "definition": [
+            {
+              "http.GET": "a == 1"
+            }
+          ],
+          "context": "c1"
+        },
+        {
+          "definition": {
+            "http.GET": {
+              "*": {
+                "condition": "a == 1"
+              }
+            }
+          },
+          "context": "c1"
+        }
+      ],
+      "wire": {
+        "__SOME_CONTEXT__": {
+          "http.GET": {
+            "*": {
+              "conditions": [
+                {
+                  "condition": "a == 1"
+                }
+              ]
+            }
+          }
+        },
+        "c1": {
+          "http.GET": {
+            "*": {
+              "conditions": [
+                {
+                  "condition": "a == 1"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 1}, "expected": "allowed", "conditions": [{"condition": "a == 1", "decision": "allowed"}]},
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 2}, "expected": "denied", "conditions": [{"condition": "a == 1", "decision": "denied"}]}
+      ]
+    },
+    {
       "name": "literal_star_keys",
       "description": "A request whose key is \"*\" matches the \"*\" key once.",
       "assignments": [

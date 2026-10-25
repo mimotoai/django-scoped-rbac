@@ -201,6 +201,16 @@ WILDCARD_CASES = [
         "probes": grid(["c1"], [GET], [THING], [{"a": 1}, {"a": 2}]),
     },
     {
+        "name": "moved_condition_already_under_any",
+        "description": 'A condition on an action, moved down to the "*" resource '
+        "type, where the same condition is, is listed once.",
+        "assignments": [
+            role([{GET: "a == 1"}], "c1"),
+            role({GET: {"*": {"condition": "a == 1"}}}, "c1"),
+        ],
+        "probes": grid(["c1"], [GET], [THING], [{"a": 1}, {"a": 2}]),
+    },
+    {
         "name": "literal_star_keys",
         "description": 'A request whose key is "*" matches the "*" key once.',
         "assignments": [role({"*": {"*": {"condition": "a == 1"}}}, "*")],

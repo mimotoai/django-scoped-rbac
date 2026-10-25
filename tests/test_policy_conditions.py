@@ -311,3 +311,53 @@ def test_an_expression_is_compiled_once(monkeypatch):
         root.should_allow(Permission("GET", "T"), "c", {"a": a})
 
     assert compiled == ["a == 1"]
+
+
+def test_a_subclass_survives_a_pickle_round_trip():
+    import pickle
+
+    condition = Negated("false", "m")
+
+    copy = pickle.loads(pickle.dumps(condition))
+
+    assert type(copy) is Negated
+    assert copy == condition and copy.message == "m"
+    assert copy.evaluate_condition({}) is policy.Decision.ALLOWED  # Negated.
+    node = pickle.loads(
+        pickle.dumps(PolicyNode(conditions=[Expression("false"), condition]))
+    )
+    assert [type(c) for c in node.conditions] == [Expression, Negated]
+
+
+@pytest.mark.parametrize(
+    "make",
+    [Expression, lambda v, m=None: Operator({"operator": v}, m)],
+    ids=["expression", "operator"],
+)
+def test_an_empty_message_is_a_message(make):
+    """A condition with the message "" is not the same as one without a message."""
+    without, empty = make("a == 1"), make("a == 1", "")
+
+    merged = PolicyNode(conditions=[without]).sum_with(empty)
+
+    assert without != empty
+    assert merged.conditions == (without, empty)
+    assert [c.to_json().get("message") for c in merged.conditions] == [None, ""]
+
+
+def test_a_condition_moved_down_the_any_chain_is_not_listed_twice():
+    """A condition on an action, moved down to the "*" resource type, where the
+    same condition already is, is listed once, and the wire format is a
+    fixpoint."""
+    condition = Expression("a == 1")
+    action = PolicyNode(
+        children={"*": PolicyNode(conditions=[condition])}, conditions=[condition]
+    )
+    root = RootPolicy().add_policy(
+        PolicyNode(children={"c1": PolicyNode(children={"GET": action})})
+    )
+
+    wire = root.to_json()
+
+    assert wire == {"c1": {"GET": {"*": {"conditions": [{"condition": "a == 1"}]}}}}
+    assert RootPolicy.from_json(wire).to_json() == wire
