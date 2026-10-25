@@ -26,13 +26,18 @@ higher, at the context level. At the top level of either, and in a key's value:
 - An object maps keys to the policy below them, e.g.
   ``{"http.GET": ["app.Thing"], "http.PUT": true}``.
 - A list may also contain ``{"<key>": <condition>}`` items, which allow the key
-  when the condition holds, e.g. ``[{"http.DELETE": "status == 'draft'"}]``.
+  when the condition holds, e.g. ``[{"http.DELETE": "status == 'draft'"}]``. The
+  item's value is a CEL string or a condition object (below).
 
 A *condition* is a CEL expression string, or an operator configuration such as
-``{"operator": "is_allowed_transition", "field": "status"}``. A list item's value
-may be one as it is. Elsewhere, it is written as a condition object,
-``{"condition": <condition>}`` (which a list item's value may also be), at the
-levels below; it allows when the condition holds, whatever the remaining keys.
+``{"operator": "is_allowed_transition", "field": "status"}``. It is mostly written
+as a *condition object*, ``{"condition": <condition>}``, which allows when the
+condition holds, whatever the remaining keys. A CEL string may also be written as
+it is as a list item's value, and three levels down in a settings default; an
+operator configuration, in a list two levels down (see the table below). An
+operator configuration written as it is anywhere else is not a condition: as a list
+item's value, for example, it is an invalid condition (see below), which raises
+when evaluated.
 
 Where conditions go
 -------------------
@@ -40,8 +45,8 @@ Where conditions go
 The grammar counts levels from the top of the definition, so a value means
 different things at different levels, and a role definition and a settings default
 (which has one more level above) differ. In particular, a condition object is read
-as one only at the top and two levels below it; anywhere else it is read as
-something else, without an error:
+as one only at the top, as a list item's value, and two levels below the top;
+anywhere else it is read as something else, without an error:
 
 .. list-table::
    :widths: 22 39 39
@@ -62,19 +67,24 @@ something else, without an error:
        Give the context a condition with a list item at the top,
        ``[{"ctx": "<CEL>"}]``.
    * - Two levels down
-     - The resource type's grant: ``true``, ``false`` or a condition object. A
-       string, a list of strings or another object names keys below the resource
-       type, which no request reaches, so it grants nothing.
-     - The action's grant: ``true``, ``false``, resource type names, a condition
-       object (a condition on the action, for every resource type), or an object
-       mapping resource types to their grant (three levels down).
+     - The resource type's grant: ``true``, ``false``, a condition object, or a
+       list of operator configurations as they are (each a condition), e.g.
+       ``{"http.GET": {"app.Thing": [{"operator": ...}]}}``. A string in the list,
+       or a string or other object instead of the list, names keys below the
+       resource type, which no request reaches, so it grants nothing.
+     - The action's grant: ``true``, ``false``, a condition object (a condition
+       on the action, for every resource type), an object mapping resource types
+       to their grant (three levels down), or a list of resource type names and
+       operator configurations as they are (each a condition on the action, for
+       every resource type), e.g. ``{"ctx": {"http.GET": [{"operator": ...}]}}``.
    * - Three levels down
      - Not reached by requests.
      - The resource type's grant: ``true``, ``false`` or a CEL string, which is a
        condition. A condition object, or any other value, is an invalid
        condition: evaluating it raises an error.
 
-Two levels down, a list of ``{"<key>": <condition>}`` items raises an error.
+Two levels down, a list item that is an object without ``"operator"`` (such as
+``{"<key>": <condition>}``) raises an error.
 
 For example, the same grant, a condition on ``http.PUT`` of ``app.Thing``:
 

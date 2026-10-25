@@ -67,6 +67,18 @@ def test_get_contexts_for_a_deprecated_empty_policy_dict():
     assert RootPolicy().add_policy(empty).get_contexts_for(GET_THING) is None
 
 
+def test_a_deprecated_policy_set_default_is_a_context_grant():
+    from scoped_rbac.permissions import build_policy
+    from scoped_rbac.policy import PolicySet
+
+    with pytest.deprecated_call():
+        default = PolicySet("ctx1")
+    built = build_policy([default], [])
+
+    assert set(built.get_contexts_for(GET_THING)) == {"ctx1", SOME_CONTEXT}
+    assert built.should_allow(GET_THING, SOME_CONTEXT)
+
+
 @pytest.mark.parametrize("lone", [Expression("a == 1"), Operator({"operator": "x"})])
 def test_get_contexts_for_a_lone_condition_root(lone):
     assert RootPolicy().add_policy(lone).get_contexts_for(GET_THING) is None

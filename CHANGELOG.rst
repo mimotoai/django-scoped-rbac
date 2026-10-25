@@ -80,10 +80,11 @@ new *Policies* documentation page.
   normalisation as for ``__``-prefixed contexts, so e.g. ``" *"`` and the
   fullwidth ``"＊"`` too) are rejected with 400, code ``reserved_rbac_context``.
 * A settings default that is only a context name or a list of context names (e.g.
-  ``"ctx1"`` or ``["ctx1", "ctx2"]``) is treated like any other context grant: GET
-  lists are restricted to those contexts (0.9.2 left them unfiltered), and the
-  grants also apply in ``__SOME_CONTEXT__`` (0.9.2 did not copy them there), so
-  list and other requests checked in some context are allowed by them.
+  ``"ctx1"`` or ``["ctx1", "ctx2"]``, or the deprecated ``PolicySet("ctx1")``) is
+  treated like any other context grant: GET lists are restricted to those
+  contexts (0.9.2 left them unfiltered), and the grants also apply in
+  ``__SOME_CONTEXT__`` (0.9.2 did not copy them there), so list and other
+  requests checked in some context are allowed by them.
 * A policy made only of top-level conditions leaves GET lists unfiltered however it
   was built; 0.9.2 filtered one built as a ``CompoundPolicy``, or merged with an
   empty grant, to no contexts (#5). So does a policy that grants nothing, such as a
