@@ -30,6 +30,10 @@ class ExampleAccessControlledModel(ScopedRbacTestModel, AccessControlledModel):
         "An example AccessControlledModel for testing and demonstration purposes.",
     )
 
+    def to_cel(self):
+        """The fields CEL conditions in the tests read."""
+        return {"name": self.name}
+
 
 class ExampleWithMultipleContexts(ScopedRbacTestModel, models.Model):
     resource_type = ResourceType(

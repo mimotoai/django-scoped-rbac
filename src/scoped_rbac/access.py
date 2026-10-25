@@ -10,7 +10,7 @@ from typing import Any
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models, transaction
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 
 from . import policy
 from .conf import policy_for_authenticated, policy_for_staff, policy_for_unauthenticated
@@ -220,12 +220,26 @@ def may_act_in(request, permission: Permission, context: str, resource=None) -> 
 
 
 def may_request(
-    request, permission: Permission, contexts: Sequence[str], resource=None
+    request,
+    permission: Permission,
+    contexts: Sequence[str],
+    resource=None,
+    *,
+    allow_undetermined: bool = False,
 ) -> bool:
-    """True if `permission` is allowed in any of `contexts` for `resource`."""
+    """True if `permission` is allowed in any of `contexts` for `resource`.
+
+    With `allow_undetermined`, an ``UNDETERMINED`` decision also passes: only
+    ``DENIED`` fails. It is for a gate with no resource (e.g. a GET list) whose
+    every later check is per object and fails closed, so that a grant conditional
+    on the objects' fields can reach those checks."""
     effective_policy = policy_for(request)
     for context in contexts:
-        if effective_policy.should_allow(permission, context, resource):
+        if allow_undetermined:
+            decision = effective_policy.evaluate(permission, context, resource)
+            if decision is not policy.Decision.DENIED:
+                return True
+        elif effective_policy.should_allow(permission, context, resource):
             return True
     return False
 
@@ -241,12 +255,30 @@ def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) ->
 def filter_authorized(
     queryset: QuerySet, policy: RootPolicy, permission: Permission
 ) -> QuerySet:
-    contexts = policy.get_contexts_for(permission)
-    if contexts is None:
+    """
+    `queryset` restricted to the objects `policy` may grant `permission` on (#5):
+    those in the contexts that grant it outright, and those in a context that may
+    grant it by a condition for which the condition holds, evaluated per object
+    with the object as the resource (as object checks do). It stays one queryset,
+    so pagination and ``count()`` see only the authorized objects.
+    """
+    scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
+    if scope.unrestricted:
         return queryset
-    if not contexts:
+    if scope.conditional_anywhere:
+        candidates = queryset
+    elif scope.conditional:
+        candidates = queryset.filter(rbac_context__in=scope.conditional)
+    else:
+        candidates = queryset.none()
+    allowed_pks = [
+        obj.pk
+        for obj in candidates.exclude(rbac_context__in=scope.outright).iterator()
+        if policy.should_allow(permission, obj.rbac_context, obj)
+    ]
+    if not scope.outright and not allowed_pks:
         return queryset.none()
-    return queryset.filter(rbac_context__in=contexts)
+    return queryset.filter(Q(rbac_context__in=scope.outright) | Q(pk__in=allowed_pks))
 
 
 class SaveCheck:

@@ -1,10 +1,13 @@
-"""GET lists are filtered to the contexts of a user's policy (RbacFilter); a grant
-in any context ("*") leaves them unfiltered only for the permission it grants
-outright."""
+"""GET and HEAD lists are filtered (RbacFilter) to the objects the list permission
+may be granted on: the contexts granting it outright, and the objects for which a
+conditional grant's condition holds. A grant in any context ("*") leaves them
+unfiltered only for the permission it grants outright."""
 
 from types import SimpleNamespace
 
 import pytest
+
+from scoped_rbac.policy import ListScope
 
 from .helpers import EXAMPLE, client_for, grant
 from .models import ExampleAccessControlledModel
@@ -66,24 +69,106 @@ def test_a_grant_of_the_listed_type_in_any_context_unfilters_lists(
 
 
 @pytest.mark.django_db
-def test_a_conditional_grant_in_any_context_alone_lists_nothing(
+def test_a_conditional_grant_in_any_context_lists_matching_objects(
     user, objects, default_for_authenticated
 ):
-    # The condition allows the list request (it has no resource), but objects are
-    # not filtered by it: the list is restricted to the named contexts, of which
-    # there is only __SOME_CONTEXT__ (where the "*" grant is copied), so no object
-    # is listed.
-    default_for_authenticated({"*": {"http.GET": {EXAMPLE_LIST: "true"}}})
+    # The list request has no resource, so the condition is undetermined and the
+    # request passes; each object is then listed only if the condition holds for it.
+    default_for_authenticated({"*": {"http.GET": {EXAMPLE_LIST: "name == 'ctx2'"}}})
 
-    assert listed(user) == []
+    assert listed(user) == ["ctx2"]
+
+
+@pytest.mark.django_db
+def test_list_is_filtered_per_permission(user, objects):
+    grant(user, {"http.GET": [EXAMPLE, EXAMPLE_LIST]}, "ctx1")
+    grant(user, {"http.GET": ["app.Other"]}, "ctx2")
+
+    assert listed(user) == ["ctx1"]  # #5 item 1: ctx2 no longer leaks
+
+
+@pytest.mark.django_db
+def test_head_list_is_filtered_like_get(user, objects):
+    grant(user, {"http.GET": [EXAMPLE, EXAMPLE_LIST]}, "ctx1")
+
+    get = client_for(user).get(LIST_URL)
+    head = client_for(user).head(LIST_URL)
+
+    assert head.status_code == 200
+    assert int(head["Content-Length"]) == len(get.content)  # #5 item 3
+
+
+@pytest.mark.django_db
+def test_conditional_list_grant_counts_only_matching_objects(user):
+    # More objects than a page (100), with a match on each side of the page
+    # boundary: the list is filtered before it is paged.
+    ExampleAccessControlledModel.objects.bulk_create(
+        ExampleAccessControlledModel(name=f"n{i}", rbac_context="c") for i in range(105)
+    )
+    grant(
+        user,
+        {"http.GET": {EXAMPLE_LIST: {"condition": "name in ['n1', 'n103']"}}},
+        "c",
+    )
+
+    response = client_for(user).get(LIST_URL)
+
+    assert response.status_code == 200, response.content
+    assert response.data["count"] == 2
+    assert sorted(item["content"]["name"] for item in response.data["results"]) == [
+        "n1",
+        "n103",
+    ]
+
+
+@pytest.mark.django_db
+def test_a_conditional_grant_mixed_with_an_outright_one(user, objects):
+    ExampleAccessControlledModel.objects.create(name="other", rbac_context="ctx2")
+    grant(user, {"http.GET": [EXAMPLE_LIST]}, "ctx1")
+    grant(user, {"http.GET": {EXAMPLE_LIST: {"condition": "name == 'ctx2'"}}}, "ctx2")
+
+    assert listed(user) == ["ctx1", "ctx2"]
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [{"http.GET": ["app.Other"]}, {"http.GET": {EXAMPLE_LIST: {"condition": "false"}}}],
+    ids=["no list grant", "denying condition"],
+)
+@pytest.mark.django_db
+def test_a_list_without_a_grant_is_still_forbidden(user, objects, definition):
+    grant(user, definition, "ctx1")
+
+    assert client_for(user).get(LIST_URL).status_code == 403
+    assert client_for(user).head(LIST_URL).status_code == 403
+
+
+@pytest.mark.django_db
+def test_a_conditional_patch_grant_is_still_forbidden_at_the_gate(user, objects):
+    # Unchanged: only GET and HEAD pass an undetermined decision at the gate.
+    grant(user, {"http.GET": [EXAMPLE, EXAMPLE_LIST]}, "ctx1")
+    grant(user, {"http.PATCH": {EXAMPLE: {"condition": "name == 'ctx1'"}}}, "ctx1")
+
+    response = client_for(user).patch(
+        f"{LIST_URL}{objects['ctx1'].pk}/", {"name": "ctx1"}, format="json"
+    )
+
+    assert response.status_code == 403
 
 
 class StubPolicy:
+    """Grants `permission` outright in `contexts`, or everywhere for ``None``."""
+
     def __init__(self, contexts):
         self.contexts = contexts
 
-    def get_contexts_for(self, permission):
-        return self.contexts
+    def list_scope(self, permission, *, exclude=()):
+        return ListScope(
+            unrestricted=self.contexts is None,
+            outright=frozenset(self.contexts or ()) - set(exclude),
+            conditional=frozenset(),
+            conditional_anywhere=False,
+        )
 
 
 @pytest.mark.parametrize(
@@ -133,3 +218,15 @@ def test_rbac_filter_keeps_every_context_of_the_policy(monkeypatch):
     )
 
     assert sorted(o.rbac_context for o in queryset) == sorted(contexts)
+
+
+@pytest.mark.django_db
+def test_a_conditional_object_grant_reads_only_matching_objects(user, objects):
+    # The gate passes the undetermined GET; the object is then filtered (404) or
+    # allowed by its own condition.
+    grant(user, {"http.GET": {EXAMPLE: {"condition": "name == 'ctx1'"}}}, "ctx1")
+    grant(user, {"http.GET": {EXAMPLE: {"condition": "name == 'ctx1'"}}}, "ctx2")
+    client = client_for(user)
+
+    assert client.get(f"{LIST_URL}{objects['ctx1'].pk}/").status_code == 200
+    assert client.get(f"{LIST_URL}{objects['ctx2'].pk}/").status_code == 404

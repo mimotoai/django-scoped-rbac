@@ -106,4 +106,13 @@ class IsAuthorized(permissions.BasePermission):
         permission = policy.Permission(
             http_action_iri_for(request), view.resource_type_iri_for(request)
         )
-        return access.may_request(request, permission, rbac_contexts, resource)
+        # A GET or HEAD has no resource here, so a grant conditional on the objects'
+        # fields is undetermined: let it through to the per-object checks (list
+        # filtering and object permissions), which fail closed (#5).
+        return access.may_request(
+            request,
+            permission,
+            rbac_contexts,
+            resource,
+            allow_undetermined=request.method in ("GET", "HEAD"),
+        )

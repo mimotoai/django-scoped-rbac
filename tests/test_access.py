@@ -7,6 +7,7 @@ from rest_framework.exceptions import ValidationError
 
 from scoped_rbac import access
 from scoped_rbac.policy import Permission
+from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
 from .helpers import EXAMPLE, NamedModelViewSet, call_view, grant
 from .models import ExampleAccessControlledModel
@@ -69,6 +70,27 @@ def test_filter_authorized_matches_rbac_filter_today(user):
         Permission("http.GET", f"{EXAMPLE}/list"),
     )
     assert [o.rbac_context for o in queryset] == ["ctx1"]
+
+
+@pytest.mark.parametrize(
+    "condition, allowed, allowed_if_undetermined",
+    [("name == 'x'", False, True), ("false", False, False), ("true", True, True)],
+)
+@pytest.mark.django_db
+def test_may_request_allow_undetermined(
+    user, condition, allowed, allowed_if_undetermined
+):
+    """Without a resource, a condition on it is undetermined: denied by default,
+    passed with `allow_undetermined`. A denying condition denies either way."""
+    grant(user, {"http.GET": {EXAMPLE: {"condition": condition}}}, "A")
+    perm = Permission("http.GET", EXAMPLE)
+    request = request_for(user)
+
+    assert access.may_request(request, perm, [SOME_CONTEXT]) is allowed
+    assert (
+        access.may_request(request, perm, [SOME_CONTEXT], allow_undetermined=True)
+        is allowed_if_undetermined
+    )
 
 
 def test_errors_carry_codes():

@@ -201,15 +201,19 @@ action, or any resource type. ``{"http.GET": {"*": true}}`` is the same as
 resource type, and writing an object into the context ``"*"`` is rejected (as for
 contexts starting with ``__``).
 
-A GET list is restricted to the contexts the user's policy names (all of them,
-whatever they grant; issue #5). It is not restricted when the policy allows
-everything, when it has no context entries at all (for example when it is only
-top-level conditions; issue #5), or when it grants the listed permission in any
-context (``"*"``) without conditions. Otherwise grants in any context and top-level
-conditions are ignored when filtering, so they do not widen a list that is
-restricted to named contexts. A ``"*"`` entry counts as a context entry: a policy
-whose only context entry is a conditional grant in ``"*"`` is filtered to no
-contexts.
+A GET or HEAD list is restricted to the objects the list permission may be granted
+on (issue #5). It is not restricted when the policy allows everything or grants the
+listed permission in any context (``"*"``) without conditions. Otherwise it holds
+the objects in the contexts that grant the permission outright, and, where a
+condition may grant it (in a named context, in ``"*"`` or at the top level), each
+object for which ``should_allow`` allows it, with the object as the resource. Grants
+of other permissions do not widen a list. The request itself has no resource, so a
+condition on the objects' fields is ``UNDETERMINED`` for it: a GET or HEAD passes
+unless the decision is ``DENIED``, and is then filtered per object. Evaluating a
+condition per object costs one query for the candidate objects and one CEL
+evaluation each. As for object checks, the model must define ``to_cel()``
+(returning the fields conditions read): evaluating a condition on a model instance
+without it raises ``TypeError``.
 
 Listing and reading an object are different permissions (e.g. ``http.GET`` on
 ``app.Thing/list`` and on ``app.Thing``). A grant of only the list permission in any
@@ -303,13 +307,7 @@ tests. For a policy whose conditions are plain ``Expression`` and ``Operator``
 instances, ``RootPolicy.from_json(policy.to_json())`` evaluates and explains every
 request as the original does (and raises where the original raises), and
 ``to_json`` is a fixpoint. A policy holding a subclass next to its own base
-condition keeps both on the server but reads back as one base condition. GET list
-filtering of such a policy may differ from the original's, in either direction:
-top-level conditions are under ``"*"`` in the wire format, so a policy of only
-top-level conditions (unfiltered) reads back as filtered to no contexts; and
-contexts whose entries grant nothing (such as a role ``false``) are left out, so a
-policy naming only such contexts (filtered to them) reads back as naming none
-(unfiltered).
+condition keeps both on the server but reads back as one base condition.
 
 Policies are immutable, so copies of them are the policies themselves; they can be
 pickled.

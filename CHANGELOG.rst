@@ -25,6 +25,24 @@ Unreleased
   conditions, now lists no contexts (``[]``) instead of being unrestricted
   (``None``), so list filtering fails closed.
 
+* Breaking: list filtering keeps only the contexts where the specific list
+  permission may be granted; conditional grants are evaluated per object (lists may
+  shrink, or grow where a conditional ``*`` grant used to list nothing); HEAD lists
+  are filtered like GET (#5). ``filter_authorized``/``RbacFilter`` list the objects in
+  the contexts granting the permission outright plus each object (one query for the
+  candidates, one evaluation each) for which a condition grants it, with the object
+  as the resource, in one queryset, so pagination and ``count`` are correct.
+  Migration: a model listed under a field-conditional grant must define
+  ``to_cel()`` (returning the fields the conditions read), as object checks already
+  require; without it the list raises ``TypeError``.
+
+* Breaking: for GET and HEAD, ``IsAuthorized.has_permission`` (which has no
+  resource) now passes when the decision is ``UNDETERMINED``, not only
+  ``ALLOWED``: a user whose only list or read grant is conditional on the objects'
+  fields gets 200 with the matching objects (or 404 for a non-matching object)
+  instead of 403. ``DENIED`` is still 403, and other methods are unchanged. New
+  keyword ``access.may_request(..., allow_undetermined=False)``.
+
 * Breaking: ``IsAuthorized`` now denies (403) and logs an ERROR for a view that lacks
   ``resource_type_iri_for`` (#13). Under ``DEFAULT_PERMISSION_CLASSES =
   [IsAuthorized]``, DRF's API root, schema views and other non-RBAC views must set
