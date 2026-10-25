@@ -80,6 +80,30 @@
 
 ---
 
+### Task 0 (carried from plan 1's final review, do first): mark detail lookups in `get_object`
+
+**Why:** plan 1's fix wave (025fc87) chooses `RbacFilter`'s context-only detail scope (`access.scope_by_context`, no per-row CEL) when the view's lookup kwarg is in `view.kwargs`. That fails open in two cases (probed):
+- a `list` route whose URL carries a kwarg named like the lookup (e.g. `groups/<pk>/things/`). This includes conditional-only users through the #5 list deferral, and returns every row in the conditional contexts.
+- a custom `@action(detail=True)` that calls `self.filter_queryset(...)` to list rows.
+
+**Files:** `src/scoped_rbac/rest.py` (`AccessControlledAPIView.get_object`), `src/scoped_rbac/filters.py` (`RbacFilter.is_detail_request`), `docs/policies.rst` (~225), `CHANGELOG.rst`, tests in `tests/test_list_filtering.py` / `tests/test_hidden_objects.py`.
+
+**Interfaces:**
+- `AccessControlledAPIView.get_object` sets a private view attribute (e.g. `self._rbac_one_object = True`) around its `super().get_object()` call and clears it in a `finally`.
+- `RbacFilter.is_detail_request(request, view) -> bool` returns that attribute (default False).
+- Views that don't subclass `AccessControlledAPIView`, or that override `get_object` without calling `super()`, fall back to per-row filtering. That fails closed and is only slower.
+
+- [ ] **Step 1: Write the failing regression tests** (they are 200 with every row today):
+  - `test_list_route_with_lookup_named_kwarg_is_filtered_per_object`: a conditional-only user, and a user with an outright grant plus a conditional one, each get only the matching rows;
+  - `test_detail_action_listing_via_filter_queryset_is_filtered_per_object`;
+  - keep `test_retrieve_makes_constant_should_allow_calls` and the hidden-vs-missing identity tests green.
+- [ ] **Step 2:** Run. Expect FAIL.
+- [ ] **Step 3: Implement**, and update the docs and CHANGELOG wording ("only `get_object` lookups use the context-only scope").
+- [ ] **Step 4:** `uv run pytest -q`, `uv run ruff check && uv run ruff format --check src tests`. Expect all pass.
+- [ ] **Step 5:** Commit: `RbacFilter: context-only scope only inside get_object`.
+
+---
+
 ### Task 1: Packaging, optional extras and import boundaries
 
 **Files:**
@@ -235,6 +259,12 @@
     - the schema/context Links come from `semantic.link_options(self.resource_type_iri, front_end="drf")`;
     - `pagination_class = ScrudfulPagination`.
   - `RoleViewSet` / `RoleAssignmentViewSet` lose their unscoped `Meta` callbacks (#14).
+  - **Amendments from plans 1 and 2 (binding):**
+    - The plan 1 CHANGELOG entry "404 for every method" must be true for the Role and RoleAssignment viewsets **including conditional requests**: hidden and missing objects give byte-identical responses for GET/HEAD with `If-None-Match`/`If-Modified-Since` and for PUT/PATCH/DELETE with `If-Match`. Add a test for each.
+    - Plan 1 kept retrieve out of `defers_to_object_checks` (Ruling 8) because validators ran before `get_object()`. With `object_validators` they no longer do. Leave retrieve not deferring anyway, for parity with ninja's `authorized_object` (task 6).
+    - With object_validators, `get_object()` must keep plan 1's bare-`Http404` normalization.
+    - DRF answers 400 for a bad `page`/`page_size` (scrudful 0.6 `ScrudfulPagination` raises `ValidationError`) while ninja answers 422. The uniform error handling must give both 400 `validation_problem` with the same `errors` keys and canonical messages. Add a contract test.
+    - scrudful 0.6 detail: `error_body_func` must return a `dict` and must be sync. `creates=True` / `location_func` need `object_validators`. A `many=True` create gets no 201 validators or Location.
   - `UserRbacPolicyView` gets the policy schema/context Links.
   - `exception_handler(exc, context)` is the scoped-rbac DRF handler. It calls `scrudful.rest_framework.exception_handler` for Links, then, when `problems.uniform_errors("drf")`, rewrites the body to problem details:
     - `ValidationError` → `validation_problem`, with DRF's `non_field_errors` mapped to `""` and each `ErrorDetail` to `(drf_error_code(d.code), None)`, so the canonical wording is used. scoped-rbac's own field errors, marked with the code `scoped_rbac_invalid` when raised, pass their message instead;
@@ -291,6 +321,18 @@
 
 **Files:**
 - Modify: `src/scoped_rbac/access.py`. Add `recheck_saved(request, permission: Permission, obj, contexts: Sequence[str], new_rbac_context: str | None) -> None`. It raises `AccessDenied` unless `may_act_on(...)`, and, when `new_rbac_context` is set, also unless `may_act_in(request, permission, new_rbac_context, obj)`. This is the core equivalent of `check_post_save_permissions` for a single RBAC permission.
+- **Amendment from plan 1's final review (controller Ruling 12, binding):** the order of checks lives in the core, and both front ends call it. Add to `access.py`, and refactor the DRF classes (`IsAuthorized.has_permission`, `RbacFilter`, `AccessControlledAPIView.check_object_permissions`/`get_object`) to call the same helpers with no behaviour change (the existing suite stays green):
+  - `authorize_request(request, permission, contexts, resource=None, *, list_request: bool) -> None`. It is the request-level gate. It raises `AccessDenied` unless `may_request(..., allow_undetermined=list_request)`. That is DRF's `has_permission`, including the plan 1 rule that a conditional grant passes the gate only for a list whose objects are filtered per object.
+  - `authorized_list(request, queryset, permission) -> QuerySet`, which is `authorize_request(..., [SOME_CONTEXT], list_request=True)` then `filter_authorized`.
+  - `authorized_object(request, permission, load: Callable[[], Model | None], contexts_for) -> Model`:
+    1. `authorize_request(..., [SOME_CONTEXT], list_request=False)` (POST/PUT pass the body contexts and resource instead, as `has_permission` does);
+    2. `load()`, which raises `ObjectNotFound` when the object is missing;
+    3. `check_object_access(...)`.
+
+    A user with no grant of the method anywhere therefore gets 403 before any lookup in both front ends. A conditional-only grantee gets 403 on detail requests (plan 1 Ruling 8).
+  - Detail lookups use plan 1's `scope_by_context` (context-only, no per-row CEL), never `filter_authorized`.
+  - The ninja blocks below are thin wrappers over these. `rbac_load` builds a `load` from the queryset/lookup and returns `authorized_object(...)`, and `authorized_list` delegates.
+  - SaveCheck framework-free tests (load-bearing for ninja; from plan 1's review): default `check_reserved` raising `ReservedContext` with rollback; `PrimaryKeyChanged` on an update; `recheck` receiving the new context or `None`.
 - Create: `src/scoped_rbac/ninja/__init__.py` (re-exports) and `src/scoped_rbac/ninja/blocks.py`
 - Test: `tests/test_ninja_blocks.py`, plus `test_ninja_imports_without_drf` in `tests/test_packaging.py`
 
@@ -323,6 +365,9 @@
   - `test_ninja_imports_without_drf`
   - `test_rbac_load_hidden_404_visible_403_allowed_returns_obj`
   - `test_rbac_load_missing_404`
+  - `test_no_grant_anywhere_is_403_before_lookup` (existing and missing pk give the same 403)
+  - `test_conditional_only_grantee_detail_is_403_list_is_filtered`
+  - `test_saved_check_defaults_framework_free` (reserved → rollback; primary key changed; recheck ctx/None)
   - `test_authorized_list_filters_per_permission`, `test_authorized_list_denied_without_list_grant`
   - `test_authorize_write_uses_body_contexts`
   - `test_save_checked_rolls_back_on_forbidden_destination` (row unchanged, 403)
