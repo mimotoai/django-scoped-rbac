@@ -97,6 +97,56 @@
         {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 0}, "expected": "denied", "conditions": [{"condition": {"operator": "a_at_least", "min": 0.5}, "decision": "denied"}]},
         {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 1}, "expected": "allowed", "conditions": [{"condition": {"operator": "a_at_least", "min": 0.5}, "decision": "allowed"}]}
       ]
+    },
+    {
+      "name": "largest_integral_float_is_the_integer",
+      "description": "9007199254740991.0, the largest in range, is read as an integer.",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"a_at_least\", \"min\": 9007199254740991.0}}]}}}}",
+      "wire": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": {
+                    "operator": "a_at_least",
+                    "min": 9007199254740991
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 9007199254740990}, "expected": "denied", "conditions": [{"condition": {"operator": "a_at_least", "min": 9007199254740991}, "decision": "denied"}]},
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 9007199254740991}, "expected": "allowed", "conditions": [{"condition": {"operator": "a_at_least", "min": 9007199254740991}, "decision": "allowed"}]}
+      ]
+    },
+    {
+      "name": "large_integral_float_is_the_integer",
+      "description": "An integral float beyond 32 bits is read as an integer too.",
+      "wire_text": "{\"c1\": {\"http.GET\": {\"app.Thing\": {\"conditions\": [{\"condition\": {\"operator\": \"a_at_least\", \"min\": 4294967296.0}}]}}}}",
+      "wire": {
+        "c1": {
+          "http.GET": {
+            "app.Thing": {
+              "conditions": [
+                {
+                  "condition": {
+                    "operator": "a_at_least",
+                    "min": 4294967296
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "probes": [
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 4294967295}, "expected": "denied", "conditions": [{"condition": {"operator": "a_at_least", "min": 4294967296}, "decision": "denied"}]},
+        {"context": "c1", "action": "http.GET", "resource_type": "app.Thing", "resource": {"a": 4294967296}, "expected": "allowed", "conditions": [{"condition": {"operator": "a_at_least", "min": 4294967296}, "decision": "allowed"}]}
+      ]
     }
   ]
 }

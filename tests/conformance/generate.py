@@ -581,6 +581,19 @@ NUMBER_CASES = [
         "wire_text": numbers_text("0.5"),
         "probes": grid(["c1"], [GET], [THING], [{"a": 0}, {"a": 1}]),
     },
+    {
+        "name": "largest_integral_float_is_the_integer",
+        "description": "9007199254740991.0, the largest in range, is read as an "
+        "integer.",
+        "wire_text": numbers_text("9007199254740991.0"),
+        "probes": grid(["c1"], [GET], [THING], [{"a": 2**53 - 2}, {"a": 2**53 - 1}]),
+    },
+    {
+        "name": "large_integral_float_is_the_integer",
+        "description": "An integral float beyond 32 bits is read as an integer too.",
+        "wire_text": numbers_text("4294967296.0"),
+        "probes": grid(["c1"], [GET], [THING], [{"a": 2**32 - 1}, {"a": 2**32}]),
+    },
 ]
 
 
@@ -710,11 +723,11 @@ def rejected():
                 "number": number,
                 "wire_text": number_text(number),
                 # A positive control: the document with a valid number instead.
-                "valid_number": VALID_NUMBER,
-                "valid_text": number_text(VALID_NUMBER),
+                "valid_number": valid_number(number),
+                "valid_text": number_text(valid_number(number)),
             }
         )
-        RootPolicy.from_json(json.loads(number_text(VALID_NUMBER)))
+        RootPolicy.from_json(json.loads(number_text(valid_number(number))))
     for case in cases:
         wire = case.get("wire_input")
         if "wire_text" in case:
@@ -752,6 +765,11 @@ REJECTED_NUMBERS = {
     "exponent_beyond_double": "1e400",
 }
 VALID_NUMBER = "9007199254740991"
+
+
+def valid_number(number):
+    """The number of a reject case's positive control: the limit of its sign."""
+    return "-" + VALID_NUMBER if number.startswith("-") else VALID_NUMBER
 
 
 def configure_django():

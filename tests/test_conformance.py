@@ -91,6 +91,8 @@ def test_engine_matches_fixture(name):
 
     for source, policy in policies_of(case):
         assert policy.to_json() == case["wire"], source
+        # Exactly, as JSON text: an integral number is written as an integer.
+        assert canonical(policy.to_json()) == canonical(case["wire"]), source
         for probe in case["probes"]:
             permission = Permission(probe["action"], probe["resource_type"])
             context, resource = probe["context"], probe["resource"]
@@ -132,6 +134,27 @@ def test_there_are_documents_to_reject():
 def test_engine_rejects_malformed_wire_documents(name):
     with pytest.raises(ValueError, match="Invalid policy wire format"):
         RootPolicy.from_json(wire_of(REJECTED[name]))
+
+
+def canonical(wire):
+    return json.dumps(wire, sort_keys=True)
+
+
+@pytest.mark.parametrize(
+    "name, written, read",
+    [
+        ("largest_integral_float_is_the_integer", "9007199254740991.0", 2**53 - 1),
+        ("large_integral_float_is_the_integer", "4294967296.0", 2**32),
+    ],
+)
+def test_integral_floats_at_any_size_in_range_are_integers(name, written, read):
+    case = CASES[f"numbers/{name}"]
+    assert written in case["wire_text"]
+    leaf = case["wire"]["c1"]["http.GET"]["app.Thing"]
+    assert leaf == {
+        "conditions": [{"condition": {"operator": "a_at_least", "min": read}}]
+    }
+    assert type(leaf["conditions"][0]["condition"]["min"]) is int
 
 
 def test_numbers_are_read_by_value_from_wire_text():
@@ -199,10 +222,14 @@ def test_the_controls_are_at_the_limits():
 
 
 def test_each_number_reject_case_is_rejected_for_its_number():
-    """A positive control: the same document with a valid number is accepted."""
+    """A positive control: the same document with a valid number (of the same
+    sign, at the limit) is accepted."""
     cases = [case for case in REJECTED.values() if "number" in case]
     numbers = {case["number"] for case in cases}
     assert {"9007199254740992", "-9007199254740992", "1e16", "1e400"} <= numbers
+    for case in cases:
+        sign = "-" if case["number"].startswith("-") else ""
+        assert case["valid_number"] == sign + "9007199254740991", case["name"]
     for case in cases:
         assert (
             case["wire_text"].replace(case["number"], case["valid_number"])

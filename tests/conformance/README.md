@@ -47,8 +47,9 @@ implementation must reject (raise an error, not build a policy). A case may have
 the fixture file would not keep as written (such as `9007199254740992.0` or
 `1e400`); parse it with the implementation's own JSON reader. Such a case also
 has `"number"` (the number as written), and a positive control: `"valid_text"`,
-the same document with `"valid_number"` in its place, which must be accepted, so
-that the document is rejected for its number and nothing else. Likewise, a case
+the same document with `"valid_number"` (the limit of the same sign) in its
+place, which must be accepted, so that the document is rejected for its number
+and nothing else. Likewise, a case
 rejected for a value just past a limit (an integer of ±2**53, 65 levels, a lone
 surrogate) has a `"valid_input"`: the same document with the value just inside it
 (±(2**53 − 1), 64 levels, a surrogate pair such as `"\ud83d\ude00"`), which must be
@@ -65,8 +66,9 @@ written in JSON; an implementation reading another representation must reject
 them too.)
 
 Other cases may also give their wire document as `"wire_text"` (in
-`fixtures/numbers.json`, numbers written as `1.0`, `1e0` and `-0.0`), to be parsed
-the same way.
+`fixtures/numbers.json`, numbers written as `1.0`, `1e0`, `-0.0`,
+`4294967296.0` and `9007199254740991.0`), to be parsed the same way. Their `wire`
+has those numbers as integers, and must be matched as written: `1`, not `1.0`.
 
 ## Building the policy from authoring inputs
 
@@ -140,8 +142,8 @@ Values follow I-JSON (RFC 7493):
   such number is integral), and a number that is not a finite double (`1e400`).
 - Numbers are values: a writer writes an integral number within that range as an
   integer (`1`, not `1.0`; `0`, not `-0.0`), and a reader must accept one written
-  otherwise (`1.0`, `1e0`, `-0.0`) and read it as that integer, as the Python
-  engine does.
+  otherwise (`1.0`, `1e0`, `-0.0`, `9007199254740991.0`) and read it as that
+  integer, as the Python engine does.
 - Values have at most 64 levels of arrays and objects (an operator configuration
   being the first); a reader must reject a deeper one.
 - Strings, including object keys, have no lone surrogates (an escape such as
