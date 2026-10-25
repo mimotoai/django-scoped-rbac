@@ -75,6 +75,11 @@ class Role(AccessControlledModel):
     def as_policy(self):
         return policy_from_json(self.definition)
 
+    def to_cel(self):
+        """The fields a CEL condition on a Role can read: ``rbac_context`` and
+        ``definition``."""
+        return {"rbac_context": self.rbac_context, "definition": self.definition}
+
 
 class RoleAssignment(AccessControlledModel):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
@@ -93,6 +98,15 @@ class RoleAssignment(AccessControlledModel):
     def save(self, *args, **kwargs):
         _renew_validators(self, kwargs)
         super().save(*args, **kwargs)
+
+    def to_cel(self):
+        """The fields a CEL condition on a RoleAssignment can read:
+        ``rbac_context``, ``user_id`` and ``role_id``."""
+        return {
+            "rbac_context": self.rbac_context,
+            "user_id": self.user_id,
+            "role_id": self.role_id,
+        }
 
 
 # TODO Figure out how to support custom User models

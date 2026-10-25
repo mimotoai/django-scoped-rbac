@@ -206,6 +206,12 @@ Unreleased
 
 **Fixed:**
 
+* A grant conditional on the fields of a ``Role`` or ``RoleAssignment`` (e.g. on
+  ``rbac.Role/list``) made list filtering fail with ``TypeError: CEL data must be
+  a mapping``. ``Role.to_cel()`` gives CEL ``rbac_context`` and ``definition``,
+  and ``RoleAssignment.to_cel()`` gives ``rbac_context``, ``user_id`` and
+  ``role_id``.
+
 * ``RoleViewSet`` and ``RoleAssignmentViewSet`` computed ``ETag`` and
   ``Last-Modified`` with an unscoped lookup before authorization, so a 304 or 412
   could reveal an object the user may not read (#14), and

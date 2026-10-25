@@ -14,6 +14,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework.views import APIView
 
 from scoped_rbac.filters import RbacFilter
+from scoped_rbac.models import Role, RoleAssignment
 from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.policy import ListScope, RootPolicy
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
@@ -23,6 +24,7 @@ from .helpers import (
     EXAMPLE,
     AllowAll,
     NamedModelViewSet,
+    assign,
     client_for,
     grant,
     make_role,
@@ -671,3 +673,62 @@ def test_a_lookup_without_a_top_level_is_authorized_is_filtered_per_object(
     assert retrieve(ok.pk).status_code == 200
     assert hidden.status_code == absent.status_code == 404
     assert hidden.content == absent.content
+
+
+ROLE_LIST_URL = "/api/scoped-rbac/roles/"
+RA_LIST_URL = "/api/scoped-rbac/role-assignments/"
+
+
+@pytest.mark.django_db
+def test_a_conditional_role_list_grant_reads_the_roles_fields(user):
+    """Role.to_cel: a condition on a role's fields filters the role list (it used
+    to fail with "CEL data must be a mapping")."""
+    grant(
+        user,
+        {
+            "http.GET": {
+                "rbac.Role/list": {
+                    "condition": "rbac_context == 'B' && 'http.GET' in definition"
+                }
+            }
+        },
+        "*",
+    )
+    wanted = make_role({"http.GET": ["x"]}, "B")
+    make_role({"http.PUT": ["x"]}, "B")
+
+    response = client_for(user).get(ROLE_LIST_URL)
+
+    assert response.status_code == 200, response.content
+    hrefs = [entry["href"] for entry in response.json()["content"]]
+    assert hrefs == [f"http://testserver{ROLE_LIST_URL}{wanted.pk}/"]
+
+
+@pytest.mark.django_db
+def test_a_conditional_role_assignment_list_grant_reads_its_fields(user):
+    """RoleAssignment.to_cel: rbac_context, user_id and role_id."""
+    role = grant(
+        user,
+        {
+            "http.GET": {
+                "rbac.RoleAssignment/list": {
+                    "condition": f"user_id == {user.pk} && rbac_context == 'C'"
+                }
+            }
+        },
+        "*",
+    )
+    wanted = assign(user, role, "C")
+
+    response = client_for(user).get(RA_LIST_URL)
+
+    assert response.status_code == 200, response.content
+    hrefs = [entry["href"] for entry in response.json()["content"]]
+    assert hrefs == [f"http://testserver{RA_LIST_URL}{wanted.pk}/"]
+
+
+def test_role_and_role_assignment_to_cel():
+    role = Role(pk=3, rbac_context="A", definition={"http.GET": ["x"]})
+    assert role.to_cel() == {"rbac_context": "A", "definition": {"http.GET": ["x"]}}
+    assignment = RoleAssignment(rbac_context="B", user_id=5, role_id=3)
+    assert assignment.to_cel() == {"rbac_context": "B", "user_id": 5, "role_id": 3}
