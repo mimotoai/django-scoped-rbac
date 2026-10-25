@@ -127,9 +127,11 @@ new *Policies* documentation page.
   conditions have slots and no instance ``__dict__``, and ``__init__`` cannot be
   run again on one. Subclasses of ``Expression`` and ``Operator`` are host
   implementations: ``/policy`` carries only their base condition, and their class
-  is part of their identity. An
-  ``Operator``'s configuration that is not a ``dict`` is named by its type in the
-  error.
+  is part of their identity. An ``Operator``'s configuration that is not a
+  ``dict`` is named by its type in the error.
+* ``RootPolicy`` has slots too (``policy`` and ``__weakref__``): setting any other
+  attribute on one, which 0.9.2 allowed, raises ``AttributeError``. (Its
+  ``policy`` can still be replaced.)
 * ``RootPolicy.from_json`` raises ``ValueError`` for any input that is not in the
   wire format, including Python values that JSON never produces (such as ``str``
   subclasses).
