@@ -301,3 +301,43 @@ def test_an_outer_deadline_whose_time_ran_out_in_an_inner_one_raises(cpu, monkey
         with deadline(10, cpu=cpu):
             later[0] = 6  # As if 6 s had passed in the inner block.
         busy(1)
+
+
+MIXED = """
+import signal, sys
+sys.path.insert(0, sys.argv[1])
+import deadline as module
+from deadline import deadline
+
+def off():
+    return [signal.getitimer(t) for t in (signal.ITIMER_REAL, signal.ITIMER_PROF)]
+
+for outer, inner in ((False, True), (True, False)):
+    with deadline(30, cpu=outer):
+        with deadline(20, cpu=inner):
+            assert signal.getitimer(module.MODES[outer][0])[0] > 0
+        # The inner one has ended: its timer is off, the outer one's on.
+        assert signal.getitimer(module.MODES[inner][0]) == (0.0, 0.0), inner
+        assert 0 < signal.getitimer(module.MODES[outer][0])[0] <= 30
+        assert module._OUTER[inner] == [] and len(module._OUTER[outer]) == 1
+    assert off() == [(0.0, 0.0), (0.0, 0.0)], (outer, off())
+    assert module._OUTER == {False: [], True: []}
+print("ok")
+"""
+
+
+def test_a_deadline_of_one_mode_in_one_of_the_other_keeps_them_apart():
+    """Each mode has its own timer and stack. (In a subprocess: a timer left on
+    in the wrong mode would end the process.)"""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    run = subprocess.run(
+        [sys.executable, "-c", MIXED, str(Path(__file__).parent)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert (run.returncode, run.stdout.strip()) == (0, "ok"), run.stderr[-800:]
