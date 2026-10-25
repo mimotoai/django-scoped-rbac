@@ -205,3 +205,19 @@ def test_check_object_access_raises_not_found_and_denied(user):
     assert access.check_object_access(request, patch, obj, ["H", "W"]) is None
     with pytest.raises(access.ObjectNotFound):
         access.check_object_access(request, patch, obj, [])
+
+
+@pytest.mark.parametrize("method", EVERY_METHOD)
+@pytest.mark.django_db
+def test_hidden_and_missing_objects_get_identical_responses(user, hidden, method):
+    missing = ExampleAccessControlledModel.objects.create(name="m", rbac_context="B")
+    missing_pk = missing.pk
+    missing.delete()
+    data = {"name": "y", "rbac_context": "B"}
+
+    hidden_response = call_named(NamedModelViewSet, user, method, hidden.pk, data)
+    missing_response = call_named(NamedModelViewSet, user, method, missing_pk, data)
+
+    assert hidden_response.status_code == missing_response.status_code == 404
+    assert hidden_response.content == missing_response.content
+    assert hidden_response.data["detail"] == access.ObjectNotFound.default_message

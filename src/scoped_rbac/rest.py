@@ -55,6 +55,11 @@ class AccessControlledAPIView:
     """
     This `APIView` interface is required for non-object based views in combination with
     the `IsAuthorized` permission class.
+
+    It must precede `APIView` (or `GenericAPIView`, `ModelViewSet`, ...) in the bases,
+    as in `AccessControlledModelViewSet`, for its `get_object` and
+    `check_object_permissions` overrides to apply; otherwise an object the user
+    cannot read answers 403 instead of 404.
     """
 
     filter_backends = [RbacFilter]
@@ -101,6 +106,17 @@ class AccessControlledAPIView:
         """
         return False
 
+    def get_object(self):
+        """
+        DRF's `get_object`, except that every 404 has the same body
+        (``{"detail": "Not found."}``): a missing object, one filtered out of the
+        queryset and one hidden by `check_object_permissions` cannot be told apart.
+        """
+        try:
+            return super().get_object()
+        except Http404:
+            raise Http404 from None
+
     def check_object_permissions(self, request, obj):
         """
         DRF's object permission check, except that a denial (`PermissionDenied`) of
@@ -119,7 +135,8 @@ class AccessControlledAPIView:
         """
         True if any `IsAuthorized` (or subclass) in `get_permissions()`, including
         those nested in DRF's `&`, `|` and `~`, allows ``http.GET`` on `obj` in one
-        of its `contexts_for(obj)`. True if there is no such permission, so that
+        of its `contexts_for(obj)`. A leaf under `~` counts like any other (as in
+        `get_post_save_permissions`). True if there is no such permission, so that
         a denial by other permissions stays 403.
         """
         leaves = [

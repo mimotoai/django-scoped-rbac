@@ -228,6 +228,21 @@ context leaves lists unfiltered, so a list may include objects in contexts where
 the user may not read them one by one, as with grants in named contexts (issue
 #5).
 
+A request on one object that the user may not make answers 404 Not Found if the
+user may not read the object either (``http.GET`` on its resource type in one of
+its contexts), whatever the method, and 403 Forbidden if the user may read it. A
+404 for an object the user cannot read has the same body as one for an object that
+does not exist (``{"detail": "Not found."}``), so it does not reveal that the
+object exists. Reading is only what decides between 404 and 403: a grant of a
+write without ``http.GET`` (e.g. ``http.PATCH`` only) still allows that write. An
+update that would move the object into a context where the user may not write it
+answers 403, since the user could read the object as it was. A request denied
+before any object is looked up (e.g. no grant of the method in any context)
+answers 403, the same for every object, and an unauthenticated request keeps DRF's
+401 or 403. For DRF views, ``AccessControlledAPIView`` makes this choice through
+``is_readable(request, obj)``; front ends without permission classes use
+``scoped_rbac.access.check_object_access``.
+
 
 Evaluation
 ==========
