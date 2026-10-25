@@ -893,6 +893,31 @@ def test_every_public_parser_has_its_public_name(name):
     assert parse.__name__ == parse.__qualname__ == name
 
 
+# Each public parser, with its parameter's name in 0.9.2 and a value it parses.
+KEYWORD_CALLS = {
+    "policy_from_json": ("json_policy", {"GET": ["T"]}),
+    "action_policy_from_json": ("json_policy", {"T": True}),
+    "policy_from_action_policy_list": ("policy_list", ["GET"]),
+    "policy_from_action_policy_dict": ("policy_dict", {"GET": True}),
+    "policy_from_action_condition": ("action_condition", {"GET": "a == 1"}),
+    "policy_from_resource_policy_list": ("policy_list", ["T"]),
+    "policy_from_resource_policy_dict": ("policy_dict", {"T": True}),
+    "policy_from_resource_condition": ("resource_condition", {"operator": "o"}),
+    "policy_from_condition": ("condition", {"condition": "a == 1"}),
+}
+
+
+@pytest.mark.parametrize("name", KEYWORD_CALLS)
+def test_every_public_parser_takes_its_argument_by_keyword(name):
+    import inspect
+
+    parse = getattr(policy, name)
+    keyword, value = KEYWORD_CALLS[name]
+
+    assert list(inspect.signature(parse).parameters) == [keyword]
+    assert parse(**{keyword: value}) == parse(value)
+
+
 def test_an_error_about_a_huge_int_is_short():
     """Python cannot write an int of more than 4300 digits as text."""
     huge = 10**5000

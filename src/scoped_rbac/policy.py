@@ -1088,10 +1088,10 @@ def _entry_point(parse):
     """The public `parse`: with a key error raised as ``TypeError`` or
     ``ValueError``, naming its place in the policy JSON given."""
 
-    @functools.wraps(parse)
-    def parse_policy_json(json_policy):
+    @functools.wraps(parse)  # Also its signature, which the call passes on.
+    def parse_policy_json(*args, **kwargs):
         try:
-            return parse(json_policy)
+            return parse(*args, **kwargs)
         except _InvalidPolicyKey as e:
             where = _path_text(("policy JSON", *reversed(e.path)))
             raise _key_error(where, e.key) from None
