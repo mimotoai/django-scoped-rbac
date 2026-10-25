@@ -1,11 +1,12 @@
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models, router
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 
 # from django.urls import reverse
 from rest_framework import status
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import AND, NOT, OR, AllowAny
 from rest_framework.response import Response
@@ -18,7 +19,7 @@ from . import access
 from .filters import RbacFilter
 from .models import Role, RoleAssignment, UserResourceType
 from .permissions import IsAuthorized, policy_for
-from .policy import ANY
+from .policy import ANY, Permission
 from .serializers import RoleAssignmentSerializer, RoleSerializer, UserSerializer
 
 # Re-exported: this was importable from here before the move to `access`.
@@ -99,6 +100,41 @@ class AccessControlledAPIView:
         checks must override this hook too.
         """
         return False
+
+    def check_object_permissions(self, request, obj):
+        """
+        DRF's object permission check, except that a denial (`PermissionDenied`) of
+        an object the user cannot read (see `is_readable`) is a 404, for every
+        method: a 403 would reveal that the object exists. `NotAuthenticated` is
+        left as it is.
+        """
+        try:
+            super().check_object_permissions(request, obj)
+        except PermissionDenied:
+            if not self.is_readable(request, obj):
+                raise Http404 from None
+            raise
+
+    def is_readable(self, request, obj):
+        """
+        True if any `IsAuthorized` (or subclass) in `get_permissions()`, including
+        those nested in DRF's `&`, `|` and `~`, allows ``http.GET`` on `obj` in one
+        of its `contexts_for(obj)`. True if there is no such permission, so that
+        a denial by other permissions stays 403.
+        """
+        leaves = [
+            leaf
+            for permission in self.get_permissions()
+            for leaf in _leaf_permissions(permission)
+            if isinstance(leaf, IsAuthorized)
+        ]
+        if not leaves:
+            return True
+        read = Permission("http.GET", obj.resource_type.iri)
+        return any(
+            access.may_act_on(request, read, obj, leaf.contexts_for(obj))
+            for leaf in leaves
+        )
 
 
 class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):

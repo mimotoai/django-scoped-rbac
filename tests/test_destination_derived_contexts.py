@@ -151,7 +151,7 @@ def test_patch_on_object_with_no_contexts_is_denied(user):
         TAGGED_URL.format(target.pk), {"tags": []}, format="json"
     )
 
-    assert_permission_denied(response)
+    assert response.status_code == 404, response.content
 
 
 @pytest.mark.django_db
@@ -359,4 +359,4 @@ def test_grant_in_default_context_does_not_cover_object_with_no_contexts(user):
         TAGGED_URL.format(target.pk), {"tags": []}, format="json"
     )
 
-    assert_permission_denied(response)
+    assert response.status_code == 404, response.content

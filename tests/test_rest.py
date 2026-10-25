@@ -323,9 +323,9 @@ def test_put_permissions(superuser, editor_user):
         HTTP_IF_UNMODIFIED_SINCE=last_modified,
         format="json",
     )
-    # Should be forbidden since the user isn't authorized to put in the
+    # Should be not found since the user can't read the resource in the
     # rbac_context for the resource state current in the server
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(404)
 
     Given.http.force_authenticate(user=superuser.instance)
     And.assign_role(role_in_context2_url, editor_user, context2_name)

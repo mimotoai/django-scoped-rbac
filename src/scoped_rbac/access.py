@@ -252,6 +252,21 @@ def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) ->
     return any(may_act_in(request, permission, c, obj) for c in contexts)
 
 
+def check_object_access(
+    request, permission: Permission, obj, contexts: Sequence[str]
+) -> None:
+    """Return if `permission` is allowed on `obj` in any of `contexts`. Otherwise
+    raise `AccessDenied` if the user may read (``http.GET``) `obj` there, else
+    `ObjectNotFound`: an object the user cannot read is hidden, whatever the
+    method, rather than revealed by a 403."""
+    if may_act_on(request, permission, obj, contexts):
+        return
+    read = Permission("http.GET", permission.resource_type)
+    if may_act_on(request, read, obj, contexts):
+        raise AccessDenied()
+    raise ObjectNotFound()
+
+
 _CANDIDATE_CHUNK_SIZE = 2000
 """Rows fetched per chunk when `filter_authorized` evaluates objects one by one;
 required by ``QuerySet.iterator()`` after ``prefetch_related()``."""

@@ -17,6 +17,12 @@ Unreleased
   (``conditional_anywhere``). Contexts in ``exclude`` (e.g. ``SOME_CONTEXT``) are
   left out.
 
+* ``access.check_object_access(request, permission, obj, contexts)``: returns if
+  ``permission`` is allowed on ``obj``, else raises ``AccessDenied`` if the user may
+  read (``http.GET``) it and ``ObjectNotFound`` if not, for front ends without a
+  permission-class pipeline. ``AccessControlledAPIView.is_readable(request, obj)``
+  is its DRF counterpart, through the view's ``IsAuthorized`` permissions.
+
 **Changed:**
 
 * ``get_contexts_for`` returns only the contexts in which the permission may be
@@ -54,6 +60,14 @@ Unreleased
   ``resource_type_iri_for`` (#13). Under ``DEFAULT_PERMISSION_CLASSES =
   [IsAuthorized]``, DRF's API root, schema views and other non-RBAC views must set
   ``permission_classes = [AllowAny]`` (or another class) explicitly.
+
+* Breaking: a request on an object the user cannot read is 404 for every method (it
+  was 403 for writes, revealing that the object exists); an object the user can read
+  but not act on is 403. ``AccessControlledAPIView.check_object_permissions`` turns
+  an object ``PermissionDenied`` into ``Http404`` unless ``is_readable``; with no
+  ``IsAuthorized`` permission on the view it stays 403, as do ``NotAuthenticated``
+  and the post-save re-check (moving an object into a context the user may not
+  write).
 
 v0.10.1
 ====================
