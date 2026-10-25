@@ -117,8 +117,8 @@ class ListScope:
     """
 
     unrestricted: bool
-    outright: frozenset
-    conditional: frozenset
+    outright: frozenset[str]
+    conditional: frozenset[str]
     conditional_anywhere: bool
 
 
@@ -1229,7 +1229,10 @@ class RootPolicy:
         shape of the policy alone (no condition is evaluated). Each named context
         is classified as :meth:`should_allow` matches it: through its own entry,
         the :data:`ANY` context's, and the conditions of the root. Contexts in
-        `exclude` (e.g. ``SOME_CONTEXT``) are left out of both sets."""
+        `exclude` (e.g. ``SOME_CONTEXT``) are left out of both sets; a single
+        string is one context."""
+        if isinstance(exclude, str):
+            exclude = (exclude,)
         root = self.policy
         keys = tuple(permission)
         unrestricted = root._grants_outright((ANY, *keys))
@@ -1259,6 +1262,11 @@ class RootPolicy:
           :meth:`list_scope`), which may be none. A condition that applies in
           every context (top-level, or in :data:`ANY`) does not leave the list
           unrestricted, so filtering fails closed.
+
+        With such a condition, objects in contexts not named in the policy are
+        not in the returned list, though the condition may grant the permission
+        on them: use :meth:`list_scope` (its ``conditional_anywhere``) to find
+        them.
         """
         scope = self.list_scope(permission)
         if scope.unrestricted:

@@ -47,6 +47,18 @@ def _leaf_permissions(permission):
             yield from _leaf_permissions(operand)
 
 
+def _get_or_404(model, pk):
+    """
+    The `model` instance with primary key `pk`, for a validator (`etag_func`,
+    `last_modified_func`) that runs before `get_object`. A missing one raises a bare
+    `Http404`, so its 404 has the same body as one hidden by `get_object`.
+    """
+    try:
+        return get_object_or_404(model, pk=int(pk))
+    except Http404:
+        raise Http404 from None
+
+
 class DefaultPageNumberPagination(PageNumberPagination):
     page_size = 100
 
@@ -219,12 +231,9 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         on mutable instance fields such as `rbac_context` (#42).
         """
         db = router.db_for_write(self.model_for(serializer))
-        try:
-            self._save_check().create(
-                lambda: self._save(serializer, save_kwargs), db=db
-            )
-        except (access.ReservedContext, access.PrimaryKeyChanged) as exc:
-            raise ValidationError(exc.message, code=exc.code) from exc
+        # A reserved context is rejected by `check_not_reserved_context` (the
+        # `check_reserved` hook), which raises the ValidationError itself.
+        self._save_check().create(lambda: self._save(serializer, save_kwargs), db=db)
 
     def perform_update(self, serializer, **save_kwargs):
         """
@@ -235,9 +244,9 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
 
         Only single-object updates are supported: with `many=True` this raises
         `ImproperlyConfigured` before saving. Subclasses overriding this **MUST**
-        call `super()`, passing any extra save arguments as `save_kwargs`. Requires a transactional database backend, and
-        `router.db_for_write` must not depend on mutable instance fields such as
-        `rbac_context` (#42). Relation-based `rbac_contexts` must query
+        call `super()`, passing any extra save arguments as `save_kwargs`. Requires
+        a transactional database backend, and `router.db_for_write` must not depend
+        on mutable instance fields such as `rbac_context` (#42). Relation-based `rbac_contexts` must query
         `self._state.db` (e.g. `self.tags.using(self._state.db)`), not the read
         router. The pre-save `get_object()` check runs outside the transaction, so
         a concurrent change before the save can be overwritten (#43).
@@ -381,11 +390,11 @@ class RoleViewSet(AccessControlledModelViewSet):
 
     class Meta:
         def etag_func(view_instance, request, pk: str, **kwargs):
-            instance = get_object_or_404(Role, pk=int(pk))
+            instance = _get_or_404(Role, pk)
             return instance.etag
 
         def last_modified_func(view_instance, request, pk: str, **kwargs):
-            instance = get_object_or_404(Role, pk=int(pk))
+            instance = _get_or_404(Role, pk)
             return instance.modified_at
 
     queryset = Role.objects.all()
@@ -404,11 +413,11 @@ class RoleAssignmentViewSet(AccessControlledModelViewSet):
 
     class Meta:
         def etag_func(view_instance, request, pk: str, **kwargs):
-            instance = get_object_or_404(RoleAssignment, pk=int(pk))
+            instance = _get_or_404(RoleAssignment, pk)
             return instance.etag
 
         def last_modified_func(view_instance, request, pk: str, **kwargs):
-            instance = get_object_or_404(RoleAssignment, pk=int(pk))
+            instance = _get_or_404(RoleAssignment, pk)
             return instance.modified_at
 
     queryset = RoleAssignment.objects.all()

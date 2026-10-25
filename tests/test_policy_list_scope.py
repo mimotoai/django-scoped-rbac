@@ -222,3 +222,13 @@ def test_a_round_trip_drops_contexts_granting_nothing():
 
     assert root.get_contexts_for(P) == ["c1", "c2"]
     assert copy.get_contexts_for(P) == ["c1"]
+
+
+def test_a_string_exclude_is_one_context_not_its_substrings():
+    root = built(
+        roles=[({"http.GET": ["T/list"]}, "a"), ({"http.GET": ["T/list"]}, "ab")]
+    )
+
+    scope = root.list_scope(P, exclude="ab")
+
+    assert scope.outright == frozenset({"a", SOME_CONTEXT})

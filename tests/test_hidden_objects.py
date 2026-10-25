@@ -14,14 +14,20 @@ from scoped_rbac.policy import Permission
 from .helpers import (
     EXAMPLE,
     EXAMPLE_URL,
+    RA,
+    RA_URL,
+    ROLE,
+    ROLE_URL,
     AllowAll,
     DenyAll,
     NamedModelViewSet,
     ProjectViewSet,
     assert_permission_denied,
+    assign,
     call_view,
     client_for,
     grant,
+    make_role,
     with_permissions,
 )
 from .models import ExampleAccessControlledModel, ExampleProjectModel
@@ -221,3 +227,30 @@ def test_hidden_and_missing_objects_get_identical_responses(user, hidden, method
     assert hidden_response.status_code == missing_response.status_code == 404
     assert hidden_response.content == missing_response.content
     assert hidden_response.data["detail"] == access.ObjectNotFound.default_message
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+@pytest.mark.parametrize("resource", ["role", "role-assignment"])
+@pytest.mark.django_db
+def test_hidden_and_missing_roles_get_identical_responses(user, method, resource):
+    # The scrudful validators (etag_func, last_modified_func) look the object up
+    # before get_object(); a missing one must not answer with a different body.
+    grant(user, {"http.GET": [ROLE if resource == "role" else RA]}, "B")
+    if resource == "role":
+        url = ROLE_URL
+        hidden_object, missing = make_role({}, "A"), make_role({}, "A")
+    else:
+        url = RA_URL
+        hidden_object, missing = (assign(user, make_role({}), "A") for _ in "ab")
+    missing_pk = missing.pk
+    missing.delete()
+    client = client_for(user)
+
+    hidden_response = getattr(client, method.lower())(url.format(hidden_object.pk))
+    missing_response = getattr(client, method.lower())(url.format(missing_pk))
+
+    assert hidden_response.status_code == missing_response.status_code == 404
+    assert hidden_response.content == missing_response.content
+    assert hidden_response.get("Content-Length") == missing_response.get(
+        "Content-Length"
+    )

@@ -73,6 +73,42 @@ def test_filter_authorized_matches_rbac_filter_today(user):
 
 
 @pytest.mark.parametrize(
+    "definitions, expected",
+    [
+        ({"ctx1": [EXAMPLE]}, ["ctx1"]),
+        (
+            {"ctx1": [EXAMPLE], "ctx2": {EXAMPLE: {"condition": "false"}}},
+            ["ctx1", "ctx2"],
+        ),
+        ({"*": {EXAMPLE: {"condition": "false"}}}, ["ctx1", "ctx2", "ctx3"]),
+        ({"*": [EXAMPLE]}, ["ctx1", "ctx2", "ctx3", SOME_CONTEXT]),
+        ({"ctx1": ["Other"]}, []),
+    ],
+    ids=["outright", "conditional", "conditional anywhere", "unrestricted", "none"],
+)
+@pytest.mark.django_db
+def test_scope_by_context_evaluates_no_condition(
+    user, definitions, expected, monkeypatch
+):
+    for context in ("ctx1", "ctx2", "ctx3", SOME_CONTEXT):
+        ExampleAccessControlledModel.objects.create(name=context, rbac_context=context)
+    for context, definition in definitions.items():
+        grant(user, {"http.GET": definition}, context)
+    effective_policy = access.policy_for(request_for(user))
+    monkeypatch.setattr(
+        type(effective_policy), "should_allow", pytest.fail, raising=True
+    )
+
+    queryset = access.scope_by_context(
+        ExampleAccessControlledModel.objects.all(),
+        effective_policy,
+        Permission("http.GET", EXAMPLE),
+    )
+
+    assert sorted(o.rbac_context for o in queryset) == sorted(expected)
+
+
+@pytest.mark.parametrize(
     "condition, allowed, allowed_if_undetermined",
     [("name == 'x'", False, True), ("false", False, False), ("true", True, True)],
 )

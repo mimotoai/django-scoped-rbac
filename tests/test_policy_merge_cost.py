@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scoped_rbac import permissions, policy
+from scoped_rbac import access, permissions, policy
 from scoped_rbac.models import Role
 from scoped_rbac.permissions import build_policy, policy_for, sum_policies
 from scoped_rbac.policy import (
@@ -867,7 +867,7 @@ def test_a_deep_and_wide_role_fails_fast_in_policy_for(user, monkeypatch, rf):
                 return self
 
         monkeypatch.setattr(
-            permissions,
+            access,
             "RoleAssignment",
             SimpleNamespace(
                 objects=SimpleNamespace(filter=lambda **kw: Assignments(assignments))

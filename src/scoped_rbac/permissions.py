@@ -7,9 +7,9 @@ from .access import (  # noqa: F401  (re-exported)
     ALLOWED,
     NOT_ALLOWED,
     build_policy,
+    policy_for,
     sum_policies,
 )
-from .models import RoleAssignment
 from .rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
 
 logger = logging.getLogger("scoped_rbac")
@@ -17,11 +17,6 @@ logger = logging.getLogger("scoped_rbac")
 # View classes already reported as lacking ``resource_type_iri_for``; each is logged
 # once. Tests clear it between cases.
 _REPORTED_VIEW_CLASSES: set[type] = set()
-
-
-def policy_for(request):
-    """See :func:`scoped_rbac.access.policy_for`."""
-    return access.policy_for(request, assignment_manager=RoleAssignment.objects)
 
 
 def http_action_iri_for(request):

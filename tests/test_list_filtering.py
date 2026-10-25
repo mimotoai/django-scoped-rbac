@@ -14,11 +14,18 @@ from rest_framework.views import APIView
 
 from scoped_rbac.filters import RbacFilter
 from scoped_rbac.permissions import IsAuthorized
-from scoped_rbac.policy import ListScope
+from scoped_rbac.policy import ListScope, RootPolicy
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 from scoped_rbac.rest import AccessControlledAPIView, AccessControlledModelViewSet
 
-from .helpers import EXAMPLE, client_for, grant, make_role, multi
+from .helpers import (
+    EXAMPLE,
+    NamedModelViewSet,
+    client_for,
+    grant,
+    make_role,
+    multi,
+)
 from .models import ExampleAccessControlledModel
 from .rest import (
     ExampleAccessControlledModelViewSet,
@@ -416,3 +423,106 @@ def test_defers_to_object_checks(viewset_action, backends, expected):
 
 def test_an_api_view_does_not_defer_to_object_checks_by_default():
     assert SecretView().defers_to_object_checks(None) is False
+
+
+@pytest.fixture
+def should_allow_calls(monkeypatch):
+    """The number of `RootPolicy.should_allow` calls made so far."""
+    calls = []
+    original = RootPolicy.should_allow
+
+    def counting(self, *args, **kwargs):
+        calls.append(args)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(RootPolicy, "should_allow", counting)
+    return calls
+
+
+MANY = 120
+
+
+@pytest.fixture
+def conditional_detail_grant(user, default_for_authenticated):
+    """`MANY` objects in "c", readable by `user` only if named 'n7': by a condition
+    in any context ("*") or in "c". An outright grant in "B" passes the gate."""
+
+    def apply(where):
+        ExampleAccessControlledModel.objects.bulk_create(
+            ExampleAccessControlledModel(name=f"n{i}", rbac_context="c")
+            for i in range(MANY)
+        )
+        grant(user, {"http.GET": [EXAMPLE, EXAMPLE_LIST]}, "B")
+        condition = "name == 'n7'"
+        if where == "*":
+            default_for_authenticated(
+                {"*": {"http.GET": {EXAMPLE: condition, EXAMPLE_LIST: condition}}}
+            )
+        else:
+            grant(
+                user,
+                {
+                    "http.GET": {
+                        EXAMPLE: {"condition": condition},
+                        EXAMPLE_LIST: {"condition": condition},
+                    }
+                },
+                "c",
+            )
+        return {o.name: o for o in ExampleAccessControlledModel.objects.all()}
+
+    return apply
+
+
+@pytest.mark.parametrize("method", ["get", "head"])
+@pytest.mark.parametrize("where", ["*", "c"])
+@pytest.mark.django_db
+def test_a_detail_request_does_not_evaluate_conditions_per_row(
+    user, conditional_detail_grant, should_allow_calls, where, method
+):
+    # The detail queryset is narrowed by context only; the condition is decided
+    # once, for the object, by the object check.
+    by_name = conditional_detail_grant(where)
+    client = client_for(user)
+    should_allow_calls.clear()
+
+    response = getattr(client, method)(f"{LIST_URL}{by_name['n7'].pk}/")
+
+    assert response.status_code == 200, response.content
+    assert len(should_allow_calls) <= 5, len(should_allow_calls)
+
+
+@pytest.mark.parametrize("method", ["get", "head"])
+@pytest.mark.parametrize("where", ["*", "c"])
+@pytest.mark.django_db
+def test_a_detail_request_not_matching_the_condition_is_404_like_missing(
+    user, conditional_detail_grant, where, method
+):
+    by_name = conditional_detail_grant(where)
+    missing = ExampleAccessControlledModel.objects.create(name="m", rbac_context="c")
+    missing_pk = missing.pk
+    missing.delete()
+    # NamedModelViewSet: the example viewset's validators fail on a missing pk.
+    view = NamedModelViewSet.as_view({"get": "retrieve"})
+
+    def retrieve(pk):
+        request = getattr(APIRequestFactory(), method)("/")
+        force_authenticate(request, user)
+        return view(request, pk=str(pk)).render()
+
+    hidden = retrieve(by_name["n8"].pk)
+    absent = retrieve(missing_pk)
+
+    assert hidden.status_code == absent.status_code == 404
+    assert hidden.content == absent.content
+    assert hidden.get("Content-Length") == absent.get("Content-Length")
+
+
+@pytest.mark.parametrize("where", ["*", "c"])
+@pytest.mark.django_db
+def test_a_list_under_a_conditional_grant_is_still_filtered_per_object(
+    user, conditional_detail_grant, where
+):
+    conditional_detail_grant(where)
+
+    assert listed(user) == ["n7"]

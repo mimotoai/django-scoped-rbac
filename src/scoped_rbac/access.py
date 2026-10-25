@@ -99,7 +99,7 @@ def build_policy(defaults, assignments):
 _POLICY_CACHE_ATTR = "_scoped_rbac_policy"
 
 
-def policy_for(request, *, assignment_manager=None):
+def policy_for(request):
     """
     Return the effective `RootPolicy` for `request.user`.
 
@@ -107,16 +107,12 @@ def policy_for(request, *, assignment_manager=None):
     while handling a request uses the grants the user had when it was first
     computed. In particular, the checks `AccessControlledModelViewSet` makes after
     saving an update are not affected by changes the update itself made to the
-    user's `RoleAssignment`s.
-
-    `assignment_manager` (keyword-only; a test seam, not public API) is the manager `RoleAssignment`s are read through (default
-    `RoleAssignment.objects`); `permissions.policy_for` passes its own so tests that
-    replace `permissions.RoleAssignment` keep working.
+    user's role assignments (`RoleAssignment`).
     """
     cached = getattr(request, _POLICY_CACHE_ATTR, None)
     if cached is not None and cached[0] is request.user:
         return cached[1]
-    effective_policy = _build_policy_for(request, assignment_manager)
+    effective_policy = _build_policy_for(request)
     try:
         setattr(request, _POLICY_CACHE_ATTR, (request.user, effective_policy))
     except AttributeError:
@@ -124,7 +120,7 @@ def policy_for(request, *, assignment_manager=None):
     return effective_policy
 
 
-def _build_policy_for(request, assignment_manager=None):
+def _build_policy_for(request):
     if request.user.is_superuser:
         return ALLOWED
     if request.user is None or request.user.is_anonymous:
@@ -135,8 +131,7 @@ def _build_policy_for(request, assignment_manager=None):
     # In role order (then assignment order), not the database's unspecified one:
     # so the same roles reach each context in the same order, and are merged once.
     role_assignments = (
-        (assignment_manager or RoleAssignment.objects)
-        .filter(user=request.user)
+        RoleAssignment.objects.filter(user=request.user)
         .order_by("role_id", "pk")
         .prefetch_related("role")
     )
@@ -305,6 +300,29 @@ def filter_authorized(
     if not scope.outright and not allowed_pks:
         return queryset.none()
     return queryset.filter(Q(rbac_context__in=scope.outright) | Q(pk__in=allowed_pks))
+
+
+def scope_by_context(
+    queryset: QuerySet, policy: RootPolicy, permission: Permission
+) -> QuerySet:
+    """
+    `queryset` restricted, by context only, to the objects `policy` may grant
+    `permission` on: for a request for one object, whose condition (if any) is then
+    decided by the object check, so no condition is evaluated per row. Unless the
+    permission is granted outright in any context, objects stored in
+    `SOME_CONTEXT` are excluded. With a condition that applies in every context
+    nothing else is; otherwise only the contexts that grant `permission` outright
+    or may grant it by a condition are kept (none if there are none).
+    """
+    scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
+    if scope.unrestricted:
+        return queryset
+    if scope.conditional_anywhere:
+        return queryset.exclude(rbac_context=SOME_CONTEXT)
+    contexts = scope.outright | scope.conditional
+    if not contexts:
+        return queryset.none()
+    return queryset.filter(rbac_context__in=contexts)
 
 
 class SaveCheck:

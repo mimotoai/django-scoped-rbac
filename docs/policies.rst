@@ -217,10 +217,19 @@ it: ``list`` on an ``AccessControlledModelViewSet`` whose ``filter_backends``
 include ``RbacFilter``, and views whose ``defers_to_object_checks(request)`` hook
 returns ``True``. Other views and actions, including ``retrieve`` (whose conditional
 responses are computed before the object check), still answer 403 to a user whose
-only grant is conditional. Objects stored in a reserved context
-(``__SOME_CONTEXT__``) are never listed. As for object checks, the model must define
+only grant is conditional. Unless the list is unrestricted, objects stored in
+``__SOME_CONTEXT__`` are not listed. As for object checks, the model must define
 ``to_cel()`` (returning the fields conditions read): evaluating a condition on a
 model instance without it raises ``TypeError``.
+
+A GET or HEAD of one object (the view's lookup keyword is in the URL) is narrowed
+by context only: to the contexts that may grant the permission, outright or by a
+condition, or not at all where a condition applies in every context. No condition
+is evaluated per row; the object check then decides the object's condition once,
+and an object it denies is a 404 like a missing one. Filtering for GET and HEAD
+uses the ``rbac_context`` column, so for a model whose ``rbac_contexts`` differ
+from that column a GET may answer 404 where a write is decided on
+``rbac_contexts``.
 
 Listing and reading an object are different permissions (e.g. ``http.GET`` on
 ``app.Thing/list`` and on ``app.Thing``). A grant of only the list permission in any
@@ -239,7 +248,9 @@ update that would move the object into a context where the user may not write it
 answers 403, since the user could read the object as it was. A request denied
 before any object is looked up (e.g. no grant of the method in any context)
 answers 403, the same for every object, and an unauthenticated request keeps DRF's
-401 or 403. For DRF views, ``AccessControlledAPIView`` makes this choice through
+401 or 403. Do not grant write methods to anonymous users: an anonymous write on an
+object they cannot read answers ``NotAuthenticated`` rather than 404, which a
+missing object would get. For DRF views, ``AccessControlledAPIView`` makes this choice through
 ``is_readable(request, obj)``; front ends without permission classes use
 ``scoped_rbac.access.check_object_access``.
 

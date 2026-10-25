@@ -9,13 +9,34 @@ Unreleased
 
 **Added:**
 
+* ``scoped_rbac.access``: the framework-neutral authorization core (it imports no
+  web framework), shared by the DRF classes and other front ends. Public names:
+  ``policy_for``; the errors ``AccessError`` and its subclasses ``AccessDenied``,
+  ``ObjectNotFound``, ``ReservedContext`` and ``PrimaryKeyChanged`` (each with a
+  ``code`` and ``message``); ``SaveCheck`` (save in a transaction on the write
+  database, re-check the persisted copy, roll back by raising);
+  ``filter_authorized`` (per-object list filtering) and ``scope_by_context``
+  (context-only filtering for one object); ``may_act_in``, ``may_act_on``,
+  ``may_request``, ``check_object_access``; ``object_contexts``,
+  ``is_reserved_context`` and ``action_iri_for``. ``permissions.policy_for`` is
+  ``access.policy_for``.
+
+* ``scoped_rbac.urls.OpenRouter`` and ``OpenAPIRootView``: a ``DefaultRouter``
+  whose API root is open (``AllowAny``), for projects whose default permission class
+  is ``IsAuthorized`` (#13).
+
+* ``AccessControlledAPIView.defers_to_object_checks(request)``: a hook (default
+  ``False``; ``True`` for ``list`` with ``RbacFilter`` on
+  ``AccessControlledModelViewSet``) by which a view lets ``IsAuthorized`` pass an
+  undetermined GET or HEAD to its per-object checks (#5).
+
 * ``RootPolicy.list_scope(permission, *, exclude=())`` and ``ListScope``: from the
   shape of the policy (no condition is evaluated), whether ``permission`` is
   granted outright in any context (``unrestricted``), the named contexts that grant
   it ``outright`` and those that may grant it by a condition (``conditional``), and
   whether a condition that applies in every context may grant it
-  (``conditional_anywhere``). Contexts in ``exclude`` (e.g. ``SOME_CONTEXT``) are
-  left out.
+  (``conditional_anywhere``). Contexts in ``exclude`` (e.g. ``SOME_CONTEXT``; a
+  single string is one context) are left out.
 
 * ``access.check_object_access(request, permission, obj, contexts)``: returns if
   ``permission`` is allowed on ``obj``, else raises ``AccessDenied`` if the user may
@@ -38,7 +59,10 @@ Unreleased
   the contexts granting the permission outright plus each object (one query for the
   candidates, one evaluation each) for which a condition grants it, with the object
   as the resource, in one queryset, so pagination and ``count`` are correct.
-  Objects stored in ``__SOME_CONTEXT__`` are never listed.
+  Unless the list is unrestricted, objects stored in ``__SOME_CONTEXT__`` are not
+  listed. A GET or HEAD of one object is narrowed by context only
+  (``access.scope_by_context``); its condition is decided once, by the object
+  check, not per row.
   Migration: a model listed under a field-conditional grant must define
   ``to_cel()`` (returning the fields the conditions read), as object checks already
   require; without it the list raises ``TypeError``.
@@ -59,7 +83,9 @@ Unreleased
 * Breaking: ``IsAuthorized`` now denies (403) and logs an ERROR for a view that lacks
   ``resource_type_iri_for`` (#13). Under ``DEFAULT_PERMISSION_CLASSES =
   [IsAuthorized]``, DRF's API root, schema views and other non-RBAC views must set
-  ``permission_classes = [AllowAny]`` (or another class) explicitly.
+  ``permission_classes = [AllowAny]`` (or another class) explicitly. Migration: for
+  an open API root, register viewsets on ``scoped_rbac.urls.OpenRouter`` instead
+  of DRF's ``DefaultRouter``.
 
 * Breaking: a request on an object the user cannot read is 404 for every method (it
   was 403 for writes, revealing that the object exists); an object the user can read
