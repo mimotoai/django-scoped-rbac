@@ -199,7 +199,7 @@ authorized:
 * Otherwise ``request.auth`` if a ninja auth class authenticated a user.
 * Otherwise Django's ``request.user``: the session's user. A request without one
   (an API mounted without Django's authentication middleware) is the anonymous
-  user's.
+  user's, for the error handlers too: a denial is 401.
 
 Consequences:
 

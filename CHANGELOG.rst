@@ -35,7 +35,8 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   A registered list document still wins, and a list derived from an explicit item
   schema satisfies ``scoped_rbac.E001``.
 
-* ``scoped_rbac.models.is_valid_definition`` (and ``INVALID_DEFINITION_MESSAGE``),
+* ``scoped_rbac.models.checked_policy`` / ``is_valid_definition`` (and
+  ``INVALID_DEFINITION_MESSAGE``), ``scoped_rbac.rest.AccessAPIError``,
   ``scoped_rbac.ninja.schemas.PolicyDefinition``, ``access.request_user``,
   ``access.written_contexts``, ``access.check_not_reserved``,
   ``access.persisted_copy``, ``models.model_etag`` / ``models.model_modified_at``
@@ -388,7 +389,14 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * A request without a ``user`` attribute (a ninja API mounted without Django's
   authentication middleware, with no auth and no ``NINJA_USER`` hook) failed with
   a 500 (``AttributeError``) in ``policy_for``. A missing or ``None`` user is the
-  anonymous user everywhere it is read, and its denials are 401.
+  anonymous user everywhere it is read, and its denials are 401, also from the
+  ninja error handlers when ``resolve_user`` did not run (they answered 403).
+
+* An ``access.AccessError`` raised by an adopter's own DRF code (a view calling
+  ``access.authorized_list`` or ``filter_authorized`` itself, say) was a 500:
+  ``scoped_rbac.rest.exception_handler`` now answers every subclass as the ninja
+  front end does (403, or 401 unauthenticated; 404; the 400s; another subclass
+  with its status, code and message).
 
 * A ninja PUT (or POST) whose body had no ``Content-Length`` (a chunked body) was
   authorized against its content but validated and saved as ``{}``.
