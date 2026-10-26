@@ -584,3 +584,33 @@ def test_ninja_generated_schema_is_computed_once(clean_registry, monkeypatch):
 
     assert calls == []
     assert again == expected
+
+
+def e003_errors():
+    return [e for e in checks.run_checks(tags=None) if e.id == "scoped_rbac.E003"]
+
+
+@pytest.mark.parametrize("value", [0, -5, True, "100", 2.5, None])
+def test_check_e003_when_the_conditional_list_limit_is_not_a_positive_int(
+    monkeypatch, value
+):
+    from scoped_rbac import conf
+
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([{"CONDITIONAL_LIST_MAX_ROWS": value}]),
+    )
+
+    (error,) = e003_errors()
+    assert "CONDITIONAL_LIST_MAX_ROWS" in error.msg
+
+
+def test_check_e003_passes_with_the_default_and_a_positive_int(monkeypatch):
+    from scoped_rbac import conf
+
+    assert e003_errors() == []
+    monkeypatch.setattr(
+        conf, "RESOLVED_SETTINGS", conf.Settings([{"CONDITIONAL_LIST_MAX_ROWS": 5}])
+    )
+    assert e003_errors() == []

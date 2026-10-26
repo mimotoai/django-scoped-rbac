@@ -5,7 +5,7 @@ from django.core import checks
 from django.core.exceptions import ImproperlyConfigured
 from django.urls import NoReverseMatch, get_resolver, reverse
 
-from . import semantic
+from . import conf, semantic
 
 
 def _urlconf_imported():
@@ -54,6 +54,23 @@ def check_semantic_urls_mounted(app_configs, **kwargs):
                 hint='Add path("semantic/", include("scoped_rbac.semantic_urls")) '
                 "to the URLconf.",
                 id="scoped_rbac.E002",
+            )
+        ]
+    return []
+
+
+def check_conditional_list_max_rows(app_configs, **kwargs):
+    """E003: ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]`` must be a positive
+    ``int`` (it is checked per request too)."""
+    try:
+        conf.conditional_list_max_rows()
+    except ImproperlyConfigured as exc:
+        return [
+            checks.Error(
+                str(exc),
+                hint="Set it to a positive int below the database's limit on "
+                "query parameters, or leave it out (10 000).",
+                id="scoped_rbac.E003",
             )
         ]
     return []

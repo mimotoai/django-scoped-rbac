@@ -11,3 +11,4 @@ class ScopedRbacConfig(AppConfig):
 
         checks.register(scoped_rbac_checks.check_schemas_registered)
         checks.register(scoped_rbac_checks.check_semantic_urls_mounted)
+        checks.register(scoped_rbac_checks.check_conditional_list_max_rows)
