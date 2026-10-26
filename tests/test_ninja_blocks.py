@@ -33,6 +33,8 @@ from .models import ExampleAccessControlledModel
 pytestmark = [pytest.mark.urls(__name__), pytest.mark.django_db]
 
 EXAMPLE_LIST = f"{EXAMPLE}/list"
+#: An authenticated request user for the error handlers (no database needed).
+AUTHENTICATED = SimpleNamespace(is_authenticated=True, is_active=True)
 ERROR = problems.problem_entity()
 PROBLEM_LINKS = problems.PROBLEM_LINKS
 
@@ -519,7 +521,10 @@ def test_error_handlers_parse_error(user):
     ],
 )
 def test_error_handlers_map_errors_to_problems(exc, status, code, detail):
-    response = api.on_exception(RequestFactory().get("/blocks/x"), exc)
+    request = RequestFactory().get("/blocks/x")
+    request.user = AUTHENTICATED  # without a user, a denial is the anonymous 401
+
+    response = api.on_exception(request, exc)
 
     body = assert_problem(response, status, code, detail)
     assert set(body) == {"type", "title", "status", "detail", "code"}
@@ -555,6 +560,7 @@ def test_error_handlers_opt_out_native(monkeypatch):
     native = NinjaAPI(urls_namespace="test-ninja-blocks-native")
     install_error_handlers(native)
     request = RequestFactory().get("/")
+    request.user = AUTHENTICATED  # without a user, a denial is the anonymous 401
 
     for exc, status in (
         (access.AccessDenied(), 403),
@@ -797,3 +803,28 @@ def test_a_request_without_a_user_is_the_anonymous_user():
 
         assert response.status_code == status, response.content
     assert_problem(response, 401, "not_authenticated", "Unauthorized")
+
+
+@pytest.mark.parametrize("uniform", [True, False])
+def test_an_error_handler_denial_without_a_user_is_401(monkeypatch, uniform):
+    # A request without a user, even one resolve_user never saw (an
+    # AccessDenied raised before it), is the anonymous user's: 401.
+    handled = api
+    if not uniform:
+        monkeypatch.setattr(
+            conf,
+            "RESOLVED_SETTINGS",
+            conf.Settings([{"UNIFORM_ERRORS": {"ninja": False}}]),
+        )
+        handled = NinjaAPI(urls_namespace="test-ninja-blocks-no-user-native")
+        install_error_handlers(handled)
+    request = RequestFactory().get("/blocks/x")
+    assert not hasattr(request, "user")
+
+    response = handled.on_exception(request, access.AccessDenied())
+
+    assert response.status_code == 401, response.content
+    if uniform:
+        assert_problem(response, 401, "not_authenticated", "Unauthorized")
+    else:
+        assert json.loads(response.content) == {"detail": "Unauthorized"}

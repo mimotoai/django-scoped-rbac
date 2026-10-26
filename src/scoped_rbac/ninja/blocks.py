@@ -614,11 +614,10 @@ def _json_as_drf(api: NinjaAPI) -> None:
 def _denies_anonymous(request, exc) -> bool:
     if not isinstance(exc, access.AccessDenied):
         return False
-    # Without a user (no authentication at all) it is a 403, as DRF's denial
-    # without authenticators. The building blocks' resolve_user gives a request
-    # without one the anonymous user first.
+    # A request without a user (no authentication middleware) is the anonymous
+    # user's, as everywhere else (resolve_user gives it AnonymousUser).
     user = getattr(request, "user", None)
-    return user is not None and not user.is_authenticated
+    return user is None or not user.is_authenticated
 
 
 def _native_access_error(api):
