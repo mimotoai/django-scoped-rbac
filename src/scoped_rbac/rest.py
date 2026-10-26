@@ -8,7 +8,9 @@ except ImportError as exc:
 
 import functools
 import inspect
+import io
 
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
@@ -44,7 +46,7 @@ from scrudful.rest_framework import (
 )
 from scrudful.rest_framework import exception_handler as scrudful_exception_handler
 
-from . import access, problems, semantic
+from . import access, bodies, problems, semantic
 from .filters import AccessAPIError, RbacFilter
 from .models import (
     Role,
@@ -123,6 +125,29 @@ def _leaf_permissions(permission):
     for operand in operands:
         if operand is not None:
             yield from _leaf_permissions(operand)
+
+
+class RbacJSONParser(JSONParser):
+    """
+    DRF's ``JSONParser``, which also refuses (``ParseError``, a 400
+    ``parse_error``) a body that ``json.loads`` of its bytes reads as another
+    value than its declared ``charset`` does (UTF-8 declared as latin-1, say),
+    as the ninja front end refuses it (:func:`scoped_rbac.bodies.check_read_alike`):
+    both front ends accept the same bodies. Every other body is parsed, or
+    refused, as by ``JSONParser``. :class:`AccessControlledModelViewSet` uses
+    it; give your own views that read a body ``parser_classes =
+    [RbacJSONParser]``.
+    """
+
+    def parse(self, stream, media_type=None, parser_context=None):
+        body = stream.read()
+        data = super().parse(io.BytesIO(body), media_type, parser_context)
+        encoding = (parser_context or {}).get("encoding", settings.DEFAULT_CHARSET)
+        try:
+            bodies.check_read_alike(body, data, encoding)
+        except ValueError as exc:
+            raise ParseError(f"JSON parse error - {exc}") from None
+        return data
 
 
 class DefaultPageNumberPagination(PageNumberPagination):
@@ -586,7 +611,8 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     through scrudful 0.6. Each subclass is decorated with
     :func:`scrudful.rest_framework.scrudful_viewset` when it is created, with a
     ``Meta`` built by :meth:`scrudful_meta`. Request bodies are JSON only
-    (``parser_classes = [JSONParser]``; set ``parser_classes`` to accept more).
+    (``parser_classes = [RbacJSONParser]``; set ``parser_classes`` to accept
+    more).
     The ``Meta``:
 
     - ``object_validators``: the validators come from the object ``get_object()``
@@ -616,8 +642,9 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     """
 
     pagination_class = RbacPagination
-    # JSON bodies only, as the ninja front end: another media type is a 415.
-    parser_classes = [JSONParser]
+    # JSON bodies only, as the ninja front end: another media type is a 415,
+    # and a body read otherwise by its charset than as bytes a 400.
+    parser_classes = [RbacJSONParser]
     # JSON responses whatever the request asks for, as the ninja front end.
     renderer_classes = [JSONRenderer]
     content_negotiation_class = JSONOnlyNegotiation

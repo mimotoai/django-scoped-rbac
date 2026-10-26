@@ -801,6 +801,19 @@ _ENCODED_BODIES = (
         "application/json; charset=utf-8-sig",
     ),
     ("utf32-as-utf8", _ENCODED_BODY.encode("utf-32"), "application/json"),
+    # Mislabelled: both the declared charset and a reading of the bytes as
+    # JSON (ninja's parser, json.loads of the bytes) decode it, to other
+    # values ("Ã©tÃ©" / "été"): a 400 parse_error in both front ends.
+    (
+        "utf8-as-latin1",
+        _ENCODED_BODY.encode(),
+        "application/json; charset=latin-1",
+    ),
+    (
+        "utf8-as-cp1252",
+        '{"rbac_context": "A", "name": "\u20acuro"}'.encode(),
+        "application/json; charset=cp1252",
+    ),
 )
 for method, path in (("PUT", EXAMPLES + "{example}/"), ("POST", EXAMPLES)):
     m = method.lower()

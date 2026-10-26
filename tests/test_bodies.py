@@ -1,0 +1,99 @@
+"""scoped_rbac.bodies: JSON bodies read alike by both front ends, and the DRF
+front end's RbacJSONParser."""
+
+import io
+import math
+
+import pytest
+from rest_framework.exceptions import ParseError
+from rest_framework.parsers import JSONParser
+
+from scoped_rbac import bodies
+from scoped_rbac.rest import AccessControlledModelViewSet, RbacJSONParser
+
+TEXT = '{"rbac_context": "A", "name": "\u00e9t\u00e9 \u20ac"}'
+
+BODIES = [
+    (TEXT.encode(), "utf-8"),
+    (TEXT.encode("utf-16"), "utf-16"),
+    (TEXT.encode("utf-16"), "utf-8"),
+    (b"\xef\xbb\xbf" + TEXT.encode(), "utf-8"),
+    (b"\xef\xbb\xbf" + TEXT.encode(), "utf-8-sig"),
+    (TEXT.encode("latin-1", "replace"), "latin-1"),
+    (TEXT.encode("latin-1", "replace"), "utf-8"),
+    (b'{"n": NaN}', "utf-8"),
+    (b"[1, 2.5, true, null]", "utf-8"),
+    (b"not json", "utf-8"),
+    (TEXT.encode(), "hex"),
+]
+
+
+def parse(parser, body, encoding):
+    try:
+        return parser.parse(io.BytesIO(body), None, {"encoding": encoding})
+    except ParseError as exc:
+        return ("ParseError", str(exc.detail))
+
+
+@pytest.mark.parametrize("body, encoding", BODIES)
+def test_rbac_json_parser_parses_as_drf_where_both_readings_agree(body, encoding):
+    assert parse(RbacJSONParser(), body, encoding) == parse(
+        JSONParser(), body, encoding
+    )
+
+
+@pytest.mark.parametrize(
+    "body, encoding",
+    [
+        (TEXT.encode(), "latin-1"),  # "Ã©tÃ©" as declared, "été" as bytes
+        (TEXT.encode(), "cp1252"),
+    ],
+)
+def test_a_body_read_otherwise_than_declared_is_refused_by_both(body, encoding):
+    # JSONParser reads it, as declared...
+    assert isinstance(parse(JSONParser(), body, encoding), dict)
+    # ...but json.loads of the bytes (ninja's parser) reads another value.
+    refused = parse(RbacJSONParser(), body, encoding)
+    assert refused[0] == "ParseError"
+    assert refused[1].startswith("JSON parse error - ")
+    with pytest.raises(ValueError):
+        bodies.decode_json(body, encoding)
+
+
+@pytest.mark.parametrize("body, encoding", BODIES)
+def test_decode_json_refuses_what_drf_refuses(body, encoding):
+    drf = parse(RbacJSONParser(), body, encoding)
+    try:
+        decoded = bodies.decode_json(body, encoding)
+    except ValueError:
+        assert isinstance(drf, tuple) and drf[0] == "ParseError"
+    else:
+        assert decoded == drf
+
+
+def test_nan_reads_alike_when_drf_is_not_strict(monkeypatch):
+    parser = RbacJSONParser()
+    monkeypatch.setattr(parser, "strict", False)
+
+    parsed = parse(parser, b'{"n": NaN}', "utf-8")
+
+    assert math.isnan(parsed["n"])
+
+
+@pytest.mark.parametrize(
+    "a, b, same",
+    [
+        ({"a": [1, {"b": None}]}, {"a": [1, {"b": None}]}, True),
+        ({"a": 1}, {"a": 1.0}, False),
+        ({"a": 1}, {"a": True}, False),
+        ([math.nan], [math.nan], True),
+        ({"a": "é"}, {"a": "Ã©"}, False),
+        ({"a": 1}, {"a": 1, "b": 2}, False),
+    ],
+)
+def test_same(a, b, same):
+    assert bodies._same(a, b) is same
+
+
+def test_the_viewset_parses_with_rbac_json_parser():
+    assert AccessControlledModelViewSet.parser_classes == [RbacJSONParser]

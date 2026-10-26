@@ -15,10 +15,8 @@ follows.
 Every block first calls :func:`resolve_user`.
 """
 
-import codecs
 import functools
 import inspect
-import io
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -46,7 +44,7 @@ from pydantic_core import PydanticCustomError
 from scrudful.ninja import add_error_links
 from scrudful.utils import merge_expose_headers
 
-from .. import access, conf, iris, problems
+from .. import access, bodies, conf, iris, problems
 from ..policy import Permission
 from ..rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
 
@@ -181,41 +179,20 @@ _FORM_MEDIA_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 def _decoded_json(request, body: bytes) -> Any:
     """
-    `body` parsed as DRF's ``JSONParser`` parses it: decoded with the request's
-    encoding (the ``Content-Type``'s ``charset`` when Python knows it, else
-    ``DEFAULT_CHARSET``, as Django and DRF's ``Request`` take it), which must be
-    a text encoding, then parsed as JSON text (so a byte-order mark is an
-    error, and ``NaN`` and the infinities are not JSON). ``ValueError`` (a
-    ``UnicodeDecodeError`` included) for a body DRF answers with a 400
-    ``parse_error``, and for one that ninja's parser (``json.loads`` of the
-    bytes, which ignores the charset) reads as another value: what a typed
-    payload parameter validates must be what was authorized.
+    `body` read as DRF's ``JSONParser`` reads it, with the request's encoding
+    (the ``Content-Type``'s ``charset`` when Python knows it, else
+    ``DEFAULT_CHARSET``, as Django and DRF's ``Request`` take it), and refused
+    when ninja's parser would read it as another value
+    (:func:`scoped_rbac.bodies.decode_json`, which DRF's front end applies
+    too). ``ValueError`` for a body both front ends answer with a 400
+    ``parse_error``.
     """
     encoding = getattr(request, "encoding", None) or settings.DEFAULT_CHARSET
-    try:
-        # As DRF's get_encoding: str.encode rejects a codec that is not a
-        # text encoding (e.g. "hex", "bz2_codec"), which codecs.getreader takes.
-        "".encode(encoding)
-    except (LookupError, UnicodeError):
-        raise ValueError(f"unsupported charset {encoding!r}") from None
-    text = codecs.getreader(encoding)(io.BytesIO(body)).read()
-    parsed = json.loads(text, parse_constant=_reject_constant)
-    try:
-        as_ninja_reads_it = json.loads(body)
-    except ValueError:
-        # ninja's parser refuses it: no payload is validated from it.
-        return parsed
-    if as_ninja_reads_it != parsed:
-        raise ValueError(f"the body reads otherwise than as {encoding!r}")
-    return parsed
+    return bodies.decode_json(body, encoding)
 
 
 _PARSED_BODY_ATTR = "_scoped_rbac_json_body"
 _UNPARSED = object()
-
-
-def _reject_constant(name):
-    raise ValueError(f"{name} is not JSON")
 
 
 def _content_length(request) -> int:
