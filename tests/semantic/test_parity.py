@@ -283,3 +283,31 @@ def test_role_iri_accepted_across_mounts(user, django_user_model):
         == f"http://testserver/ninja/scoped-rbac/roles/{role.pk}/"
     )
     assert other.roleassignment_set.get().role == role
+
+
+LISTED_CONTEXT_STATUSES = {
+    # The written column (rbac_context, "" by default) is always checked, with
+    # every rbac_contexts value: all must be allowed.
+    "listed-contexts-only-post": 403,
+    "listed-contexts-only-str-post": 403,
+    "listed-contexts-only-empty-post": 403,
+    "listed-contexts-only-put": 403,
+    "listed-context-a-contexts-b-post": 403,
+    "listed-context-a-contexts-b-put": 403,
+    "listed-contexts-one-forbidden-post": 403,
+    "listed-context-list-one-forbidden-post": 403,
+    "listed-context-list-empty-post": 403,
+    "listed-contexts-allowed-post": 201,
+    "listed-context-a-contexts-b-allowed-post": 201,
+    "listed-context-a-contexts-b-allowed-put": 200,
+    "listed-contexts-only-allowed-post": 201,
+    "listed-contexts-only-allowed-put": 200,
+}
+
+
+@pytest.mark.parametrize("name, status", list(LISTED_CONTEXT_STATUSES.items()))
+@pytest.mark.django_db
+def test_every_written_context_is_checked(name, status, user, clock, monkeypatch):
+    for front_end in FRONT_ENDS:
+        exchange = run(CASES_BY_ID[name], front_end, user, clock, monkeypatch)
+        assert exchange.status == status, (front_end, exchange)

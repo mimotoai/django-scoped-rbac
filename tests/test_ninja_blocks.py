@@ -1069,3 +1069,36 @@ def test_request_content_of_a_json_body_of_another_media_type_is_a_415():
     with pytest.raises(HttpError) as raised:
         request_content(request)
     assert raised.value.status_code == 415
+
+
+@pytest.mark.parametrize("granted, allowed", [([""], False), (["", "B"], True)])
+def test_save_checked_checks_a_created_objects_context(user, granted, allowed):
+    # Whatever the body named, the created object's rbac_context is checked
+    # after the save (as an update's is), and a denial rolls the create back.
+    for context in granted:
+        grant(user, {"http.POST": [EXAMPLE]}, context)
+    request = RequestFactory().post("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+
+    def save():
+        return ExampleAccessControlledModel.objects.create(name="x", rbac_context="B")
+
+    if allowed:
+        save_checked(
+            request,
+            EXAMPLE,
+            instance=None,
+            model=ExampleAccessControlledModel,
+            save=save,
+        )
+    else:
+        with pytest.raises(access.AccessDenied):
+            save_checked(
+                request,
+                EXAMPLE,
+                instance=None,
+                model=ExampleAccessControlledModel,
+                save=save,
+            )
+    assert ExampleAccessControlledModel.objects.filter(name="x").exists() is allowed

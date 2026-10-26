@@ -745,8 +745,9 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     def perform_create(self, serializer, **save_kwargs):
         """
         Call `serializer.save(**save_kwargs)` in a transaction on the model's write
-        database and reject the new object (400, rolled back) if it is in a
-        reserved context. With `many=True`, each created object in the result (a
+        database and reject the new object, rolled back, if it is in a reserved
+        context (400) or `check_created_permissions` denies its `rbac_context`
+        (403). With `many=True`, each created object in the result (a
         list, QuerySet or other iterable) is checked; items that are not saved model
         instances are not.
 
@@ -812,6 +813,9 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             ),
             persisted=self._persisted_instance,
             check_reserved=self.check_not_reserved_context,
+            recheck_created=lambda obj, ctx: self.check_created_permissions(
+                self.request, obj, ctx
+            ),
         )
 
     def model_for(self, serializer):
@@ -860,6 +864,25 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
                         request, self, obj, new_rbac_context
                     )
             if not allowed:
+                self.permission_denied(
+                    request,
+                    message=getattr(permission, "message", None),
+                    code=getattr(permission, "code", None),
+                )
+
+    def check_created_permissions(self, request, obj, rbac_context):
+        """
+        Deny (403) a create unless every post-save permission's
+        `has_context_permission`, where defined, allows the request in the
+        created `obj`'s `rbac_context` (the column written, whatever the body
+        named, e.g. derived by ``save()``). Does nothing if there are no
+        post-save permissions.
+        """
+        for permission in self.get_post_save_permissions():
+            has_context_permission = getattr(permission, "has_context_permission", None)
+            if has_context_permission is not None and not has_context_permission(
+                request, self, obj, rbac_context
+            ):
                 self.permission_denied(
                     request,
                     message=getattr(permission, "message", None),

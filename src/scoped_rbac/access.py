@@ -261,26 +261,32 @@ def may_act_in(request, permission: Permission, context: str, resource=None) -> 
 def body_contexts(content) -> list:
     """
     The contexts a request body writes to, for the request-level check of a
-    PUT or POST (``IsAuthorized`` and the ninja building blocks): its
-    ``rbac_context`` (default ``""``) and its ``rbac_contexts``. A field whose
-    value is a list (a JSON list, or a form field given more than once, which a
-    single-valued form parameter reads one value of) has every value checked:
-    more than one value is returned as one group (a list) that
-    :func:`may_request` allows only if each of its contexts is allowed. A body
+    PUT or POST (``IsAuthorized`` and the ninja building blocks), as one group
+    that :func:`may_request` allows only if each of its contexts is allowed:
+
+    - the value of ``rbac_context``, the column written: ``""`` when the body
+      has none (the default the object is then given), and each value when it
+      is a list (a JSON list, or a form field given more than once, of which a
+      single-valued form parameter reads one value);
+    - plus every value of ``rbac_contexts`` (a list, or one value), which never
+      replaces ``rbac_context``.
+
+    One context is returned as ``[context]``, several as ``[[c1, c2, ...]]``,
+    none (``"rbac_context": []``) as ``[[]]``, which is never allowed. A body
     that is not a mapping writes to ``""``.
     """
     if not isinstance(content, Mapping):
         return [DEFAULT_CONTEXT]
-    values = []
-    for key in ("rbac_context", "rbac_contexts"):
-        if key in content:
-            value = content[key]
-            values.extend(value if isinstance(value, (list, tuple)) else [value])
-    if "rbac_context" not in content and not values:
-        values = [DEFAULT_CONTEXT]
+    values = _listed(content.get("rbac_context", DEFAULT_CONTEXT))
+    if "rbac_contexts" in content:
+        values.extend(_listed(content["rbac_contexts"]))
     if len(values) == 1:
         return values
     return [values]
+
+
+def _listed(value) -> list:
+    return list(value) if isinstance(value, (list, tuple)) else [value]
 
 
 def may_request(
@@ -424,6 +430,17 @@ def authorized_object(
         raise ObjectNotFound()
     check_object_access(request, permission, obj, contexts_for(obj))
     return obj
+
+
+def recheck_created(request, permission: Permission, obj, rbac_context) -> None:
+    """
+    The post-save check of a create (``SaveCheck``'s ``recheck_created``):
+    raise `AccessDenied` unless `permission` is allowed in the created `obj`'s
+    `rbac_context` (the column written, whatever the request body named, e.g.
+    a context its ``save()`` derives), with `obj` as the resource.
+    """
+    if not may_act_in(request, permission, rbac_context, obj):
+        raise AccessDenied()
 
 
 def recheck_saved(
@@ -581,10 +598,14 @@ class SaveCheck:
         queryset: QuerySet | None = None,
         persisted: Callable[[models.Model, str], models.Model] | None = None,
         check_reserved: Callable[[models.Model], None] | None = None,
+        recheck_created: Callable[[models.Model, str], None] | None = None,
     ):
         self.request = request
         self.written_contexts = written_contexts
         self.recheck = recheck
+        # A create's post-save check of the created object's rbac_context (the
+        # column written, whatever the body named, e.g. derived by save()).
+        self.recheck_created = recheck_created
         self.queryset = queryset
         # Hooks for front ends: how the saved copy is read, and how a reserved
         # context is rejected. Defaults: `self.persisted` / `ReservedContext`.
@@ -601,6 +622,12 @@ class SaveCheck:
                 if is_saved_instance(instance):
                     persisted = self._persisted(instance, db)
                     self._check_reserved(persisted)
+                    column = getattr(persisted, "rbac_context", _NO_RBAC_CONTEXT)
+                    if (
+                        self.recheck_created is not None
+                        and column is not _NO_RBAC_CONTEXT
+                    ):
+                        self.recheck_created(persisted, column)
         return result
 
     def update(

@@ -842,6 +842,15 @@ for label, body in (
     ("context-list-one-forbidden", {"rbac_context": ["A", "B"], "name": "x"}),
     ("context-list-allowed", {"rbac_context": ["A"], "name": "x"}),
     ("context-list-empty", {"rbac_context": [], "name": "x"}),
+    # rbac_contexts never replaces the default rbac_context "", which is
+    # written: checked too (no grant in "" here).
+    ("contexts-only", {"name": "x", "rbac_contexts": ["A"]}),
+    ("contexts-only-str", {"name": "x", "rbac_contexts": "A"}),
+    ("contexts-only-empty", {"name": "x", "rbac_contexts": []}),
+    (
+        "context-a-contexts-b",
+        {"rbac_context": "A", "name": "x", "rbac_contexts": ["B"]},
+    ),
 ):
     case(f"listed-{label}-post", world(A=EDIT), "POST", EXAMPLES, body)
     case(
@@ -851,6 +860,29 @@ for label, body in (
         EXAMPLES + "{example}/",
         body,
         if_match("example"),
+    )
+
+
+# Both contexts of a body allowed: the write goes through.
+for method, path, headers in (
+    ("POST", EXAMPLES, None),
+    ("PUT", EXAMPLES + "{example}/", if_match("example")),
+):
+    case(
+        f"listed-context-a-contexts-b-allowed-{method.lower()}",
+        world(A=EDIT, B=EDIT),
+        method,
+        path,
+        {"rbac_context": "A", "name": "x", "rbac_contexts": ["B"]},
+        headers,
+    )
+    case(
+        f"listed-contexts-only-allowed-{method.lower()}",
+        world(**{"": EDIT, "A": EDIT}),
+        method,
+        path,
+        {"name": "x", "rbac_contexts": ["A"]},
+        headers,
     )
 
 

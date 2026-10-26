@@ -361,3 +361,37 @@ def test_grant_in_default_context_does_not_cover_object_with_no_contexts(user):
     )
 
     assert response.status_code == 404, response.content
+
+
+# Creates: the created object's rbac_context (the column written) is checked
+# after the save too, whatever the body named (#4k).
+
+
+@pytest.mark.django_db
+def test_create_whose_save_derives_unauthorized_context_is_forbidden(user):
+    grant(user, {"http.POST": [DERIVED]}, "")
+    folder_v = ExampleFolder.objects.create(ctx="V")
+
+    response = client_for(user).post(
+        DERIVED_URL.format("").rstrip("/") + "/",
+        {"name": "doc", "folder": folder_v.pk},
+        format="json",
+    )
+
+    assert_permission_denied(response)
+    assert not ExampleDerivedContextModel.objects.exists()
+
+
+@pytest.mark.django_db
+def test_create_whose_save_derives_granted_context_is_allowed(user):
+    grant(user, {"http.POST": [DERIVED]}, "", "V")
+    folder_v = ExampleFolder.objects.create(ctx="V")
+
+    response = client_for(user).post(
+        DERIVED_URL.format("").rstrip("/") + "/",
+        {"name": "doc", "folder": folder_v.pk},
+        format="json",
+    )
+
+    assert response.status_code == 201, response.content
+    assert ExampleDerivedContextModel.objects.get().rbac_context == "V"
