@@ -382,13 +382,20 @@ granted by no role: after the save it is denied to everyone but a superuser.
 
 A model with a writable multi-context field passes the contexts a body writes
 through ``contexts_from``, so that any one of them allowed passes the request-level
-check (the post-save check then reads the contexts the object ends up in):
+check (the post-save check then reads the contexts the object ends up in). It must
+return **only the contexts the body actually writes**: no ``""`` default for a
+column the body omits or the model doesn't have, which would let a user who may
+write in ``""`` pass the check for a body that writes only other contexts. A body
+that writes no context gets an empty list, which is refused.
 
 .. code-block:: python
 
    def contexts_from(body):
-       contexts = body.get("rbac_contexts") or []
-       return [body.get("rbac_context", ""), *contexts]
+       contexts = body.get("rbac_contexts", [])
+       contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+       if "rbac_context" in body:  # only if the model has this column
+           contexts.insert(0, body["rbac_context"])
+       return contexts
 
    # DRF: a classmethod of the viewset's serializer class
    class ProjectSerializer(serializers.ModelSerializer):
@@ -400,6 +407,13 @@ check (the post-save check then reads the contexts the object ends up in):
    load_project = rbac_load(Project, IRI, contexts_from=contexts_from)
    check = item_check(IRI, contexts_from=contexts_from)
    router = crud_router(..., contexts_from=contexts_from)
+
+An operation with a multi-context ``contexts_from`` **must save with
+``save_checked``** (``crud_router`` and the DRF viewsets always do): any one context
+allowed passes the request-level check, and only the post-save check sees where the
+object lands (with ``rbac_load`` alone, a body writing ``["", "B"]`` from a user
+who may write only in ``""`` is allowed by design, any one suffices, but no check
+would refuse a write that lands it elsewhere than the body said).
 
 **Multi-context objects: any one context suffices.** An object in several contexts
 (``rbac_contexts``, or a ``contexts_for`` of your own) may be written by a user who

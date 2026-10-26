@@ -177,7 +177,9 @@ Validators
 ``contexts_from``
    A classmethod of the serializer class, taking the request body: the contexts
    named, for the request-level check of POST and PUT (any one allowed
-   suffices): name a writable multi-context field's contexts here. Without it,
+   suffices): name a writable multi-context field's contexts here, only those
+   the body writes (the viewset's post-save check then sees where the object
+   lands). Without it,
    ``access.body_contexts``: the column the body writes, its ``rbac_context``
    (``""`` when absent; a repeated (list) ``rbac_context`` needs each of its
    values), not its ``rbac_contexts``. The object is then checked

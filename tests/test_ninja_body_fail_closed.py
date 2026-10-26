@@ -28,8 +28,8 @@ from scoped_rbac.ninja import (
     save_checked,
 )
 
-from .helpers import EXAMPLE, grant
-from .models import ExampleAccessControlledModel
+from .helpers import EXAMPLE, MULTI, grant
+from .models import ExampleAccessControlledModel, ExampleWithMultipleContexts
 from .test_ninja_blocks import ExampleIn, ExampleOut, _updater
 
 pytestmark = [pytest.mark.urls(__name__), pytest.mark.django_db]
@@ -137,13 +137,14 @@ class NameIn(Schema):
 
 
 def multi_contexts(body):
-    """An adopter's contexts_from for a writable multi-context field: any one
-    of the body's rbac_context ("" when absent) and its rbac_contexts."""
+    """An adopter's contexts_from for a writable multi-context field: the
+    contexts the body writes (its rbac_context only if it has one), any one of
+    which suffices (as docs/policies.rst shows it)."""
     contexts = body.get("rbac_contexts", [])
-    return [
-        body.get("rbac_context", ""),
-        *(contexts if isinstance(contexts, list) else [contexts]),
-    ]
+    contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+    if "rbac_context" in body:
+        contexts.insert(0, body["rbac_context"])
+    return contexts
 
 
 load_multi = rbac_load(
@@ -156,6 +157,57 @@ load_multi = rbac_load(
 def put_multi(request, pk: str, payload: NameIn, obj):
     return save_checked(
         request, EXAMPLE, instance=obj, save=_updater(obj, {"name": payload.name})
+    )
+
+
+# A model with several contexts (ExampleWithMultipleContexts: context_1 and
+# context_2), written as an rbac_contexts list, with the contexts_from of
+# docs/policies.rst.
+
+
+def documented_contexts_from(body):
+    contexts = body.get("rbac_contexts", [])
+    contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+    if "rbac_context" in body:
+        contexts.insert(0, body["rbac_context"])
+    return contexts
+
+
+class ContextsListIn(Schema):
+    rbac_contexts: list[str]
+
+
+class MultiOut(Schema):
+    id: int
+    context_1: str
+    context_2: str
+
+
+load_contexts = rbac_load(
+    ExampleWithMultipleContexts, MULTI, contexts_from=documented_contexts_from
+)
+
+
+def _write_contexts(obj, payload):
+    def save():
+        obj.context_1, obj.context_2 = payload.rbac_contexts
+        obj.save()
+        return obj
+
+    return save
+
+
+@router.put("/contexts/plain/{pk}/", response=MultiOut)
+@scrudful(load=load_contexts)
+def put_contexts_plain(request, pk: str, payload: ContextsListIn, obj):
+    return _write_contexts(obj, payload)()
+
+
+@router.put("/contexts/saved/{pk}/", response=MultiOut)
+@scrudful(load=load_contexts)
+def put_contexts_saved(request, pk: str, payload: ContextsListIn, obj):
+    return save_checked(
+        request, MULTI, instance=obj, save=_write_contexts(obj, payload)
     )
 
 
@@ -473,3 +525,33 @@ def test_a_contexts_from_naming_rbac_contexts_lets_any_one_pass(user, body, stat
     assert response.status_code == status, response.content
     item.refresh_from_db()
     assert item.name == ("x" if status == 200 else "a")
+
+
+@pytest.mark.parametrize("route", ["plain", "saved"])
+@pytest.mark.parametrize(
+    "contexts, status",
+    [
+        (["B", "C"], 403),  # writes neither "" nor anything the user may write
+        (["", "B"], 200),  # writes "" too: any one of its contexts suffices
+    ],
+)
+def test_the_documented_multi_context_contexts_from(user, route, contexts, status):
+    # May PUT only in "". The example names only the contexts the body writes:
+    # no "" default opens the request-level check for a body that doesn't
+    # write it, on rbac_load alone too; save_checked then checks where the
+    # object lands.
+    grant(user, {"http.PUT": [MULTI], "http.GET": [MULTI]}, "")
+    obj = ExampleWithMultipleContexts.objects.create(context_1="", context_2="")
+    client = Client()
+    client.force_login(user)
+
+    response = client.generic(
+        "PUT",
+        f"/ninja/contexts/{route}/{obj.pk}/",
+        json.dumps({"rbac_contexts": contexts}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == status, response.content
+    obj.refresh_from_db()
+    assert obj.rbac_contexts == (contexts if status == 200 else ["", ""])

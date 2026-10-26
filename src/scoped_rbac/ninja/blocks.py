@@ -327,7 +327,7 @@ def item_check(
     """
     The hook of an item or create operation on resource type `iri`, as the
     keyword argument ``before`` of ``@scrudful`` / ``@scrudful_create``
-    (scrudful 0.7.1), so that it answers in the DRF front end's order:
+    (scrudful 0.8.0), so that it answers in the DRF front end's order:
 
     1. ninja's authentication, and :func:`resolve_user` (its CSRF check);
     2. ``before``: the request-level check, as DRF's ``IsAuthorized``: in
@@ -385,7 +385,10 @@ def rbac_load(
 
     1. the request-level check, in ``SOME_CONTEXT``, or for a PUT (and POST) in
        ``contexts_from(content)`` with the JSON body as the resource, as
-       ``IsAuthorized.has_permission`` does;
+       ``IsAuthorized.has_permission`` does. The default is the column the body
+       writes, ``rbac_context``; with a multi-context `contexts_from` (any one
+       of its contexts suffices) the operation must save with
+       :func:`save_checked`, the only check that sees where the object lands;
     2. the row of `queryset` (default ``model._base_manager``) whose `lookup`
        field is the `lookup` path parameter; for GET and HEAD, `queryset` is first
        narrowed by context (:func:`access.scope_queryset`), as ``RbacFilter``
@@ -461,7 +464,7 @@ def list_check(
     """
     The hooks of a list operation of resource type `iri`, as the keyword
     arguments ``before`` and ``after_throttles`` of ``scrudful_list``
-    (scrudful 0.7.1), so that it answers in the DRF front end's order:
+    (scrudful 0.8.0), so that it answers in the DRF front end's order:
 
     1. ninja's authentication;
     2. ``before``: the request-level check (``"<iri>/list"`` allowed in some

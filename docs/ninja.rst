@@ -181,7 +181,9 @@ Queryset
    of which allowed suffices (default ``access.body_contexts``: the column it
    writes, its ``rbac_context``, ``""`` when absent, a repeated one needing each
    of its values; not its ``rbac_contexts``: name a writable multi-context field
-   in a ``contexts_from`` of your own, see :ref:`writes-contexts-and-conditions`);
+   in a ``contexts_from`` of your own that returns only the contexts the body
+   writes, and save with ``save_checked``, see
+   :ref:`writes-contexts-and-conditions`);
    ``contexts_for=`` takes
    an object and gives its contexts (default ``access.object_contexts``), any one
    of which suffices for the post-save check of a create or an update.
@@ -237,7 +239,7 @@ ninja runs an operation's throttles before its handler, and so before ``rbac_loa
 or ``authorize_write``, while DRF checks the permission first (``IsAuthorized``),
 then throttles. To answer in DRF's order, an item or create operation of your own
 passes ``item_check(iri)`` to ``@scrudful`` or ``@scrudful_create`` (scrudful
-0.7.1; ``crud_router`` does):
+0.8.0; ``crud_router`` does):
 
 .. code-block:: python
 
@@ -295,7 +297,7 @@ query parameters) before the handler runs, and runs its throttles before that, w
 DRF checks the permission, then throttles, then filters the list
 (``CONDITIONAL_LIST_MAX_ROWS``) and only then paginates. To answer in DRF's order, a
 list operation of your own passes the hooks of ``list_check(iri, queryset)`` to
-``scrudful_list`` (scrudful 0.7.1; ``crud_router`` does), and returns
+``scrudful_list`` (scrudful 0.8.0; ``crud_router`` does), and returns
 ``checked_list(request)``, the rows they authorized:
 
 .. code-block:: python
