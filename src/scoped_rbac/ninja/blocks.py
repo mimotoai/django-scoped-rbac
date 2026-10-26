@@ -22,6 +22,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import pydantic
+from asgiref.sync import sync_to_async
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
@@ -74,7 +75,8 @@ def resolve_user(request) -> None:
       request with an unsafe method by an authenticated (active) user must pass
       Django's CSRF check, else ``AccessDenied`` (403, ``"CSRF Failed: <reason>"``):
       ninja's views are CSRF-exempt, and a cookie alone must not authorize a
-      write.
+      write. A ``NINJA_USER`` hook returning the session's user (e.g.
+      ``lambda request: request.user``) bypasses this check: don't.
 
     The hook is called once per request: the user it gives is kept, so every
     check of the request (including the post-save re-check) sees the same user
@@ -489,7 +491,8 @@ def install_error_handlers(api: NinjaAPI) -> None:
         api._get_urls, _URLS_WRAPPED, False
     ):
         raise ImproperlyConfigured(
-            "install_error_handlers(api) must be called before api.urls is read"
+            "install_error_handlers(api) must be called before the API's routers "
+            "were bound (e.g. by reading api.urls or calling get_openapi_schema())"
         )
     _json_without_charset(api)
     _wrap_url_patterns(api)
@@ -622,7 +625,11 @@ def _wrap_view(api, callback, mark):
 
             @functools.wraps(callback)
             async def view(request, *args, **kwargs):
-                return as_drf(request, await callback(request, *args, **kwargs))
+                response = await callback(request, *args, **kwargs)
+                if not isinstance(response, HttpResponseNotAllowed):
+                    return response
+                # The CSRF check may load the session (the ORM): not on the loop.
+                return await sync_to_async(as_drf)(request, response)
 
         else:
 

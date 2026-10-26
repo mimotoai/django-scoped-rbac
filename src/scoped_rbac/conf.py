@@ -139,7 +139,9 @@ def ninja_user_hook():
     """The function ``(request) -> User`` by which the ninja front end resolves the
     request's user (e.g. from ``request.auth``): ``SCOPED_RBAC["NINJA_USER"]``, a
     callable or the dotted path of one, or ``None`` (the default; see
-    :func:`scoped_rbac.ninja.resolve_user`)."""
+    :func:`scoped_rbac.ninja.resolve_user`). A hook returning the session's user
+    (e.g. ``lambda request: request.user``) bypasses the CSRF check that
+    ``resolve_user`` makes for the session's user."""
     return scoped_rbac_settings().hook("NINJA_USER")
 
 

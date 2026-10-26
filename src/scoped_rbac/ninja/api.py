@@ -21,8 +21,11 @@ The user is the session's (Django's ``request.user``) unless a ninja auth class
 authenticates one (``request.auth``) or ``SCOPED_RBAC["NINJA_USER"]`` gives one.
 ninja's views are CSRF-exempt, so for the session's user the building blocks
 check CSRF themselves, as DRF's ``SessionAuthentication`` does: an unsafe request
-of an authenticated session user without a valid CSRF token is a 403. Request
-bodies are JSON only (415 otherwise), as on the DRF front end.
+of an authenticated session user without a valid CSRF token is a 403. A
+``NINJA_USER`` hook that returns the session's user (e.g. ``lambda request:
+request.user``) bypasses that check: use it only for users authenticated
+otherwise (e.g. by a token). Request bodies are JSON only (415 otherwise), as on
+the DRF front end.
 """
 
 from scrudful.ninja import ScrudfulRouter, scrudful

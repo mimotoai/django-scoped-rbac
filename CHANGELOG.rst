@@ -71,7 +71,9 @@ Unreleased
 * The ``SCOPED_RBAC["NINJA_USER"]`` setting: a callable ``(request) -> User`` (or
   its dotted path) giving the user the ninja building blocks authorize, e.g. from
   ``request.auth``. Without it, ``request.auth`` is used when a ninja auth class
-  authenticated a user, else Django's ``request.user``.
+  authenticated a user, else Django's ``request.user``. A hook returning the
+  session's user (e.g. ``lambda request: request.user``) bypasses the CSRF check
+  made for the session's user.
 
 * ``problems.error_problem(status, *, code=None, detail=None)``, the wording of
   framework errors shared by both front ends (the reason phrase for 401, 405 and
