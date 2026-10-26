@@ -6,10 +6,13 @@ explicitly registered schema (the system check ``scoped_rbac.E001``), for the it
 and the list; its JSON-LD contexts are registered too.
 """
 
+from dataclasses import dataclass
 from typing import Annotated
 
 from ninja import Schema
+from ninja.throttling import BaseThrottle as NinjaBaseThrottle
 from rest_framework import serializers
+from rest_framework.throttling import BaseThrottle
 from scrudful.collection import collection_context, collection_schema
 
 from scoped_rbac import semantic
@@ -70,6 +73,37 @@ def example_modified(obj):
     return obj.updated_at
 
 
+# Throttles: the parity suite throttles the worked example on both front ends
+# (a corpus case's `throttled`). Otherwise they let every request through.
+
+
+@dataclass
+class Throttling:
+    #: Whether the throttles refuse every request.
+    deny: bool = False
+    #: What their ``wait()`` returns (seconds, or ``None``).
+    wait: float | None = None
+
+
+THROTTLING = Throttling()
+
+
+class WorkedExampleThrottle(BaseThrottle):
+    def allow_request(self, request, view):
+        return not THROTTLING.deny
+
+    def wait(self):
+        return THROTTLING.wait
+
+
+class WorkedExampleNinjaThrottle(NinjaBaseThrottle):
+    def allow_request(self, request):
+        return not THROTTLING.deny
+
+    def wait(self):
+        return THROTTLING.wait
+
+
 # DRF
 
 
@@ -85,6 +119,7 @@ class WorkedExampleViewSet(AccessControlledModelViewSet):
     queryset = ExampleAccessControlledModel.objects.order_by("pk")
     serializer_class = WorkedExampleSerializer
     resource_type_iri = IRI
+    throttle_classes = [WorkedExampleThrottle]
 
     class Meta:
         etag_func = example_etag
@@ -110,7 +145,7 @@ class ExampleOut(Schema):
 
 
 def ninja_router():
-    return crud_router(
+    router = crud_router(
         model=ExampleAccessControlledModel,
         iri=IRI,
         schema_in=ExampleIn,
@@ -121,3 +156,5 @@ def ninja_router():
         last_modified_func=example_modified,
         schema=SCHEMA,
     )
+    router.throttle = WorkedExampleNinjaThrottle()
+    return router

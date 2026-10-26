@@ -18,6 +18,7 @@ Every block first calls :func:`resolve_user`.
 import functools
 import inspect
 import json
+import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -34,6 +35,7 @@ from django.http.request import RawPostDataException
 from django.middleware.csrf import CsrfViewMiddleware
 from django.urls import URLPattern, reverse
 from django.utils.http import parse_header_parameters
+from django.utils.translation import gettext, ngettext
 from ninja import NinjaAPI
 from ninja import errors as ninja_errors
 from ninja.renderers import JSONRenderer
@@ -43,7 +45,7 @@ from scrudful.utils import merge_expose_headers
 
 from .. import access, conf, iris, problems
 from ..policy import Permission
-from ..rbac_contexts import DEFAULT_CONTEXT
+from ..rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
 
 __all__ = [
     "resolve_user",
@@ -318,8 +320,9 @@ def authorized_list(request, queryset: QuerySet, iri: str) -> QuerySet:
     """`queryset` filtered to what the request's user may list (the
     ``"<iri>/list"`` permission, per object), after the request-level check
     (403 without the permission anywhere): :func:`access.authorized_list`.
-    A list operation makes it in its ``before`` (:func:`list_check`), so that
-    it comes before the page parameters, as in DRF."""
+    A list operation makes it in its ``after_throttles`` (:func:`list_check`),
+    so that it comes after the throttles and before the page parameters, as in
+    DRF."""
     resolve_user(request)
     return access.authorized_list(
         request, queryset, _permission(request, f"{iri}/list")
@@ -331,52 +334,74 @@ _LIST_ROWS_ATTR = "_scoped_rbac_list_rows"
 
 def list_check(
     iri: str, queryset: QuerySet | Callable[..., QuerySet]
-) -> Callable[..., None]:
+) -> dict[str, Callable[..., None]]:
     """
-    The ``before`` of a list operation of resource type `iri`
-    (``scrudful_list(before=list_check(...))``, scrudful 0.7), so it answers
-    in the DRF front end's order of checks: authentication, then
-    :func:`authorized_list` of `queryset` (the request-level check: 401 for
-    the anonymous user, 403; then the per-object filter, whose
-    ``CONDITIONAL_LIST_MAX_ROWS`` limit is a 400 ``conditional_list_too_large``),
-    then ninja's throttles and the operation's parameters (``page`` and
-    ``page_size``). The operation's function returns :func:`checked_list`,
-    the rows it authorized (each request filters its rows once)::
+    The hooks of a list operation of resource type `iri`, as the keyword
+    arguments ``before`` and ``after_throttles`` of ``scrudful_list``
+    (scrudful 0.7.1), so that it answers in the DRF front end's order:
+
+    1. ninja's authentication;
+    2. ``before``: the request-level check (``"<iri>/list"`` allowed in some
+       context, or possibly by a condition), as DRF's ``IsAuthorized``: 401
+       for the anonymous user, else 403. A request it refuses uses none of a
+       throttle's quota;
+    3. ninja's throttles (429);
+    4. ``after_throttles``: :func:`authorized_list` of `queryset`, the
+       per-object filter, whose ``CONDITIONAL_LIST_MAX_ROWS`` limit is a 400
+       ``conditional_list_too_large`` (DRF's ``filter_queryset``). A throttled
+       request evaluates no condition;
+    5. the operation's parameters (``page`` and ``page_size``), then its
+       function, which returns :func:`checked_list`, the rows
+       ``after_throttles`` authorized (each request filters its rows once)::
 
         @router.api_operation(["GET", "HEAD"], "/", response=list[ProjectOut])
         @scrudful_list(
-            href_func=href,
-            before=list_check(IRI, Project.objects.order_by("pk")),
+            href_func=href, **list_check(IRI, Project.objects.order_by("pk"))
         )
         def list_projects(request):
             return checked_list(request)
 
     `queryset` is a ``QuerySet`` (each request gets its own copy, ``.all()``),
     or a callable ``(request, **path_params) -> QuerySet``, given the URL's
-    path parameters unvalidated (strings), as scrudful's ``before`` gets them.
-    Its errors are the ``AccessError`` family: :func:`install_error_handlers`
-    answers them (an API without it raises them, as ninja does any exception
-    it has no handler for). scrudful verifies ``before=`` against ninja
-    1.7.x (``ConfigError`` at startup on another release).
+    path parameters unvalidated (strings), as scrudful's hooks get them. An
+    operation with a ``before`` of its own calls this one's from it.
+    ``after_throttles`` makes the request-level check again (the request's
+    policy is cached), so it never lists for a request ``before`` did not
+    check. The errors are the ``AccessError`` family:
+    :func:`install_error_handlers` answers them (an API without it raises
+    them, as ninja does any exception it has no handler for). scrudful
+    verifies its hooks against ninja 1.7.x (``ConfigError`` at startup on
+    another release).
     """
 
     def before(request, **path_params) -> None:
+        resolve_user(request)
+        access.authorize_request(
+            request,
+            _permission(request, f"{iri}/list"),
+            [SOME_CONTEXT],
+            list_request=True,
+        )
+
+    def after_throttles(request, **path_params) -> None:
         rows = queryset(request, **path_params) if callable(queryset) else queryset
         setattr(request, _LIST_ROWS_ATTR, authorized_list(request, rows.all(), iri))
 
-    return before
+    return {"before": before, "after_throttles": after_throttles}
 
 
 def checked_list(request) -> QuerySet:
     """The rows the :func:`list_check` of the request's operation authorized:
-    what its list operation returns. ``RuntimeError`` when no list_check ran
-    for the request (fail closed: nothing is listed unchecked)."""
+    what its list operation returns. ``RuntimeError`` when its
+    ``after_throttles`` did not run for the request (fail closed: nothing is
+    listed unchecked)."""
     try:
         return getattr(request, _LIST_ROWS_ATTR)
     except AttributeError:
         raise RuntimeError(
             "checked_list: no list_check ran for this request; pass "
-            "list_check(iri, queryset) as the operation's scrudful_list(before=...)"
+            "scrudful_list(**list_check(iri, queryset)) (its before and "
+            "after_throttles)"
         ) from None
 
 
@@ -624,14 +649,16 @@ def install_error_handlers(api: NinjaAPI) -> None:
     def http_error(request, exc):
         status = exc.status_code
         code = None
+        detail = str(exc)
         if status == 400 and str(exc).startswith(_PARSE_ERROR_MESSAGE):
             code = "parse_error"
         elif isinstance(exc, ninja_errors.Throttled):
             code = "throttled"
+            detail = _throttled_detail(exc.wait)
         elif status == 415:
             code = "unsupported_media_type"
         return respond(
-            request, status, problems.error_problem(status, code=code, detail=str(exc))
+            request, status, problems.error_problem(status, code=code, detail=detail)
         )
 
     def not_found(request, exc):
@@ -647,6 +674,21 @@ def install_error_handlers(api: NinjaAPI) -> None:
         api.validation_error_from_error_contexts
     )
     add_error_links(api, problems.problem_entity())
+
+
+def _throttled_detail(wait: float | None) -> str:
+    """The detail of a 429, as DRF's ``Throttled`` words it (with the same
+    messages, so the same translations): the wait is rounded up to seconds."""
+    detail = gettext("Request was throttled.")
+    if wait is None:
+        return detail
+    wait = math.ceil(wait)
+    extra = ngettext(
+        gettext("Expected available in {wait} second.").format(wait=wait),
+        gettext("Expected available in {wait} seconds.").format(wait=wait),
+        wait,
+    )
+    return f"{detail} {extra}"
 
 
 class DRFStyleJSONRenderer(JSONRenderer):

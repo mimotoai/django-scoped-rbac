@@ -62,6 +62,9 @@ class Case:
       the case runs, if not the test settings'.
     - `settings`: ``SCOPED_RBAC`` entries added to the test settings while the
       case runs (e.g. ``CONDITIONAL_LIST_MAX_ROWS``).
+    - `throttled`: the worked example's throttles (on both front ends, see
+      ``tests/worked_example.py``) refuse the request, their ``wait()``
+      returning `throttle_wait`.
     """
 
     id: str
@@ -76,6 +79,8 @@ class Case:
     anonymous_policy: dict | None = None
     settings: dict | None = None
     tags: frozenset = field(default_factory=frozenset)
+    throttled: bool = False
+    throttle_wait: float | None = None
 
 
 # Grants
@@ -619,6 +624,65 @@ for max_rows, label in ((13, "at-limit"), (12, "over-limit")):
             f"{EXAMPLES}?{query}",
             settings={"CONDITIONAL_LIST_MAX_ROWS": max_rows},
         )
+
+
+# Throttles (the worked example's, refusing): DRF's order is authentication, the
+# request-level check, the throttles, then the list's per-object filter (and its
+# CONDITIONAL_LIST_MAX_ROWS limit) and the page parameters. A request the check
+# refuses is answered before the throttles; any other is throttled (429), however
+# large its conditional list or bad its page.
+for method in ("GET", "HEAD"):
+    m = method.lower()
+    for query in ("", "?page=x"):
+        case(
+            f"throttled-list-{m}{query}",
+            world(A=READ),
+            method,
+            EXAMPLES + query,
+            throttled=True,
+        )
+        case(
+            f"throttled-conditional-list-over-limit-{m}{query}",
+            _conditional_list,
+            method,
+            EXAMPLES + query,
+            settings={"CONDITIONAL_LIST_MAX_ROWS": 12},
+            throttled=True,
+        )
+        case(
+            f"throttled-list-anonymous-{m}{query}",
+            world(),
+            method,
+            EXAMPLES + query,
+            who="anonymous",
+            throttled=True,
+        )
+        case(
+            f"throttled-list-no-grant-{m}{query}",
+            world(A=everywhere("http.PUT")),
+            method,
+            EXAMPLES + query,
+            throttled=True,
+        )
+# The wait, in Retry-After and the problem's detail (rounded up, as both do).
+for wait in (0.5, 1, 2.5):
+    case(
+        f"throttled-list-wait-{wait}",
+        world(A=READ),
+        "GET",
+        EXAMPLES,
+        throttled=True,
+        throttle_wait=wait,
+    )
+    case(
+        f"throttled-conditional-list-over-limit-wait-{wait}",
+        _conditional_list,
+        "GET",
+        EXAMPLES,
+        settings={"CONDITIONAL_LIST_MAX_ROWS": 12},
+        throttled=True,
+        throttle_wait=wait,
+    )
 
 
 def _conditional_anywhere_list(user):

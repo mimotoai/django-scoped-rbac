@@ -93,7 +93,7 @@ def list_examples(request):
     href_func=href,
     error=ERROR,
     error_body_func=problems.conditional_problem,
-    before=list_check(EXAMPLE, lambda request: examples()),
+    **list_check(EXAMPLE, lambda request: examples()),
 )
 def list_examples_checked_first(request):
     return checked_list(request)
@@ -182,7 +182,7 @@ def bare_router():
     own = ScrudfulRouter()
 
     @own.api_operation(["GET", "HEAD"], "/examples", response=list[ExampleOut])
-    @scrudful_list(href_func=href, error=ERROR, before=list_check(EXAMPLE, examples()))
+    @scrudful_list(href_func=href, error=ERROR, **list_check(EXAMPLE, examples()))
     def own_list(request):
         return checked_list(request)
 
@@ -949,6 +949,46 @@ def test_list_check_filters_once(user, monkeypatch):
 def test_checked_list_without_list_check_fails_closed():
     with pytest.raises(RuntimeError, match="list_check"):
         checked_list(RequestFactory().get("/"))
+
+
+def test_list_check_gives_scrudful_lists_two_hooks():
+    hooks = list_check(EXAMPLE, examples())
+
+    assert set(hooks) == {"before", "after_throttles"}
+
+
+def test_list_check_before_alone_lists_nothing(user):
+    # The rows come from after_throttles: an operation given only before (the
+    # request-level check) fails closed.
+    grant(user, {"http.GET": [EXAMPLE_LIST]}, "A")
+    make("a")
+    request = RequestFactory().get("/")
+    request.user = user
+
+    list_check(EXAMPLE, examples())["before"](request)
+
+    with pytest.raises(RuntimeError, match="list_check"):
+        checked_list(request)
+
+
+@pytest.mark.parametrize("granted", [False, True])
+def test_list_check_after_throttles_alone_checks_the_request(user, granted):
+    # Without before, after_throttles still makes the request-level check.
+    if granted:
+        grant(user, {"http.GET": [EXAMPLE_LIST]}, "A")
+        make("a")
+    request = RequestFactory().get("/")
+    request.user = user
+    after_throttles = list_check(EXAMPLE, examples())["after_throttles"]
+
+    if not granted:
+        with pytest.raises(access.AccessDenied):
+            after_throttles(request)
+        with pytest.raises(RuntimeError):
+            checked_list(request)
+    else:
+        after_throttles(request)
+        assert [row.name for row in checked_list(request)] == ["a"]
 
 
 @pytest.mark.django_db

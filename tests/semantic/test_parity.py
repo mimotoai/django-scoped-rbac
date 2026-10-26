@@ -23,7 +23,7 @@ from scoped_rbac import conf, models
 from scoped_rbac.models import Role
 from scoped_rbac.policy import policy_from_json
 
-from .. import helpers
+from .. import helpers, worked_example
 from ..helpers import RA, ROLE, grant, make_role
 from ..models import ExampleUuidPkModel
 from .corpus import CASES, CASES_BY_ID, HIDDEN_PAIRS, SCRUDFUL_JSON
@@ -92,6 +92,12 @@ def run(case, front_end, user, clock, monkeypatch):
                 sources = conf.scoped_rbac_settings().sources
                 patch.setattr(
                     conf, "RESOLVED_SETTINGS", conf.Settings([*sources, case.settings])
+                )
+            if case.throttled:
+                patch.setattr(
+                    worked_example,
+                    "THROTTLING",
+                    worked_example.Throttling(deny=True, wait=case.throttle_wait),
                 )
             names = case.setup(user)
             names["mount"] = MOUNTS[front_end]

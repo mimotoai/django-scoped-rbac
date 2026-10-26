@@ -333,9 +333,10 @@ def crud_router(
         list_context_link_or_func=list_links["context_link_or_func"],
         page_size=100,
         max_page_size=1000,
-        # The request-level check and the conditional-list limit come before
-        # the page parameters, as in DRF.
-        before=list_check(iri, lambda request, **path_params: rows()),
+        # In DRF's order: the request-level check before the throttles, the
+        # per-object filter (and its conditional-list limit) after them and
+        # before the page parameters.
+        **list_check(iri, lambda request, **path_params: rows()),
         **conditional,
     )
     def list_items(request):
