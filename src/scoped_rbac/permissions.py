@@ -19,7 +19,7 @@ from .access import (  # noqa: F401  (re-exported)
     policy_for,
     sum_policies,
 )
-from .rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
+from .rbac_contexts import SOME_CONTEXT
 
 logger = logging.getLogger("scoped_rbac")
 
@@ -63,11 +63,10 @@ class IsAuthorized(permissions.BasePermission):
     def contexts_from(self, view, content):
         if hasattr(view.serializer_class, "contexts_from"):
             return view.serializer_class.contexts_from(content)
-        if not isinstance(content, Mapping):
-            # Not an object (e.g. a JSON list or null), which the serializer
-            # then rejects: the default context, as for an object without one.
-            return [DEFAULT_CONTEXT]
-        return [content.get("rbac_context", DEFAULT_CONTEXT)]
+        # Not an object (e.g. a JSON list or null), which the serializer then
+        # rejects: the default context, as for an object without one. A list
+        # of contexts has each checked (access.body_contexts).
+        return access.body_contexts(content)
 
     def has_object_permission(self, request, view, obj):
         """

@@ -831,6 +831,29 @@ for method, path in (("PUT", EXAMPLES + "{example}/"), ("POST", EXAMPLES)):
             )
 
 
+# A body's contexts given as a list (rbac_context, or rbac_contexts): every
+# value is checked, in both front ends (scoped_rbac.access.body_contexts).
+for label, body in (
+    (
+        "contexts-one-forbidden",
+        {"rbac_context": "A", "name": "x", "rbac_contexts": ["A", "B"]},
+    ),
+    ("contexts-allowed", {"rbac_context": "A", "name": "x", "rbac_contexts": ["A"]}),
+    ("context-list-one-forbidden", {"rbac_context": ["A", "B"], "name": "x"}),
+    ("context-list-allowed", {"rbac_context": ["A"], "name": "x"}),
+    ("context-list-empty", {"rbac_context": [], "name": "x"}),
+):
+    case(f"listed-{label}-post", world(A=EDIT), "POST", EXAMPLES, body)
+    case(
+        f"listed-{label}-put",
+        world(A=EDIT),
+        "PUT",
+        EXAMPLES + "{example}/",
+        body,
+        if_match("example"),
+    )
+
+
 # Preconditions under the throttles: the 429 comes first.
 for method, headers in (
     ("GET", lambda n: {"If-None-Match": n["example_etag"]}),

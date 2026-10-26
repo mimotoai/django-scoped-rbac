@@ -6,7 +6,7 @@ framework, so the DRF classes and other front ends can share it.
 
 import logging
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from django.core.exceptions import ImproperlyConfigured
@@ -22,7 +22,7 @@ from .conf import (
 )
 from .models import RoleAssignment, checked_policy
 from .policy import Permission, RootPolicy
-from .rbac_contexts import SOME_CONTEXT
+from .rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
 
 logger = logging.getLogger(__name__)
 
@@ -258,29 +258,58 @@ def may_act_in(request, permission: Permission, context: str, resource=None) -> 
     return policy_for(request).should_allow(permission, context, resource)
 
 
+def body_contexts(content) -> list:
+    """
+    The contexts a request body writes to, for the request-level check of a
+    PUT or POST (``IsAuthorized`` and the ninja building blocks): its
+    ``rbac_context`` (default ``""``) and its ``rbac_contexts``. A field whose
+    value is a list (a JSON list, or a form field given more than once, which a
+    single-valued form parameter reads one value of) has every value checked:
+    more than one value is returned as one group (a list) that
+    :func:`may_request` allows only if each of its contexts is allowed. A body
+    that is not a mapping writes to ``""``.
+    """
+    if not isinstance(content, Mapping):
+        return [DEFAULT_CONTEXT]
+    values = []
+    for key in ("rbac_context", "rbac_contexts"):
+        if key in content:
+            value = content[key]
+            values.extend(value if isinstance(value, (list, tuple)) else [value])
+    if "rbac_context" not in content and not values:
+        values = [DEFAULT_CONTEXT]
+    if len(values) == 1:
+        return values
+    return [values]
+
+
 def may_request(
     request,
     permission: Permission,
-    contexts: Sequence[str],
+    contexts: Sequence,
     resource=None,
     *,
     allow_undetermined: bool = False,
 ) -> bool:
-    """True if `permission` is allowed in any of `contexts` for `resource`.
+    """True if `permission` is allowed in any of `contexts` for `resource`. A
+    context that is a list (a group, see :func:`body_contexts`) is allowed only
+    if each of its contexts is (an empty group never is).
 
     With `allow_undetermined`, an ``UNDETERMINED`` decision also passes: only
     ``DENIED`` fails. It is for a gate with no resource (e.g. a GET list) whose
     every later check is per object and fails closed, so that a grant conditional
     on the objects' fields can reach those checks."""
     effective_policy = policy_for(request)
-    for context in contexts:
+
+    def allowed(context) -> bool:
+        if isinstance(context, (list, tuple)):
+            return bool(context) and all(allowed(each) for each in context)
         if allow_undetermined:
             decision = effective_policy.evaluate(permission, context, resource)
-            if decision is not policy.Decision.DENIED:
-                return True
-        elif effective_policy.should_allow(permission, context, resource):
-            return True
-    return False
+            return decision is not policy.Decision.DENIED
+        return effective_policy.should_allow(permission, context, resource)
+
+    return any(allowed(context) for context in contexts)
 
 
 def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) -> bool:
@@ -498,7 +527,8 @@ def written_contexts(instance) -> list[str]:
     those its own permission hooks name (e.g. an overridden ``contexts_for``)."""
     contexts = []
     if hasattr(instance, "rbac_context"):
-        contexts.append(instance.rbac_context)
+        value = instance.rbac_context
+        contexts.extend(value if isinstance(value, (list, tuple)) else [value])
     contexts.extend(getattr(instance, "rbac_contexts", None) or ())
     return contexts
 

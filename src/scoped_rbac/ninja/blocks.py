@@ -47,7 +47,7 @@ from scrudful.utils import merge_expose_headers
 
 from .. import access, bodies, conf, iris, problems
 from ..policy import Permission
-from ..rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
+from ..rbac_contexts import SOME_CONTEXT
 
 __all__ = [
     "resolve_user",
@@ -152,9 +152,11 @@ def request_content(request) -> dict:
     - a form (``application/x-www-form-urlencoded``, ``multipart/form-data``)
       or a body already read as one (``request.POST``, which makes
       ``request.body`` unavailable): the form's fields, ``request.POST``, as
-      ninja's ``Form`` parameters read them, whatever its ``Content-Length``
-      (a field given more than once: its last value, as a ``Form`` parameter
-      that is not a list reads it);
+      ninja's ``Form`` parameters read them, whatever its ``Content-Length``;
+      a field given more than once is the list of every value (a ``Form``
+      parameter reads one of them, or a list parameter all of them), so that
+      each is authorized (:func:`default_contexts_from` checks every context of
+      a list; a condition reads the list);
     - ``{}`` for any other empty body, or one whose ``Content-Length`` is 0 or
       missing (e.g. chunked), whatever it holds, as DRF reads no body then (and
       as :class:`RbacBodyParser` gives a typed body parameter);
@@ -169,13 +171,13 @@ def request_content(request) -> dict:
         # Whatever Content-Length says: ninja's Form parameters read
         # request.POST, which Django builds from the body it read (under ASGI,
         # the whole body, with or without a Content-Length).
-        return request.POST.dict()
+        return _form_fields(request)
     if _content_length(request) == 0:
         return {}
     try:
         body = request.body
     except RawPostDataException:
-        return request.POST.dict()
+        return _form_fields(request)
     if not body:
         return {}
     content = request_json(request)
@@ -183,6 +185,17 @@ def request_content(request) -> dict:
 
 
 _FORM_MEDIA_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
+
+
+def _form_fields(request) -> dict:
+    """``request.POST`` as a mapping: a field given once is its value, a field
+    given more than once the list of every value, so that each is authorized
+    (a single-valued ``Form`` parameter reads one of them, a list parameter all
+    of them)."""
+    return {
+        name: values[0] if len(values) == 1 else values
+        for name, values in request.POST.lists()
+    }
 
 
 def _decoded_json(request, body: bytes) -> Any:
@@ -267,10 +280,12 @@ def detail_iri(request, url_name: str, pk: Any) -> str:
     return iris.absolute(request, reverse(name, kwargs={"pk": pk}))
 
 
-def default_contexts_from(content: Mapping) -> list[str]:
-    """The contexts a body is written to: its ``rbac_context`` (default ``""``),
-    as ``IsAuthorized.contexts_from`` reads it."""
-    return [content.get("rbac_context", DEFAULT_CONTEXT)]
+def default_contexts_from(content: Mapping) -> list:
+    """The contexts a body is written to, as ``IsAuthorized.contexts_from``
+    reads them (:func:`access.body_contexts`): its ``rbac_context`` (default
+    ``""``) and ``rbac_contexts``, every value of a list (or of a repeated form
+    field) checked."""
+    return access.body_contexts(content)
 
 
 def _permission(request, iri: str) -> Permission:

@@ -475,3 +475,45 @@ def test_conditional_list_max_rows_must_be_a_positive_int(monkeypatch, value):
 
     with pytest.raises(ImproperlyConfigured, match="CONDITIONAL_LIST_MAX_ROWS"):
         conf.conditional_list_max_rows()
+
+
+@pytest.mark.parametrize(
+    "content, contexts",
+    [
+        ({}, [""]),
+        ({"rbac_context": "A"}, ["A"]),
+        ({"rbac_context": ["A"]}, ["A"]),
+        ({"rbac_context": ["A", "B"]}, [["A", "B"]]),
+        ({"rbac_context": []}, [[]]),
+        ({"rbac_contexts": ["A", "B"]}, [["A", "B"]]),
+        ({"rbac_contexts": "A"}, ["A"]),
+        ({"rbac_context": "A", "rbac_contexts": ["B"]}, [["A", "B"]]),
+        ([1, 2], [""]),
+        (None, [""]),
+    ],
+)
+def test_body_contexts_groups_every_listed_context(content, contexts):
+    assert access.body_contexts(content) == contexts
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "contexts, allowed",
+    [
+        (["A"], True),
+        (["B"], False),
+        (["B", "A"], True),  # any of the contexts
+        ([["A", "B"]], False),  # a group: each of its contexts
+        ([["A", "A"]], True),
+        ([[]], False),
+        (["B", ["A"]], True),
+    ],
+)
+def test_may_request_allows_a_group_only_if_each_context_is(user, contexts, allowed):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    request = request_for(user, "POST")
+
+    assert (
+        access.may_request(request, Permission("http.POST", EXAMPLE), contexts)
+        is allowed
+    )

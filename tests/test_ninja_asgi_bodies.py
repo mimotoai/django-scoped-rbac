@@ -165,3 +165,60 @@ def test_a_created_forms_fields_are_checked_whatever_the_content_length(
 
     assert response.status_code in (400, 403), response.content
     assert not ExampleAccessControlledModel.objects.filter(rbac_context="B").exists()
+
+
+REPEATED = b"rbac_context=&rbac_context=B&name=x"
+
+
+@pytest.mark.parametrize("route", ["form", "form-async"])
+@pytest.mark.parametrize("method", ["PUT", "POST"])
+@pytest.mark.parametrize(
+    "content_length", [None, 0, "length"], ids=["missing", "zero", "length"]
+)
+def test_a_repeated_form_field_is_checked_with_every_value(
+    user, item, route, method, content_length
+):
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    length = len(REPEATED) if content_length == "length" else content_length
+    path = f"/ninja/{route}/{item.pk}/" if method == "PUT" else f"/ninja/{route}/"
+
+    response = asgi_put(
+        user,
+        path,
+        REPEATED,
+        length,
+        "application/x-www-form-urlencoded",
+        method=method,
+    )
+
+    assert response.status_code == 403, response.content
+    assert not ExampleAccessControlledModel.objects.filter(rbac_context="B").exists()
+
+
+@pytest.mark.parametrize("route", ["contexts-form", "contexts-form-async"])
+@pytest.mark.parametrize(
+    "body, status",
+    [
+        (b"name=x&rbac_contexts=A&rbac_contexts=B", 403),
+        (b"name=x&rbac_contexts=A", 201),
+    ],
+)
+@pytest.mark.parametrize(
+    "content_length", [None, 0, "length"], ids=["missing", "zero", "length"]
+)
+def test_a_list_form_field_of_contexts_has_every_context_checked(
+    user, route, body, status, content_length
+):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    length = len(body) if content_length == "length" else content_length
+
+    response = asgi_put(
+        user,
+        f"/ninja/{route}/",
+        body,
+        length,
+        "application/x-www-form-urlencoded",
+        method="POST",
+    )
+
+    assert response.status_code == status, response.content

@@ -14,7 +14,7 @@ import pytest
 from django.http import HttpResponse
 from django.test import Client
 from django.urls import path
-from ninja import File, Form, NinjaAPI, Status, UploadedFile
+from ninja import File, Form, NinjaAPI, Schema, Status, UploadedFile
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from scrudful.ninja import ScrudfulRouter, scrudful
@@ -97,6 +97,32 @@ async def post_form_async(request, payload: Form[ExampleIn]):
     from asgiref.sync import sync_to_async
 
     return Status(201, await sync_to_async(_create_from_form)(request, payload))
+
+
+class ContextsIn(Schema):
+    name: str
+    rbac_contexts: list[str] = []
+
+
+def _create_in_contexts(request, payload):
+    # A list form field of the contexts written to: each must be allowed.
+    body = request_content(request)
+    authorize_write(request, EXAMPLE, default_contexts_from(body), body)
+    return ExampleAccessControlledModel.objects.create(
+        name=payload.name, rbac_context=",".join(payload.rbac_contexts)
+    )
+
+
+@router.post("/contexts-form/", response={201: ExampleOut})
+def post_contexts_form(request, payload: Form[ContextsIn]):
+    return Status(201, _create_in_contexts(request, payload))
+
+
+@router.post("/contexts-form-async/", response={201: ExampleOut})
+async def post_contexts_form_async(request, payload: Form[ContextsIn]):
+    from asgiref.sync import sync_to_async
+
+    return Status(201, await sync_to_async(_create_in_contexts)(request, payload))
 
 
 @router.post("/upload/")
@@ -283,3 +309,78 @@ def test_a_created_form_is_checked_in_its_fields(user, route, context, status):
     assert response.status_code == status, response.content
     created = ExampleAccessControlledModel.objects.filter(name="x")
     assert [row.rbac_context for row in created] == ([""] if status == 201 else [])
+
+
+def form_client(user, settings):
+    settings.MIDDLEWARE = [
+        *settings.MIDDLEWARE,
+        "ninja.compatibility.files.fix_request_files_middleware",
+    ]
+    client = Client()
+    client.force_login(user)
+    return client
+
+
+URLENCODED = "application/x-www-form-urlencoded"
+
+
+@pytest.mark.parametrize("route", ["form", "form-async"])
+@pytest.mark.parametrize(
+    "body",
+    ["rbac_context=&rbac_context=B&name=x", "rbac_context=B&rbac_context=&name=x"],
+)
+def test_a_repeated_form_field_is_checked_with_every_value(
+    user, item, route, body, settings
+):
+    # A single-valued Form field reads one of the values (the last): every
+    # value is authorized, so a forbidden one is refused whichever is read.
+    client = form_client(user, settings)
+    response = client.generic(
+        "PUT", f"/ninja/{route}/{item.pk}/", body, content_type=URLENCODED
+    )
+    assert_refused(response, item, 403, "permission_denied")
+
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    created = client.post(f"/ninja/{route}/", body, content_type=URLENCODED)
+    assert created.status_code == 403, created.content
+    assert not ExampleAccessControlledModel.objects.filter(name="x").exists()
+
+
+@pytest.mark.parametrize("route", ["contexts-form", "contexts-form-async"])
+@pytest.mark.parametrize(
+    "body, status",
+    [
+        ("name=x&rbac_contexts=A&rbac_contexts=B", 403),
+        ("name=x&rbac_contexts=B&rbac_contexts=A", 403),
+        ("name=x&rbac_contexts=B", 403),
+        ("name=x&rbac_contexts=A&rbac_contexts=", 201),
+        ("name=x&rbac_contexts=A", 201),
+    ],
+)
+def test_a_list_form_field_of_contexts_has_every_context_checked(
+    user, route, body, status, settings
+):
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    client = form_client(user, settings)
+
+    response = client.post(f"/ninja/{route}/", body, content_type=URLENCODED)
+
+    assert response.status_code == status, response.content
+    created = ExampleAccessControlledModel.objects.filter(name="x")
+    assert created.exists() is (status == 201)
+
+
+@pytest.mark.parametrize(
+    "body, status",
+    [("name=x&rbac_context=", 201), ("name=x&name=x&rbac_context=", 403)],
+)
+def test_a_condition_sees_a_repeated_field_as_its_list(user, body, status, settings):
+    # The resource a condition reads has the list of a repeated field's values:
+    # ``name == 'x'`` is false for ["x", "x"] (and so denies).
+    grant(user, {"http.POST": {EXAMPLE: {"condition": "name == 'x'"}}}, "")
+    client = form_client(user, settings)
+
+    response = client.post("/ninja/form/", body, content_type=URLENCODED)
+
+    assert response.status_code == status, response.content
