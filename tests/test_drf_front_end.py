@@ -519,3 +519,53 @@ def test_an_unauthenticated_access_denial_is_answered_as_drfs_own(authentication
     if authentication == "basic":
         assert ours["WWW-Authenticate"] == 'Basic realm="api"'
     assert body(ours) == body(drfs)
+
+
+def _spellings():
+    import itertools
+    import random
+
+    alphabet = [
+        "0",
+        "1",
+        "9",
+        "_",
+        ".",
+        "+",
+        "-",
+        " ",
+        " ",
+        "\x1c",
+        "　",
+        "٣",
+        "１",
+        "e",
+        "x",
+        "\t",
+        " ",
+        "​",
+    ]
+    rng = random.Random(1103)
+    found = {
+        "".join(p) for n in range(1, 4) for p in itertools.product(alphabet, repeat=n)
+    }
+    found |= {
+        "".join(rng.choice(alphabet) for _ in range(rng.randint(4, 9)))
+        for _ in range(3000)
+    }
+    found |= {"1_000.000", "007", "0" * 40 + "3", "1" * 30, "-0.0", " +1 ", "1.0_0"}
+    return sorted(found)
+
+
+def test_page_parameters_read_integers_as_pydantic_does():
+    # ninja's page parameters are pydantic ints (lax, from a query string): DRF's
+    # RbacPagination reads exactly what they read, as the same value.
+    from pydantic import TypeAdapter, ValidationError
+
+    as_int = TypeAdapter(int)
+    for raw in _spellings():
+        try:
+            expected = as_int.validate_python(raw)
+        except ValidationError:
+            expected = None
+        assert rest._query_int(raw) == expected, repr(raw)

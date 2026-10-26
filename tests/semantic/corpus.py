@@ -506,6 +506,30 @@ for r in RESOURCES:
     ):
         case(f"{r.name}-list-bad-{query}", reader, "GET", f"{lst}?{query}")
     case(f"{r.name}-list-max-page-size", reader, "GET", lst + "?page_size=1000")
+    # Integers as a query string spells them: what pydantic's lax int (ninja's
+    # page parameters) accepts, DRF's RbacPagination accepts, and nothing else.
+    for label, value in (
+        ("1.0", "1.0"),
+        ("arabic-indic-3", "%D9%A3"),
+        ("space-2", "%202"),
+        ("nbsp-2", "%C2%A02"),
+        ("1_0", "1_0"),
+        ("1.5", "1.5"),
+        ("plus-2", "%2B2"),
+        ("2.00", "2.00"),
+        ("1e0", "1e0"),
+        ("1.", "1."),
+        ("fullwidth-1", "%EF%BC%91"),
+    ):
+        case(
+            f"{r.name}-list-page-spelled-{label}", reader, "GET", f"{lst}?page={value}"
+        )
+        case(
+            f"{r.name}-list-page-size-spelled-{label}",
+            reader,
+            "GET",
+            f"{lst}?page_size={value}",
+        )
     case(
         f"{r.name}-list-if-none-match",
         reader,
