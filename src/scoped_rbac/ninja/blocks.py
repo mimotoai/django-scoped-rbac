@@ -15,8 +15,10 @@ follows.
 Every block first calls :func:`resolve_user`.
 """
 
+import codecs
 import functools
 import inspect
+import io
 import json
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -24,6 +26,7 @@ from typing import Any
 
 import pydantic
 from asgiref.sync import sync_to_async
+from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
@@ -144,8 +147,9 @@ def _enforce_session_csrf(request) -> None:
 def request_content(request) -> dict:
     """
     The request's body as a mapping, as DRF's ``request.data`` gives it to
-    ``IsAuthorized``: the JSON object of the body (the building blocks are
-    JSON-first), ``{}`` when it is empty, not JSON or not a JSON object. A body
+    ``IsAuthorized``: the JSON object of the body, decoded as
+    :func:`request_json` decodes it (the building blocks are JSON-first),
+    ``{}`` when it is empty, not JSON or not a JSON object. A body
     whose ``Content-Length`` is 0 or missing (e.g. chunked) is ``{}`` whatever it
     holds, as DRF reads no body then (and as :func:`request_json` reads it), so
     the body authorized is the body validated. A body already read as a form
@@ -161,10 +165,31 @@ def request_content(request) -> dict:
     if not body:
         return {}
     try:
-        content = json.loads(body)
+        content = _decoded_json(request, body)
     except ValueError:
         return {}
     return content if isinstance(content, dict) else {}
+
+
+def _decoded_json(request, body: bytes) -> Any:
+    """
+    `body` parsed as DRF's ``JSONParser`` parses it: decoded with the request's
+    encoding (the ``Content-Type``'s ``charset`` when Python knows it, else
+    ``DEFAULT_CHARSET``, as Django and DRF's ``Request`` take it), which must be
+    a text encoding, then parsed as JSON text (so a byte-order mark is an
+    error, and ``NaN`` and the infinities are not JSON). ``ValueError`` (a
+    ``UnicodeDecodeError`` included) for a body DRF answers with a 400
+    ``parse_error``.
+    """
+    encoding = getattr(request, "encoding", None) or settings.DEFAULT_CHARSET
+    try:
+        # As DRF's get_encoding: str.encode rejects a codec that is not a
+        # text encoding (e.g. "hex", "bz2_codec"), which codecs.getreader takes.
+        "".encode(encoding)
+    except (LookupError, UnicodeError):
+        raise ValueError(f"unsupported charset {encoding!r}") from None
+    text = codecs.getreader(encoding)(io.BytesIO(body)).read()
+    return json.loads(text, parse_constant=_reject_constant)
 
 
 _PARSED_BODY_ATTR = "_scoped_rbac_json_body"
@@ -203,7 +228,9 @@ def request_json(request) -> Any:
     - a body of another media type than ``application/json`` (a form, text,
       ``+json`` types included) is ``HttpError(415)``, an
       ``unsupported_media_type`` problem;
-    - a body that is not JSON (``NaN`` and ``Infinity`` are not) is
+    - a body that does not decode with the request's charset (the
+      ``Content-Type``'s, else ``DEFAULT_CHARSET``), starts with a byte-order
+      mark or is not JSON (``NaN`` and ``Infinity`` are not) is
       ``HttpError(400)``, a ``parse_error`` problem;
     - else any JSON value.
     """
@@ -220,7 +247,7 @@ def request_json(request) -> Any:
                 415, f'Unsupported media type "{media_type}" in request.'
             )
         try:
-            parsed = json.loads(request.body, parse_constant=_reject_constant)
+            parsed = _decoded_json(request, request.body)
         except ValueError:
             raise ninja_errors.HttpError(
                 400, f"{_PARSE_ERROR_MESSAGE}: not JSON"
@@ -930,10 +957,21 @@ def _method_not_allowed(allowed: Sequence[str]) -> HttpResponse:
 _URLS_WRAPPED = "_scoped_rbac_urls"
 
 
+def _with_drf_headers(api, response):
+    """`response` without the headers DRF does not send: the charset of its
+    JSON (:func:`_without_charset`), and the ``Retry-After: 0`` ninja adds to a
+    429 whose throttle waits less than a second's rounding to 0 (DRF sends
+    ``Retry-After`` only for a wait it rounds up to 1 second or more)."""
+    if response.status_code == 429 and response.get("Retry-After") == "0":
+        del response["Retry-After"]
+    return _without_charset(api, response)
+
+
 def _wrap_view(api, callback, mark):
     """`callback` (a URL pattern's view), whose ninja 405 is DRF's 405 problem
-    (with uniform errors on), whose JSON goes without a charset as DRF's does
-    (:func:`_without_charset`), carrying `mark` (see :func:`mark_detail_routes`)."""
+    (with uniform errors on), whose headers are DRF's (:func:`_with_drf_headers`:
+    no charset on JSON, no ``Retry-After: 0``), carrying `mark` (see
+    :func:`mark_detail_routes`)."""
     if getattr(callback, _URLS_WRAPPED, False):
         view = callback
     else:
@@ -952,7 +990,7 @@ def _wrap_view(api, callback, mark):
         def as_drf(request, response):
             if isinstance(response, HttpResponseNotAllowed):
                 response = not_allowed(request, response)
-            return _without_charset(api, response)
+            return _with_drf_headers(api, response)
 
         if inspect.iscoroutinefunction(callback):
 
@@ -960,7 +998,7 @@ def _wrap_view(api, callback, mark):
             async def view(request, *args, **kwargs):
                 response = await callback(request, *args, **kwargs)
                 if not isinstance(response, HttpResponseNotAllowed):
-                    return _without_charset(api, response)
+                    return _with_drf_headers(api, response)
                 # The CSRF check may load the session (the ORM): not on the loop.
                 return await sync_to_async(as_drf)(request, response)
 

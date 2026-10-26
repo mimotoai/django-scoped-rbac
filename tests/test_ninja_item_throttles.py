@@ -26,13 +26,15 @@ from scoped_rbac.ninja import (
     item_check,
     rbac_load,
     request_content,
+    request_json,
     save_checked,
+    validate_body,
 )
 
 from .helpers import EXAMPLE, grant
 from .models import ExampleAccessControlledModel
 from .rest import ExampleAccessControlledModelViewSet
-from .test_ninja_blocks import ExampleIn, ExampleOut, href
+from .test_ninja_blocks import ExampleIn, ExampleOut, _updater, href
 
 pytestmark = [pytest.mark.urls(__name__), pytest.mark.django_db]
 
@@ -74,10 +76,13 @@ def get_checked(request, pk: str, obj):
     return obj
 
 
+# As docs/ninja.rst shows it: no typed payload parameter (ninja would validate
+# it before load); the body is validated in the handler, after the lookup.
 @router.put("/checked/{pk}/", response=ExampleOut, throttle=NinjaThrottle())
 @scrudful(load=load_example, **item_check(EXAMPLE))
-def put_checked(request, pk: str, payload: ExampleIn, obj):
-    raise AssertionError("never reached here")
+def put_checked(request, pk: str, obj):
+    values = validate_body(request, ExampleIn, request_json(request))
+    return save_checked(request, EXAMPLE, instance=obj, save=_updater(obj, values))
 
 
 @router.delete("/checked/{pk}/", response={204: None}, throttle=NinjaThrottle())
@@ -197,6 +202,36 @@ def test_a_body_drf_cannot_read_is_answered_before_the_throttles(
     answered = assert_same(user, method, item, content, content_type=content_type)
 
     assert answered[0] == status
+
+
+@pytest.mark.parametrize(
+    "context, status", [("B", 403), ("C", 404)], ids=["visible", "hidden"]
+)
+@pytest.mark.parametrize(
+    "body", [{"rbac_context": "A"}, {"rbac_context": "A", "name": 5}]
+)
+def test_the_body_is_validated_after_the_lookup(user, context, status, body):
+    # May PUT in "A" and GET in "A" and "B": the object in "B" is visible but
+    # not writable (403), the one in "C" hidden (404), whatever the body's
+    # fields, as DRF validates the body after the lookup and object check.
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    grant(user, {"http.GET": [EXAMPLE]}, "B")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context=context)
+
+    answered = assert_same(user, "PUT", item, json.dumps(body))
+
+    assert answered[0] == status
+
+
+def test_the_documented_put_saves_a_valid_body(user):
+    grant(user, {"http.PUT": [EXAMPLE]}, "A")
+    item = example()
+
+    response = send(user, "PUT", f"/ninja/checked/{item.pk}/", BODY)
+
+    assert response.status_code == 200, response.content
+    item.refresh_from_db()
+    assert item.name == "x"
 
 
 def test_rbac_load_still_checks_without_item_check(user, throttled, monkeypatch):

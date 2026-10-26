@@ -24,6 +24,7 @@ from scoped_rbac.ninja import (
     list_check,
     rbac_load,
     request_content,
+    request_json,
     resolve_user,
     save_checked,
     validation_error,
@@ -1003,3 +1004,41 @@ def test_list_check_refuses_without_install_error_handlers(user):
 
     assert response.status_code == 200, response.content
     assert response.json()["count"] == 1
+
+
+@pytest.mark.parametrize(
+    "body, content_type, expected",
+    [
+        ('{"name": "é"}'.encode(), "application/json", {"name": "é"}),
+        (b'\xef\xbb\xbf{"name": "x"}', "application/json", None),
+        ('{"name": "x"}'.encode("utf-16"), "application/json", None),
+        (
+            '{"name": "x"}'.encode("utf-16"),
+            "application/json; charset=utf-16",
+            {"name": "x"},
+        ),
+        ('{"name": "é"}'.encode("latin-1"), "application/json", None),
+        (
+            '{"name": "é"}'.encode("latin-1"),
+            "application/json; charset=latin-1",
+            {"name": "é"},
+        ),
+        (b'{"name": "x"}', "application/json; charset=no-such", {"name": "x"}),
+        (b'{"name": "x"}', "application/json; charset=hex", None),
+        (b'{"name": NaN}', "application/json", None),
+    ],
+)
+def test_bodies_are_decoded_as_drf_decodes_them(body, content_type, expected):
+    # DRF's JSONParser: the Content-Type's charset (else UTF-8), a text
+    # encoding, then JSON text. None: DRF's 400 parse_error.
+    request = RequestFactory().put("/", body, content_type)
+    if expected is None:
+        with pytest.raises(HttpError) as raised:
+            request_json(request)
+        assert raised.value.status_code == 400
+        assert request_content(RequestFactory().put("/", body, content_type)) == {}
+    else:
+        assert request_json(request) == expected
+        assert request_content(RequestFactory().put("/", body, content_type)) == (
+            expected
+        )

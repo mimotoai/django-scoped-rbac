@@ -182,6 +182,8 @@ def test_a_throttled_list_is_429_before_its_filter(
 @pytest.mark.parametrize(
     "wait, retry_after, detail",
     [
+        (0, None, "Request was throttled. Expected available in 0 seconds."),
+        (0.2, "1", "Request was throttled. Expected available in 1 second."),
         (0.5, "1", "Request was throttled. Expected available in 1 second."),
         (2.5, "3", "Request was throttled. Expected available in 3 seconds."),
     ],

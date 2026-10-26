@@ -665,7 +665,8 @@ for method in ("GET", "HEAD"):
             throttled=True,
         )
 # The wait, in Retry-After and the problem's detail (rounded up, as both do).
-for wait in (0.5, 1, 2.5):
+# A wait of 0: the detail says 0 seconds, and no Retry-After is sent (as DRF).
+for wait in (0, 0.2, 0.5, 1, 2.5):
     case(
         f"throttled-list-wait-{wait}",
         world(A=READ),
@@ -759,6 +760,64 @@ for method, path, body, headers in _example_items():
                     content_type=content_type,
                     throttled=True,
                 )
+# Bodies decoded as DRF's JSONParser decodes them: with the Content-Type's
+# charset (one Python does not know is ignored, a codec that is not a text
+# encoding is a 400), else UTF-8; a byte-order mark or bytes the charset
+# cannot decode are a 400 parse_error. A body both decode is then checked.
+_ENCODED_BODY = '{"rbac_context": "A", "name": "\u00e9t\u00e9"}'
+_ENCODED_BODIES = (
+    ("utf8", _ENCODED_BODY.encode(), "application/json"),
+    ("utf8-bom", b"\xef\xbb\xbf" + _ENCODED_BODY.encode(), "application/json"),
+    ("utf16-as-utf8", _ENCODED_BODY.encode("utf-16"), "application/json"),
+    (
+        "utf16-charset",
+        _ENCODED_BODY.encode("utf-16"),
+        "application/json; charset=utf-16",
+    ),
+    (
+        "latin1-charset",
+        _ENCODED_BODY.encode("latin-1"),
+        "application/json; charset=latin-1",
+    ),
+    ("latin1-as-utf8", _ENCODED_BODY.encode("latin-1"), "application/json"),
+    (
+        "unknown-charset",
+        _ENCODED_BODY.encode(),
+        "application/json; charset=no-such-charset",
+    ),
+    (
+        "unknown-charset-latin1",
+        _ENCODED_BODY.encode("latin-1"),
+        "application/json; charset=no-such-charset",
+    ),
+    (
+        "hex-charset",
+        _ENCODED_BODY.encode().hex().encode(),
+        "application/json; charset=hex",
+    ),
+    (
+        "utf8-sig-charset",
+        b"\xef\xbb\xbf" + _ENCODED_BODY.encode(),
+        "application/json; charset=utf-8-sig",
+    ),
+    ("utf32-as-utf8", _ENCODED_BODY.encode("utf-32"), "application/json"),
+)
+for method, path in (("PUT", EXAMPLES + "{example}/"), ("POST", EXAMPLES)):
+    m = method.lower()
+    for label, content, content_type in _ENCODED_BODIES:
+        for throttled in (False, True):
+            case(
+                f"{'throttled-' if throttled else ''}encoded-{m}-{label}",
+                world(A=EDIT),
+                method,
+                path,
+                headers=if_match("example") if method == "PUT" else None,
+                content=content,
+                content_type=content_type,
+                throttled=throttled,
+            )
+
+
 # Preconditions under the throttles: the 429 comes first.
 for method, headers in (
     ("GET", lambda n: {"If-None-Match": n["example_etag"]}),
