@@ -1,0 +1,197 @@
+"""
+The body a ninja operation authorizes is the body it validates: an adopter's
+item operations that take a typed payload (which ninja's parser reads with
+``json.loads(request.body)``) and rely on ``rbac_load`` alone, without
+``item_check`` or ``save_checked``. A body DRF cannot read is refused with
+DRF's answer (400 ``parse_error``, 415), never authorized as ``{}``; a body
+whose declared charset reads it otherwise than ninja's parser is refused too.
+"""
+
+import json
+
+import pytest
+from django.http import HttpResponse
+from django.test import Client
+from django.urls import path
+from ninja import Form, NinjaAPI
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from scrudful.ninja import ScrudfulRouter, scrudful
+
+from scoped_rbac.ninja import install_error_handlers, rbac_load, save_checked
+
+from .helpers import EXAMPLE, grant
+from .models import ExampleAccessControlledModel
+from .test_ninja_blocks import ExampleIn, ExampleOut, _updater
+
+pytestmark = [pytest.mark.urls(__name__), pytest.mark.django_db]
+
+load = rbac_load(ExampleAccessControlledModel, EXAMPLE)
+router = ScrudfulRouter()
+
+
+def _write(obj, payload):
+    obj.rbac_context = payload.rbac_context
+    obj.name = payload.name
+    obj.save()
+    return obj
+
+
+@router.put("/plain/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def put_plain(request, pk: str, payload: ExampleIn, obj):
+    return _write(obj, payload)
+
+
+@router.put("/async/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+async def put_async(request, pk: str, payload: ExampleIn, obj):
+    from asgiref.sync import sync_to_async
+
+    return await sync_to_async(_write)(obj, payload)
+
+
+@router.put("/saved/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def put_saved(request, pk: str, payload: ExampleIn, obj):
+    return save_checked(
+        request, EXAMPLE, instance=obj, save=_updater(obj, payload.model_dump())
+    )
+
+
+@router.put("/form/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def put_form(request, pk: str, payload: Form[ExampleIn], obj):
+    return _write(obj, payload)
+
+
+@router.get("/retry-after/")
+def retry_after(request):
+    response = HttpResponse(status=429)
+    response["Retry-After"] = "0"
+    return response
+
+
+class RetryAfterView(APIView):
+    permission_classes = []
+
+    def get(self, request):
+        return Response(status=429, headers={"Retry-After": "0"})
+
+
+api = NinjaAPI(urls_namespace="test-ninja-body-fail-closed", docs_url=None)
+api.add_router("/", router)
+install_error_handlers(api)
+
+urlpatterns = [
+    path("ninja/", api.urls),
+    path("drf/retry-after/", RetryAfterView.as_view()),
+]
+
+ROUTES = ("plain", "async", "saved")
+INTO_B = {"rbac_context": "B", "name": "x"}
+
+
+@pytest.fixture
+def item(user):
+    # May PUT only in "": a body moving the object to "B" must be refused.
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "")
+    return ExampleAccessControlledModel.objects.create(name="a", rbac_context="")
+
+
+def put(user, route, item, body, content_type="application/json"):
+    client = Client()
+    client.force_login(user)
+    return client.generic(
+        "PUT", f"/ninja/{route}/{item.pk}/", body, content_type=content_type
+    )
+
+
+def assert_refused(response, item, status, code):
+    assert response.status_code == status, response.content
+    assert json.loads(response.content)["code"] == code
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("", "a")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_readable_body_is_checked_in_its_contexts(user, item, route):
+    response = put(user, route, item, json.dumps(INTO_B))
+
+    assert_refused(response, item, 403, "permission_denied")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_body_in_its_context_is_written(user, item, route):
+    response = put(user, route, item, json.dumps({"rbac_context": "", "name": "x"}))
+
+    assert response.status_code == 200, response.content
+    item.refresh_from_db()
+    assert item.name == "x"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    "body",
+    [
+        json.dumps(INTO_B).encode("utf-16"),
+        json.dumps(INTO_B).encode("utf-32"),
+        b"\xef\xbb\xbf" + json.dumps(INTO_B).encode(),
+        b'{"rbac_context": "B", "name": "x", "n": NaN}',
+        b'{"rbac_context": "B", "name": "x", "n": Infinity}',
+    ],
+    ids=["utf-16", "utf-32", "bom", "nan", "infinity"],
+)
+def test_a_body_drf_cannot_read_is_a_400(user, item, route, body):
+    # DRF's JSONParser refuses it (400 parse_error); ninja's parser reads it.
+    response = put(user, route, item, body)
+
+    assert_refused(response, item, 400, "parse_error")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_json_body_of_another_media_type_is_a_415(user, item, route):
+    response = put(user, route, item, json.dumps(INTO_B), "text/plain")
+
+    assert_refused(response, item, 415, "unsupported_media_type")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_body_its_charset_reads_otherwise_is_a_400(user, item, route):
+    # UTF-8 bytes declared as latin-1: DRF reads "BÃ©", ninja's parser "Bé".
+    body = json.dumps({"rbac_context": "Bé", "name": "x"}, ensure_ascii=False)
+    grant(user, {"http.PUT": [EXAMPLE]}, "BÃ©")
+
+    response = put(
+        user, route, item, body.encode(), "application/json; charset=latin-1"
+    )
+
+    assert_refused(response, item, 400, "parse_error")
+
+
+def test_a_form_body_is_checked_in_its_fields(user, item, settings):
+    # With ninja's middleware giving a PUT its form fields (request.POST),
+    # they are what is authorized; without it, the PUT has none (400).
+    settings.MIDDLEWARE = [
+        *settings.MIDDLEWARE,
+        "ninja.compatibility.files.fix_request_files_middleware",
+    ]
+    response = put(
+        user,
+        "form",
+        item,
+        "rbac_context=B&name=x",
+        "application/x-www-form-urlencoded",
+    )
+
+    assert_refused(response, item, 403, "permission_denied")
+
+
+@pytest.mark.parametrize("url", ["/ninja/retry-after/", "/drf/retry-after/"])
+def test_an_explicit_retry_after_0_is_kept(url):
+    # Only the Retry-After: 0 of ninja's own throttles is dropped (as DRF
+    # sends none); a handler's own header is the handler's.
+    response = Client().get(url)
+
+    assert response.status_code == 429
+    assert response["Retry-After"] == "0"

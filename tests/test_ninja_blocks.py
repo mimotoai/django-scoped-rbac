@@ -1026,19 +1026,46 @@ def test_list_check_refuses_without_install_error_handlers(user):
         (b'{"name": "x"}', "application/json; charset=no-such", {"name": "x"}),
         (b'{"name": "x"}', "application/json; charset=hex", None),
         (b'{"name": NaN}', "application/json", None),
+        # UTF-8 declared as latin-1: DRF reads "Ã©", ninja's parser "é".
+        ('{"name": "é"}'.encode(), "application/json; charset=latin-1", None),
     ],
 )
 def test_bodies_are_decoded_as_drf_decodes_them(body, content_type, expected):
     # DRF's JSONParser: the Content-Type's charset (else UTF-8), a text
-    # encoding, then JSON text. None: DRF's 400 parse_error.
+    # encoding, then JSON text. None: DRF's 400 parse_error, from
+    # request_content too (never {} for a body with content: fail closed).
     request = RequestFactory().put("/", body, content_type)
     if expected is None:
-        with pytest.raises(HttpError) as raised:
-            request_json(request)
-        assert raised.value.status_code == 400
-        assert request_content(RequestFactory().put("/", body, content_type)) == {}
+        for read in (request_json, request_content):
+            with pytest.raises(HttpError) as raised:
+                read(RequestFactory().put("/", body, content_type))
+            assert raised.value.status_code == 400
     else:
         assert request_json(request) == expected
         assert request_content(RequestFactory().put("/", body, content_type)) == (
             expected
         )
+
+
+@pytest.mark.parametrize(
+    "body, content_type, expected",
+    [
+        (b"", "application/json", {}),
+        (b"[1]", "application/json", {}),
+        (b"null", "application/json", {}),
+        (b"name=x&rbac_context=B", "application/x-www-form-urlencoded", None),
+    ],
+)
+def test_request_content_is_empty_only_without_fields(body, content_type, expected):
+    request = RequestFactory().post("/", body, content_type)
+    if expected is None:
+        expected = request.POST.dict()
+        assert expected == {"name": "x", "rbac_context": "B"}
+    assert request_content(request) == expected
+
+
+def test_request_content_of_a_json_body_of_another_media_type_is_a_415():
+    request = RequestFactory().put("/", b'{"rbac_context": "B"}', "text/plain")
+    with pytest.raises(HttpError) as raised:
+        request_content(request)
+    assert raised.value.status_code == 415

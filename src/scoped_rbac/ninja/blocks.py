@@ -147,14 +147,20 @@ def _enforce_session_csrf(request) -> None:
 def request_content(request) -> dict:
     """
     The request's body as a mapping, as DRF's ``request.data`` gives it to
-    ``IsAuthorized``: the JSON object of the body, decoded as
-    :func:`request_json` decodes it (the building blocks are JSON-first),
-    ``{}`` when it is empty, not JSON or not a JSON object. A body
-    whose ``Content-Length`` is 0 or missing (e.g. chunked) is ``{}`` whatever it
-    holds, as DRF reads no body then (and as :func:`request_json` reads it), so
-    the body authorized is the body validated. A body already read as a form
-    (``request.POST``, which makes ``request.body`` unavailable) gives the form's
-    fields.
+    ``IsAuthorized``, so that the body authorized is the body validated:
+
+    - ``{}`` for an empty body, or one whose ``Content-Length`` is 0 or missing
+      (e.g. chunked), whatever it holds, as DRF reads no body then;
+    - a form (``application/x-www-form-urlencoded``, ``multipart/form-data``)
+      or a body already read as one (``request.POST``, which makes
+      ``request.body`` unavailable): the form's fields, as ninja's ``Form``
+      parameters read them;
+    - otherwise the body as :func:`request_json` reads it: ``HttpError(415)``
+      for another media type than JSON, ``HttpError(400)`` (``parse_error``)
+      for a body DRF cannot read or that ninja's parser would read otherwise
+      (a byte-order mark, UTF-16 without its ``charset``, ``NaN``), never
+      ``{}`` for a body that has content; a JSON value that is not an object
+      is ``{}`` (no fields: a condition on them fails closed).
     """
     if _content_length(request) == 0:
         return {}
@@ -164,11 +170,13 @@ def request_content(request) -> dict:
         return request.POST.dict()
     if not body:
         return {}
-    try:
-        content = _decoded_json(request, body)
-    except ValueError:
-        return {}
+    if getattr(request, "content_type", None) in _FORM_MEDIA_TYPES:
+        return request.POST.dict()
+    content = request_json(request)
     return content if isinstance(content, dict) else {}
+
+
+_FORM_MEDIA_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 
 def _decoded_json(request, body: bytes) -> Any:
@@ -179,7 +187,9 @@ def _decoded_json(request, body: bytes) -> Any:
     a text encoding, then parsed as JSON text (so a byte-order mark is an
     error, and ``NaN`` and the infinities are not JSON). ``ValueError`` (a
     ``UnicodeDecodeError`` included) for a body DRF answers with a 400
-    ``parse_error``.
+    ``parse_error``, and for one that ninja's parser (``json.loads`` of the
+    bytes, which ignores the charset) reads as another value: what a typed
+    payload parameter validates must be what was authorized.
     """
     encoding = getattr(request, "encoding", None) or settings.DEFAULT_CHARSET
     try:
@@ -189,7 +199,15 @@ def _decoded_json(request, body: bytes) -> Any:
     except (LookupError, UnicodeError):
         raise ValueError(f"unsupported charset {encoding!r}") from None
     text = codecs.getreader(encoding)(io.BytesIO(body)).read()
-    return json.loads(text, parse_constant=_reject_constant)
+    parsed = json.loads(text, parse_constant=_reject_constant)
+    try:
+        as_ninja_reads_it = json.loads(body)
+    except ValueError:
+        # ninja's parser refuses it: no payload is validated from it.
+        return parsed
+    if as_ninja_reads_it != parsed:
+        raise ValueError(f"the body reads otherwise than as {encoding!r}")
+    return parsed
 
 
 _PARSED_BODY_ATTR = "_scoped_rbac_json_body"
@@ -716,6 +734,7 @@ def install_error_handlers(api: NinjaAPI) -> None:
         )
     _json_as_drf(api)
     _wrap_url_patterns(api)
+    _mark_throttle_answers(api)
     if not problems.uniform_errors("ninja"):
         api.add_exception_handler(access.AccessError, _native_access_error(api))
         native_401 = api._lookup_exception_handler(ninja_errors.AuthenticationError())
@@ -957,12 +976,40 @@ def _method_not_allowed(allowed: Sequence[str]) -> HttpResponse:
 _URLS_WRAPPED = "_scoped_rbac_urls"
 
 
+#: Set on the response `api.on_exception` gives for ninja's ``Throttled`` (see
+#: :func:`_mark_throttle_answers`).
+_THROTTLE_ANSWER_ATTR = "_scoped_rbac_throttle_answer"
+
+
+def _mark_throttle_answers(api: NinjaAPI) -> None:
+    """Mark the responses `api` answers ninja's ``Throttled`` with: the 429s of
+    its throttles, to which ``Operation._check_throttles`` adds ``Retry-After``
+    once the handler returned (see :func:`_with_drf_headers`)."""
+    on_exception = api.on_exception
+    if getattr(on_exception, _THROTTLE_ANSWER_ATTR, False):
+        return
+
+    @functools.wraps(on_exception)
+    def on_exception_marking_throttles(request, exc):
+        response = on_exception(request, exc)
+        if isinstance(exc, ninja_errors.Throttled) and response is not None:
+            setattr(response, _THROTTLE_ANSWER_ATTR, True)
+        return response
+
+    setattr(on_exception_marking_throttles, _THROTTLE_ANSWER_ATTR, True)
+    api.on_exception = on_exception_marking_throttles
+
+
 def _with_drf_headers(api, response):
     """`response` without the headers DRF does not send: the charset of its
-    JSON (:func:`_without_charset`), and the ``Retry-After: 0`` ninja adds to a
-    429 whose throttle waits less than a second's rounding to 0 (DRF sends
-    ``Retry-After`` only for a wait it rounds up to 1 second or more)."""
-    if response.status_code == 429 and response.get("Retry-After") == "0":
+    JSON (:func:`_without_charset`), and the ``Retry-After: 0`` ninja's
+    throttles add when their wait is 0 (DRF sends ``Retry-After`` only for a
+    wait it rounds up to 1 second or more). A ``Retry-After`` a handler sets
+    itself is kept."""
+    if (
+        getattr(response, _THROTTLE_ANSWER_ATTR, False)
+        and response.get("Retry-After") == "0"
+    ):
         del response["Retry-After"]
     return _without_charset(api, response)
 
