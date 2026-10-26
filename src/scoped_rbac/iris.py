@@ -9,19 +9,32 @@ and found again through ``SCOPED_RBAC["USER_FROM_IRI"]``.
 This module needs neither Django REST framework nor django-ninja.
 """
 
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.urls import Resolver404, get_script_prefix, resolve
+from django.urls import Resolver404, ResolverMatch, get_script_prefix, resolve
 
 from . import conf
 
 USER_URN_PREFIX = "urn:scoped-rbac:user:"
 
-#: The URL names of the role detail routes. Each front end adds its own (DRF
-#: ``"role-detail"``, ninja ``"scoped-rbac-role-detail"``).
-ROLE_DETAIL_URL_NAMES: set[str] = set()
+#: The role detail routes: each URL name, and a predicate telling whether the
+#: route a URL resolves to (its ``ResolverMatch``) is really scoped-rbac's role
+#: detail view, and not another app's route with the same name (e.g. another
+#: DRF ``router.register("roles", ...)``). Each front end adds its own (DRF
+#: ``"role-detail"``, ninja ``"scoped-rbac-role-detail"``) with
+#: :func:`register_role_detail_route`.
+ROLE_DETAIL_URL_NAMES: dict[str, Callable[[ResolverMatch], bool]] = {}
+
+
+def register_role_detail_route(
+    url_name: str, is_role_detail: Callable[[ResolverMatch], bool]
+) -> None:
+    """Accept the routes named `url_name` for which `is_role_detail(match)` is
+    true as role detail URLs in :func:`role_from_iri`."""
+    ROLE_DETAIL_URL_NAMES[url_name] = is_role_detail
 
 
 def absolute(request, path: str) -> str:
@@ -57,7 +70,9 @@ def role_from_iri(request, iri: str):
 
     The URL's scheme and host (ignoring case) must be those of `request`, it has
     no query or fragment, and its path must resolve to a route named in
-    :data:`ROLE_DETAIL_URL_NAMES` (with a ``pk``) for a Role that exists.
+    :data:`ROLE_DETAIL_URL_NAMES` whose predicate accepts it, with a ``pk`` that
+    is the canonical spelling of the primary key (for an integer key, its
+    decimal digits: not ``"01"``, ``"+1"`` or ``"1_0"``), of a Role that exists.
     """
     from .models import Role
 
@@ -82,17 +97,27 @@ def role_from_iri(request, iri: str):
         match = resolve("/" + path[len(prefix) :])
     except Resolver404:
         return None
-    if match.url_name not in ROLE_DETAIL_URL_NAMES or "pk" not in match.kwargs:
+    is_role_detail = ROLE_DETAIL_URL_NAMES.get(match.url_name)
+    if is_role_detail is None or "pk" not in match.kwargs:
+        return None
+    if not is_role_detail(match):
         return None
     return _lookup(Role, match.kwargs["pk"])
 
 
 def _lookup(model, pk):
-    """The `model` row with primary key `pk` (a string), or ``None``."""
+    """
+    The `model` row with primary key `pk` (a string), or ``None``. An integer key
+    must be spelled canonically (``str(int(pk)) == pk``), so that one row has one
+    IRI: Python's ``int`` also reads ``"01"``, ``"+1"``, ``" 1"``, ``"1_0"`` and
+    non-ASCII digits.
+    """
     try:
-        pk = model._meta.pk.to_python(pk)
+        value = model._meta.pk.to_python(pk)
     except ValidationError:
         return None
-    if pk is None or pk == "":
+    if value is None or value == "":
         return None
-    return model._default_manager.filter(pk=pk).first()
+    if isinstance(value, int) and isinstance(pk, str) and str(value) != pk:
+        return None
+    return model._default_manager.filter(pk=value).first()

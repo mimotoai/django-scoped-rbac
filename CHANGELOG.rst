@@ -9,6 +9,41 @@ Unreleased
 
 **Added:**
 
+* ``scoped_rbac.ninja.crud_router(*, model, iri, schema_in, schema_out, ...)``: the
+  ninja counterpart of ``AccessControlledModelViewSet``, a ``ScrudfulRouter``
+  serving a model's list, create, retrieve, replace, update and destroy with the
+  same responses as the DRF front end (validators, Links, ``Location``, the list
+  envelope, problem details). It authorizes before it validates, as DRF does: the
+  handlers read the JSON body themselves, check it (the raw body is the
+  resource of conditions), then validate it with the pydantic schema, so a body
+  that fails both is a 403 in both front ends. OpenAPI still documents the
+  typed body. Building it records that ninja serves the resource and registers
+  its schema (``schema=``, else the output schema's as ninja's generated one).
+  Also ``partial_schema``, ``validate_body``, ``detail_iri``, ``request_json``,
+  ``validation_error`` and ``field_error`` (a validator error carrying canonical
+  codes and messages).
+
+* ``scoped_rbac.ninja.api.router()``: scoped-rbac's own endpoints for ninja
+  (``roles/``, ``role-assignments/``, ``user-rbac-policy/``), as
+  ``scoped_rbac.urls`` serves them for DRF, with the shipped schemas, and
+  ``scoped_rbac.ninja.schemas``: the pydantic ``RoleIn`` / ``RolePatch`` /
+  ``RoleOut`` and ``RoleAssignmentIn`` / ``RoleAssignmentPatch`` /
+  ``RoleAssignmentOut``, whose ``CharField`` and ``IRIReference`` field types
+  accept exactly what the DRF serializers accept (``5`` is ``"5"``, whitespace is
+  trimmed) and report the same errors at the same paths.
+
+* ``install_error_handlers(api)`` also answers ninja's 405 (a method no
+  operation of the path serves) with the DRF front end's 405 problem, byte for
+  byte, answers a denial of the anonymous user with 401 as DRF does, and sends
+  JSON as ``application/json`` without a ``charset`` parameter, as DRF does.
+
+* ``AccessControlledModelViewSet`` registers its serializer's JSON schema
+  (``AutoSchema().map_serializer``) as DRF's generated schema of its resource
+  type; an explicitly registered schema still wins. ``semantic.shipped_schema(iri)``
+  reads a schema scoped-rbac ships. ``iris.register_role_detail_route`` names
+  the routes ``role_from_iri`` accepts; ``access.ObjectHidden`` is the
+  ``ObjectNotFound`` of an object the user may not read.
+
 * ``scoped_rbac.ninja``: building blocks for django-ninja operations decorated
   with ``scrudful.ninja``, over the access core, in the DRF front end's order of
   checks (``pip install 'django-scoped-rbac[ninja]'``; DRF is not needed).
@@ -232,6 +267,23 @@ Unreleased
   removed (``delete`` made DRF list DELETE as allowed on list routes).
 
 **Fixed:**
+
+* A role IRI or a default user URN with a non-canonical integer primary key
+  (``01``, ``+1``, ``1_0``, a non-ASCII digit) no longer names the row: one row
+  has one IRI. ``iris.role_from_iri`` accepts only scoped-rbac's own role detail
+  views, not another app's route with the same name (``ROLE_DETAIL_URL_NAMES`` is
+  now a mapping of URL name to view predicate).
+
+* The DRF ``RoleSerializer`` rejects a ``definition`` that is not a JSON object
+  (400, ``invalid``), as the shipped ``rbac.Role`` schema says.
+
+* A POST or PUT whose JSON body is not an object (a list, a string, ``null``) no
+  longer fails with a 500 in ``IsAuthorized``: the default context is checked, a
+  condition fails closed (it has no fields to read), and the serializer's 400
+  follows.
+
+* ``scoped_rbac.ninja.request_content`` no longer fails on a body already read
+  as a form; it gives the form's fields.
 
 * A grant conditional on the fields of a ``Role`` or ``RoleAssignment`` (e.g. on
   ``rbac.Role/list``) made list filtering fail with ``TypeError: CEL data must be

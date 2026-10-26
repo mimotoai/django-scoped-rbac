@@ -18,7 +18,23 @@ from .models import Role, RoleAssignment
 #: problem-details rendering keeps (their problem code is ``invalid``).
 SCOPED_RBAC_INVALID = "scoped_rbac_invalid"
 
-iris.ROLE_DETAIL_URL_NAMES.add("role-detail")
+
+def _is_role_viewset_detail(match):
+    """Whether `match` is the ``retrieve`` route of a ``RoleViewSet`` (or a
+    subclass): scoped-rbac's DRF role detail view, not another app's viewset
+    registered as ``"roles"``."""
+    from .rest import RoleViewSet
+
+    cls = getattr(match.func, "cls", None)
+    actions = getattr(match.func, "actions", None) or {}
+    return (
+        isinstance(cls, type)
+        and issubclass(cls, RoleViewSet)
+        and actions.get("get") == "retrieve"
+    )
+
+
+iris.register_role_detail_route("role-detail", _is_role_viewset_detail)
 
 
 def _detail_iri(view_name, obj, request):
@@ -89,13 +105,19 @@ class UserIRIField(IRIReferenceField):
 
 
 class RoleSerializer(serializers.ModelSerializer):
-    """``{"url", "rbac_context", "definition"}``; writes omit ``url``."""
+    """``{"url", "rbac_context", "definition"}``; writes omit ``url``. The
+    ``definition`` is a JSON object, as the shipped ``rbac.Role`` schema says."""
 
     url = DetailIRIField("role-detail")
 
     class Meta:
         model = Role
         fields = ["url", "rbac_context", "definition"]
+
+    def validate_definition(self, value):
+        if not isinstance(value, dict):
+            raise serializers.ValidationError("Not a JSON object.", code="invalid")
+        return value
 
 
 class RoleAssignmentSerializer(serializers.ModelSerializer):

@@ -20,6 +20,7 @@ from scoped_rbac.ninja import (
     authorized_list,
     install_error_handlers,
     rbac_load,
+    request_content,
     resolve_user,
     save_checked,
 )
@@ -85,7 +86,7 @@ def list_examples(request):
 @scrudful_create(location_func=href)
 def create_example(request, payload: ExampleIn):
     data = payload.model_dump()
-    authorize_write(request, EXAMPLE, [payload.rbac_context], data)
+    authorize_write(request, EXAMPLE, [payload.rbac_context], request_content(request))
     return save_checked(
         request,
         EXAMPLE,
@@ -656,3 +657,40 @@ def test_save_checked_create_needs_a_model(user):
     request.user = user
     with pytest.raises(TypeError):
         save_checked(request, EXAMPLE, instance=None, save=lambda: None)
+
+
+def test_request_content_of_a_form_body():
+    # Read as a form first, the body is gone (RawPostDataException): the form's
+    # fields stand in for it, rather than a 500.
+    request = RequestFactory().post("/", {"rbac_context": "A"})
+    assert request.POST["rbac_context"] == "A"
+
+    assert request_content(request) == {"rbac_context": "A"}
+
+
+@pytest.mark.parametrize(
+    "exc, status",
+    [
+        (access.AccessDenied(), 401),
+        (access.ObjectHidden(), 401),
+        (access.ObjectNotFound(), 404),
+        (access.ReservedContext(), 400),
+    ],
+)
+def test_denials_of_the_anonymous_user_are_401(exc, status):
+    # As DRF's NotAuthenticated: an anonymous user denied (or denied an object it
+    # may not read) is asked to authenticate; a missing object stays a 404.
+    request = RequestFactory().get("/blocks/x")
+    request.user = AnonymousUser()
+
+    response = api.on_exception(request, exc)
+
+    assert response.status_code == status
+    if status == 401:
+        assert_problem(response, 401, "not_authenticated", "Unauthorized")
+
+
+def test_json_is_sent_without_charset():
+    response = api.create_response(RequestFactory().get("/"), {"a": 1}, status=200)
+
+    assert response["Content-Type"] == "application/json"

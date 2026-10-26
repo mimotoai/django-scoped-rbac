@@ -172,6 +172,12 @@ def _load_context(path: Path):
     return json.loads(path.read_text().replace("{VOCAB}", VOCABULARY))
 
 
+def shipped_schema(iri: str) -> Mapping:
+    """The JSON Schema scoped-rbac ships for `iri` (e.g. ``"rbac.Role"``), as read
+    from its data file. Raises ``FileNotFoundError`` if there is none."""
+    return _load(_DATA / f"{iri}.schema.json")
+
+
 def _register_shipped():
     for iri in (
         "rbac.Role",

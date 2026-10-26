@@ -1,6 +1,6 @@
 """
 The Semantic HTTP 0.1 contract, written once as HTTP exchanges and run against
-each front end's mount (design section 6). Task 7 adds ``"ninja"``.
+each front end's mount (design section 6).
 """
 
 import pytest
@@ -12,7 +12,7 @@ from scoped_rbac.models import Role
 from ..helpers import PERMISSION_DENIED, RA, ROLE, assign, grant, make_role, user_link
 from .exchanges import call, split_links
 
-FRONT_ENDS = ["drf"]
+FRONT_ENDS = ["drf", "ninja"]
 
 SEMANTIC = "http://testserver/api/semantic"
 PROBLEM_SCHEMA = "https://w3id.org/semantic-http/0.1/problem-details.schema.json"
@@ -575,7 +575,7 @@ def test_split_links():
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.django_db
-def test_put_into_write_only_context_returns_200(front_end, user, role_in_a):
+def test_put_into_write_only_context_returns_200_in_both(front_end, user, role_in_a):
     # May PUT in "B" but not read there: the committed write is still a 200, with
     # the validators of the object as saved.
     grant(user, {"http.GET": [ROLE], "http.PUT": [ROLE]}, "A")

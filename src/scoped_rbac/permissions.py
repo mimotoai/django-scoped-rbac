@@ -7,6 +7,7 @@ except ImportError as exc:
     ) from exc
 
 import logging
+from collections.abc import Mapping
 
 from rest_framework import permissions
 
@@ -62,6 +63,10 @@ class IsAuthorized(permissions.BasePermission):
     def contexts_from(self, view, content):
         if hasattr(view.serializer_class, "contexts_from"):
             return view.serializer_class.contexts_from(content)
+        if not isinstance(content, Mapping):
+            # Not an object (e.g. a JSON list or null), which the serializer
+            # then rejects: the default context, as for an object without one.
+            return [DEFAULT_CONTEXT]
         return [content.get("rbac_context", DEFAULT_CONTEXT)]
 
     def has_object_permission(self, request, view, obj):
@@ -108,8 +113,11 @@ class IsAuthorized(permissions.BasePermission):
             # Not served: let the view answer 405, as for any user.
             return True
         if request.method in ("PUT", "POST"):
-            resource = request.data if request.method in ("PUT", "POST") else None
-            rbac_contexts = self.contexts_from(view, resource)
+            content = request.data
+            rbac_contexts = self.contexts_from(view, content)
+            # A condition reads the body's fields: a body that is not an object
+            # (a JSON list, string or null) has none, so a condition fails closed.
+            resource = content if isinstance(content, Mapping) else {}
         else:
             resource = None
             rbac_contexts = [SOME_CONTEXT]

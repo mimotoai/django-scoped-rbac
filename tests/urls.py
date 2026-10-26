@@ -1,14 +1,15 @@
 from django.urls import include, path, re_path
+from ninja import NinjaAPI
 from rest_framework.permissions import AllowAny
 from rest_framework.schemas import get_schema_view
+from scrudful.ninja import ScrudfulRouter
 
+import scoped_rbac.ninja.api
 import scoped_rbac.urls
+from scoped_rbac.ninja import install_error_handlers
 from scoped_rbac.rest import UserViewSet
 
-from . import rest
-
-# from . import rest
-
+from . import rest, worked_example
 
 router = scoped_rbac.urls.OpenRouter()
 router.register(r"users", UserViewSet)
@@ -31,7 +32,7 @@ router.register(
 # The worked example of the conformance suite (tests/semantic), under each mount.
 example_router = scoped_rbac.urls.OpenRouter()
 example_router.register(
-    r"example-access-controlled-models", rest.ExampleAccessControlledModelViewSet
+    r"example-access-controlled-models", worked_example.WorkedExampleViewSet
 )
 
 # The DRF mount of the conformance suite. Its namespace makes DRF's
@@ -42,7 +43,19 @@ drf_patterns = [
     path("example/", include(example_router.urls)),
 ]
 
-# router.registry.extend(scoped_rbac.urls.router.registry)
+# The ninja mount of the conformance suite. No API-wide auth: the user is
+# Django's (the session's), and a denial of the anonymous user is a 401, as in
+# DRF. (A real API relying on the session cookie would use ninja's django_auth,
+# which checks CSRF.)
+ninja_api = NinjaAPI(
+    urls_namespace="ninja", default_router=ScrudfulRouter(), docs_url=None
+)
+ninja_api.add_router("scoped-rbac/", scoped_rbac.ninja.api.router())
+ninja_api.add_router(
+    "example/example-access-controlled-models/", worked_example.ninja_router()
+)
+install_error_handlers(ninja_api)
+
 schema_view = get_schema_view("Test Scoped RBAC API", permission_classes=[AllowAny])
 
 urlpatterns = [
@@ -55,4 +68,5 @@ urlpatterns = [
         include("rest_framework.urls", namespace="rest_framework"),
     ),
     path("drf/", include((drf_patterns, "drf"), namespace="drf")),
+    path("ninja/", ninja_api.urls),
 ]

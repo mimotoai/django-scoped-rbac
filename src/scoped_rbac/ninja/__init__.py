@@ -13,23 +13,37 @@ except ImportError as exc:
     ) from exc
 
 from .blocks import (
+    SCOPED_RBAC_ERROR,
     authorize_write,
     authorized_list,
     default_contexts_from,
+    detail_iri,
+    field_error,
     install_error_handlers,
     rbac_load,
     request_content,
+    request_json,
     resolve_user,
     save_checked,
+    validation_error,
 )
+from .crud import crud_router, partial_schema, validate_body
 
 __all__ = [
+    "SCOPED_RBAC_ERROR",
     "authorize_write",
     "authorized_list",
+    "crud_router",
     "default_contexts_from",
+    "detail_iri",
+    "field_error",
     "install_error_handlers",
+    "partial_schema",
     "rbac_load",
     "request_content",
+    "request_json",
     "resolve_user",
     "save_checked",
+    "validate_body",
+    "validation_error",
 ]

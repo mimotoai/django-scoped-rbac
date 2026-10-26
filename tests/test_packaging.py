@@ -55,7 +55,10 @@ def test_metadata_declares_extras():
 
 
 def test_ninja_imports_without_drf():
-    result = run(["rest_framework"], "import scoped_rbac.ninja")
+    result = run(
+        ["rest_framework"],
+        "import scoped_rbac.ninja, scoped_rbac.ninja.api, scoped_rbac.ninja.schemas",
+    )
     assert result.returncode == 0, result.stderr
 
 

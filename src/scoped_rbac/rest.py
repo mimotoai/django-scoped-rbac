@@ -351,6 +351,28 @@ def _request_links(suffix):
     return {"schema_link_or_func": schema, "context_link_or_func": context}
 
 
+def _serializer_schema(serializer_class):
+    from rest_framework.schemas.openapi import AutoSchema
+
+    return AutoSchema().map_serializer(serializer_class())
+
+
+def _register_generated_schema(cls):
+    """Register DRF's JSON schema of `cls`'s serializer (OpenAPI's
+    ``AutoSchema.map_serializer``, computed when first served) as the generated
+    schema of its resource type IRI, when both are known now. An explicitly
+    registered schema still wins."""
+    iri = _class_iri(cls)
+    serializer_class = getattr(cls, "serializer_class", None)
+    if iri is None or "/" in iri or serializer_class is None:
+        return
+    semantic.register_schema(
+        iri,
+        functools.partial(_serializer_schema, serializer_class),
+        front_end="drf",
+    )
+
+
 class AccessControlledAPIView(SemanticHTTPHeaders):
     """
     This `APIView` interface is required for non-object based views in combination with
@@ -493,7 +515,10 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
       ``error_body_func`` / ``list_error_body_func``:
       :func:`scoped_rbac.problems.conditional_problem`;
     - the schema and JSON-LD context Links of the resource type IRI (the list's
-      are those of ``"<iri>.list"``), from :func:`scoped_rbac.semantic.link_options`.
+      are those of ``"<iri>.list"``), from :func:`scoped_rbac.semantic.link_options`,
+      which records that DRF serves them; the serializer's JSON schema
+      (``AutoSchema().map_serializer``) is registered as DRF's generated schema of
+      the IRI.
 
     A ``Meta`` on the subclass (or inherited from a subclass that declared one)
     overrides any of these; its callables are plain functions, and with
@@ -513,6 +538,7 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             cls._scoped_rbac_declared_meta = declared
         cls.Meta = cls.scrudful_meta()
         scrudful_viewset(cls)
+        _register_generated_schema(cls)
 
     @classmethod
     def scrudful_meta(cls):
