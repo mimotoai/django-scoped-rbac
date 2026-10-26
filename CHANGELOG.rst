@@ -233,6 +233,15 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
+* **Behaviour change (DRF):** ``AccessControlledModelViewSet`` parses bodies with
+  ``scoped_rbac.rest.RbacJSONParser`` instead of DRF's ``JSONParser``. It refuses
+  (400 ``parse_error``) a body that its declared ``charset`` and ``json.loads``
+  of its bytes both read, as different values, e.g. UTF-8 sent as
+  ``charset=latin-1`` or ``cp1252``, which ``JSONParser`` read as mojibake; the
+  ninja front end refuses it too (the rule is ``scoped_rbac.bodies``, shared by
+  both). Every other body is parsed or refused as before. Give views of your
+  own that read a body ``parser_classes = [RbacJSONParser]`` to match.
+
 * A Role ``definition`` must be a policy whose conditions can be evaluated: a
   JSON object that ``policy_from_json`` cannot read (``{"http.GET": 5}``), or with
   a condition that is invalid (issue #17), a CEL expression that does not compile
@@ -527,8 +536,9 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   ends, and ``charset=latin-1`` is honoured in both. A body whose declared
   ``charset`` reads it as another value than ninja's own parser does
   (``json.loads`` of the bytes, which a typed payload parameter uses; e.g.
-  UTF-8 declared as latin-1) is a 400 ``parse_error`` in the ninja front end
-  (DRF reads it as declared), so that what is authorized is what is validated.
+  UTF-8 declared as latin-1) is a 400 ``parse_error`` in both front ends (see
+  ``RbacJSONParser`` under **Changed**), so that what is authorized is what is
+  validated.
 
 * **Security:** ``request_content``, which ``rbac_load`` authorizes a PUT's body
   with, fails closed: a body with content that it cannot read is answered as

@@ -222,10 +222,19 @@ Unsafe requests of a session user are CSRF-checked by ``SessionAuthentication``.
 JSON-only bodies
 ================
 
-``AccessControlledModelViewSet.parser_classes`` is ``[JSONParser]``, as the ninja
-front end is JSON only: a form, multipart or other body, including ``+json`` media
-types, is 415 ``unsupported_media_type``. An adopter whose clients post forms must
-override ``parser_classes`` on the viewset.
+``AccessControlledModelViewSet.parser_classes`` is ``[RbacJSONParser]``, as the
+ninja front end is JSON only: a form, multipart or other body, including ``+json``
+media types, is 415 ``unsupported_media_type``. An adopter whose clients post forms
+must override ``parser_classes`` on the viewset.
+
+``scoped_rbac.rest.RbacJSONParser`` is DRF's ``JSONParser`` with one more refusal,
+shared with the ninja front end (``scoped_rbac.bodies``): a body that its declared
+``charset`` and a reading of its bytes as JSON (``json.loads``, ninja's parser) both
+read, as different values, is a 400 ``parse_error``; e.g. UTF-8 sent as
+``application/json; charset=latin-1`` (``"Ã©"`` as declared, ``"é"`` as bytes).
+Every other body is parsed or refused as by ``JSONParser``. A view of your own that
+reads a body (an ``AccessControlledAPIView`` with ``IsAuthorized``, say) should set
+``parser_classes = [RbacJSONParser]`` to accept the bodies both front ends accept.
 
 JSON-only responses
 ===================

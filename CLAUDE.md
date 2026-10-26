@@ -41,6 +41,9 @@ A PostToolUse hook ruff-formats Python files after each edit.
   the same order of checks. Hidden == missing: an unreadable object is 404 for every
   method and user (anonymous included); readable-but-not-permitted is 403 (401 for
   anonymous).
+- `bodies.py` — JSON request bodies read alike by both front ends (DRF's decoding,
+  and refusing a body `json.loads` of its bytes reads otherwise); used by ninja's
+  `request_json`/`request_content` and DRF's `rest.RbacJSONParser`.
 - `problems.py` — RFC 9457 problem details and canonical validation codes shared by
   both front ends. `SCOPED_RBAC["UNIFORM_ERRORS"]` opts out per front end (DRF reads
   it per request; ninja at `install_error_handlers`/`crud_router` build time).
@@ -65,7 +68,7 @@ A PostToolUse hook ruff-formats Python files after each edit.
   any context" checks (list/create) work. The policy is cached per request, so
   checks made after a save use the grants from before it.
 - `rest.py` — `AccessControlledModelViewSet` is `scrudful_viewset`-decorated per
-  subclass (`scrudful_meta`), JSON-only (`parser_classes = [JSONParser]`, 415
+  subclass (`scrudful_meta`), JSON-only (`parser_classes = [RbacJSONParser]`, 415
   otherwise), lists use `RbacPagination`. `perform_update` saves in a transaction on
   the write DB, then re-checks a fresh copy with the `IsAuthorized` permissions only
   (`get_post_save_permissions`) and rolls back on denial; creates/updates into a
