@@ -58,6 +58,7 @@ __all__ = [
     "authorize_write",
     "list_check",
     "checked_list",
+    "item_check",
     "auth_challenge",
     "save_checked",
     "install_error_handlers",
@@ -246,6 +247,84 @@ def _permission(request, iri: str) -> Permission:
     return Permission(access.action_iri_for(request.method), iri)
 
 
+def _reads_body(request) -> bool:
+    """Whether the request-level check of `request` reads its body: a PUT's or
+    a POST's, as ``IsAuthorized.has_permission`` reads ``request.data``."""
+    return request.method in ("PUT", "POST")
+
+
+def _item_request(
+    request,
+    iri: str,
+    contexts_from: Callable[[Mapping], Sequence[str]],
+    content: Mapping | None,
+) -> tuple[Permission, list[str], Mapping | None]:
+    """
+    The request-level check of an item or create request on resource type
+    `iri`, as ``IsAuthorized.has_permission`` makes it: ``(permission,
+    contexts, resource)`` for :func:`access.authorize_request`. A PUT or POST
+    is checked in ``contexts_from(content)`` with `content` as the resource
+    (its JSON object, ``{}`` for a body that is not one, so a condition fails
+    closed); any other method in ``SOME_CONTEXT``, without a resource. The one
+    implementation :func:`rbac_load` and :func:`item_check` share.
+    """
+    permission = _permission(request, iri)
+    if _reads_body(request):
+        return permission, list(contexts_from(content)), content
+    return permission, [SOME_CONTEXT], None
+
+
+def item_check(
+    iri: str,
+    *,
+    contexts_from: Callable[[Mapping], Sequence[str]] = default_contexts_from,
+) -> dict[str, Callable[..., None]]:
+    """
+    The hook of an item or create operation on resource type `iri`, as the
+    keyword argument ``before`` of ``@scrudful`` / ``@scrudful_create``
+    (scrudful 0.7.1), so that it answers in the DRF front end's order:
+
+    1. ninja's authentication, and :func:`resolve_user` (its CSRF check);
+    2. ``before``: the request-level check, as DRF's ``IsAuthorized``: in
+       ``SOME_CONTEXT``, or for a PUT or POST in ``contexts_from(body)`` with
+       the body as the resource. The body is read as DRF reads
+       ``request.data`` (:func:`request_json`: 415 for another media type,
+       400 ``parse_error`` for a body that is not JSON); a body that is not a
+       JSON object is ``{}``. 401 for the anonymous user, else 403; a request
+       it refuses uses none of a throttle's quota;
+    3. ninja's throttles (429);
+    4. the parameters and body, ``load`` (e.g. :func:`rbac_load`: the lookup,
+       404 hidden or missing, the object check, 403), the preconditions
+       (304, 412, 428) and the handler::
+
+        @router.put("/{pk}/", response=ProjectOut)
+        @scrudful(load=load_project, **item_check(IRI), **validators)
+        def replace_project(request, pk: str, obj):
+            ...
+
+    `contexts_from` is that of :func:`rbac_load` (the same check: pass the
+    same). ``rbac_load`` and :func:`authorize_write` still make the check, so an
+    operation without the hook is checked too, after the throttles. Its errors
+    are the ``AccessError`` family, which :func:`install_error_handlers`
+    answers.
+    """
+
+    def before(request, **path_params) -> None:
+        resolve_user(request)
+        content = None
+        if _reads_body(request):
+            body = request_json(request)
+            content = body if isinstance(body, dict) else {}
+        permission, contexts, resource = _item_request(
+            request, iri, contexts_from, content
+        )
+        access.authorize_request(
+            request, permission, contexts, resource, list_request=False
+        )
+
+    return {"before": before}
+
+
 def rbac_load(
     model: type[models.Model],
     iri: str,
@@ -277,11 +356,10 @@ def rbac_load(
 
     def load(request, **params):
         resolve_user(request)
-        permission = _permission(request, iri)
-        contexts = resource = None
-        if request.method in ("PUT", "POST"):
-            resource = request_content(request)
-            contexts = contexts_from(resource)
+        content = request_content(request) if _reads_body(request) else None
+        permission, contexts, resource = _item_request(
+            request, iri, contexts_from, content
+        )
 
         def fetch():
             rows = model._base_manager.all() if queryset is None else queryset.all()

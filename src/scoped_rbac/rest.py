@@ -363,13 +363,15 @@ def _drf_error(exc, request=None):
 
 class SemanticHTTPHeaders:
     """
-    Send ``Allow`` only where it means something: on an OPTIONS response and a
-    405. DRF adds it to every response, the ninja front end does not.
+    Send ``Allow`` only where it means something: on an OPTIONS description
+    (not on an error answering an OPTIONS, e.g. a 429) and a 405. DRF adds it to
+    every response, the ninja front end does not.
     """
 
     def finalize_response(self, request, response, *args, **kwargs):
         response = super().finalize_response(request, response, *args, **kwargs)
-        if request.method != "OPTIONS" and response.status_code != 405:
+        describes = request.method == "OPTIONS" and response.status_code < 400
+        if not describes and response.status_code != 405:
             response.headers.pop("Allow", None)
         return response
 

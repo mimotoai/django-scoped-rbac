@@ -685,6 +685,110 @@ for wait in (0.5, 1, 2.5):
     )
 
 
+# Throttled item and create requests (the worked example's throttles): DRF's
+# order is authentication (and its CSRF check), the request-level check (which
+# reads a PUT's or POST's body: a body that is not JSON is a 400 there, one of
+# another media type a 415), the throttles, then the lookup (404 hidden or
+# missing, 403), the preconditions and the body's validation. OPTIONS needs no
+# grant but is throttled.
+def _example_items():
+    example = next(r for r in RESOURCES if r.name == "example")
+    item, row = example.item(), example.row
+    yield "GET", item, None, None
+    yield "HEAD", item, None, None
+    yield "PUT", item, example.body, if_match(row)
+    yield "PATCH", item, example.patch, if_match(row)
+    yield "DELETE", item, None, if_match(row)
+    yield "POST", EXAMPLES, example.body, None
+
+
+for method, path, body, headers in _example_items():
+    m = method.lower()
+    for who, label, setup in (
+        ("user", "granted", world(A=EDIT)),
+        ("user", "no-grant", world(A=everywhere("http.OPTIONS"))),
+        ("user", "read-only", world(A=READ)),
+        ("anonymous", "anonymous", world()),
+        ("csrf", "csrf", world(A=EDIT)),
+    ):
+        case(
+            f"throttled-item-{m}-{label}",
+            setup,
+            method,
+            path,
+            body,
+            headers,
+            who=who,
+            throttled=True,
+        )
+    case(
+        f"throttled-item-{m}-wait",
+        world(A=EDIT),
+        method,
+        path,
+        body,
+        headers,
+        throttled=True,
+        throttle_wait=2.5,
+    )
+    if path != EXAMPLES:
+        for kind in ("example_b", "missing_example"):
+            case(
+                f"throttled-item-{m}-{kind}",
+                world(A=EDIT),
+                method,
+                EXAMPLES + "{" + kind + "}/",
+                body,
+                headers,
+                throttled=True,
+            )
+    if body is not None:
+        for label, content, content_type in (
+            ("not-json", "{", "application/json"),
+            ("form", "name=x", "application/x-www-form-urlencoded"),
+            ("list", "[]", "application/json"),
+        ):
+            for who_label, setup in (("granted", world(A=EDIT)), ("no-grant", world())):
+                case(
+                    f"throttled-item-{m}-{label}-{who_label}",
+                    setup,
+                    method,
+                    path,
+                    headers=headers,
+                    content=content,
+                    content_type=content_type,
+                    throttled=True,
+                )
+# Preconditions under the throttles: the 429 comes first.
+for method, headers in (
+    ("GET", lambda n: {"If-None-Match": n["example_etag"]}),
+    ("HEAD", lambda n: {"If-Modified-Since": n["example_modified"]}),
+    ("PUT", None),
+    ("PATCH", lambda n: {"If-Match": '"stale"'}),
+    ("DELETE", lambda n: {"If-Match": "not-quoted"}),
+):
+    example = next(r for r in RESOURCES if r.name == "example")
+    case(
+        f"throttled-item-{method.lower()}-preconditions",
+        world(A=EDIT),
+        method,
+        example.item(),
+        {"PUT": example.body, "PATCH": example.patch}.get(method),
+        headers,
+        throttled=True,
+    )
+for who in ("anonymous", "user"):
+    for path in (EXAMPLES, EXAMPLES + "{example}/"):
+        case(
+            f"throttled-options-{who}-{path}",
+            world(),
+            "OPTIONS",
+            path,
+            who=who,
+            throttled=True,
+        )
+
+
 def _conditional_anywhere_list(user):
     names = world(
         **{"*": {"http.GET": {f"{EXAMPLE}/list": {"condition": "name != 'b'"}}}}

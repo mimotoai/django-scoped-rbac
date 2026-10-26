@@ -25,6 +25,7 @@ from .blocks import (
     checked_list,
     default_contexts_from,
     detail_iri,
+    item_check,
     list_check,
     rbac_load,
     request_json,
@@ -298,12 +299,11 @@ def crud_router(
         queryset=queryset,
     )
 
-    def load_body_first(request, **params):
-        # DRF reads a PUT's body for its request-level check, after the user
-        # (and CSRF): one that is not JSON is a 415 or 400 before the rest.
-        resolve_user(request)
-        request_json(request)
-        return load(request, **params)
+    # The request-level check of the item and create operations, before the
+    # throttles as in DRF (a PUT's or POST's body read first: one that is not
+    # JSON is a 415 or 400 before the rest). load and authorize_write check
+    # again (fail closed).
+    check = item_check(iri, contexts_from=contexts_from)
 
     def save(request, obj, values):
         return save_checked(
@@ -350,7 +350,13 @@ def crud_router(
         openapi_extra=_openapi(schema_in, 400, 403, 415),
     )
     # DRF's OPTIONS describes the 400 of a create's validation too.
-    @scrudful_create(location_func=href, **create_responses, **validators, **item_links)
+    @scrudful_create(
+        location_func=href,
+        **create_responses,
+        **validators,
+        **item_links,
+        **check,
+    )
     def create_item(request):
         resolve_user(request)
         content = request_json(request)
@@ -375,7 +381,7 @@ def crud_router(
         operation_id=f"{operation_id}_retrieve",
         openapi_extra=_openapi(None, 403, 404),
     )
-    @scrudful(load=load, **validators, **item_links, **conditional)
+    @scrudful(load=load, **validators, **item_links, **conditional, **check)
     def retrieve_item(request, pk: str, obj):
         return obj
 
@@ -387,7 +393,7 @@ def crud_router(
         openapi_extra=_openapi(schema_in, 400, 403, 404, 412, 415, 428),
     )
     @scrudful(
-        load=load_body_first, request=item, **validators, **item_links, **conditional
+        load=load, request=item, **validators, **item_links, **conditional, **check
     )
     def replace_item(request, pk: str, obj):
         values = validate_body(request, schema_in, request_json(request))
@@ -400,7 +406,9 @@ def crud_router(
         operation_id=f"{operation_id}_update",
         openapi_extra=_openapi(schema_patch, 400, 403, 404, 412, 415, 428),
     )
-    @scrudful(load=load, request=item, **validators, **item_links, **conditional)
+    @scrudful(
+        load=load, request=item, **validators, **item_links, **conditional, **check
+    )
     def update_item(request, pk: str, obj):
         values = validate_body(request, schema_patch, request_json(request))
         return save(request, obj, values)
@@ -412,7 +420,7 @@ def crud_router(
         operation_id=f"{operation_id}_destroy",
         openapi_extra=_openapi(None, 403, 404, 412, 428),
     )
-    @scrudful(load=load, **validators, **item_links, **conditional)
+    @scrudful(load=load, **validators, **item_links, **conditional, **check)
     def destroy_item(request, pk: str, obj):
         obj.delete()
         return _no_content()
