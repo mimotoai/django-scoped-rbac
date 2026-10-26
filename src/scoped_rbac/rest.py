@@ -46,7 +46,7 @@ from scrudful.rest_framework import (
 from scrudful.rest_framework import exception_handler as scrudful_exception_handler
 
 from . import access, problems, semantic
-from .filters import RbacFilter
+from .filters import ConditionalListTooLargeError, RbacFilter
 from .models import (
     Role,
     RoleAssignment,
@@ -247,6 +247,10 @@ def exception_handler(exc, context):
     It carries scrudful's ``scrudful_error_links`` marker, so OPTIONS describes the
     serializer's 400.
     """
+    if isinstance(exc, access.AccessError):
+        # Raised by the adopter's own code (e.g. a view calling
+        # access.authorized_list): answered as the front ends answer it.
+        exc = _drf_error(exc, context.get("request"))
     response = scrudful_exception_handler(exc, context)
     if response is None:
         return response
@@ -356,13 +360,35 @@ def _render_as_json(request, view):
     request.accepted_media_type = renderer.media_type
 
 
-def _drf_error(exc):
-    """The DRF exception equivalent to the access core's `exc`, same code."""
+class AccessAPIError(APIException):
+    """An :class:`~scoped_rbac.access.AccessError` with no DRF equivalent: its
+    status (:func:`problems.from_access_error`), code and message."""
+
+    def __init__(self, exc: access.AccessError):
+        self.status_code, _ = problems.from_access_error(exc)
+        super().__init__(exc.message, code=exc.code)
+
+
+def _drf_error(exc, request=None):
+    """The DRF exception equivalent to the access core's `exc`, same code: as
+    the ninja front end answers it. An ``AccessDenied`` of an unauthenticated
+    `request` (a DRF ``Request``) is ``NotAuthenticated``, as DRF's
+    ``permission_denied`` decides it."""
     if isinstance(exc, (access.ReservedContext, access.PrimaryKeyChanged)):
         return ValidationError(exc.message, code=exc.code)
     if isinstance(exc, access.ObjectNotFound):
         return NotFound(exc.message, code=exc.code)
-    return PermissionDenied(exc.message, code=exc.code)
+    if isinstance(exc, access.ConditionalListTooLarge):
+        return ConditionalListTooLargeError(exc.message, code=exc.code)
+    if isinstance(exc, access.AccessDenied):
+        if (
+            isinstance(request, Request)
+            and request.authenticators
+            and not request.successful_authenticator
+        ):
+            return NotAuthenticated()
+        return PermissionDenied(exc.message, code=exc.code)
+    return AccessAPIError(exc)
 
 
 class SemanticHTTPHeaders:

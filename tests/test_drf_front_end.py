@@ -396,3 +396,99 @@ def test_the_views_render_json_only_by_default():
     for view in (AccessControlledModelViewSet, RoleViewSet, rest.UserRbacPolicyView):
         assert view.renderer_classes == [JSONRenderer]
         assert view.content_negotiation_class is rest.JSONOnlyNegotiation
+
+
+# Access errors raised by an adopter's own DRF code (e.g. a view calling
+# access.authorized_list itself) are answered as the front ends answer them.
+
+
+class Teapot(access.AccessError):
+    code = "teapot"
+    default_message = "An adopter's own access error."
+
+
+ACCESS_ERRORS = [
+    access.AccessDenied(),
+    access.AccessDenied("Custom denial."),
+    access.ObjectNotFound(),
+    access.ReservedContext(),
+    access.PrimaryKeyChanged(),
+    access.ConditionalListTooLarge(),
+    Teapot(),
+]
+
+
+def _ninja_answer(exc, user):
+    from django.test import RequestFactory
+
+    from .urls import ninja_api
+
+    request = RequestFactory().get("/")
+    request.user = user
+    return ninja_api.on_exception(request, exc)
+
+
+@pytest.mark.parametrize("anonymous", [False, True], ids=["user", "anonymous"])
+@pytest.mark.parametrize("exc", ACCESS_ERRORS, ids=lambda e: type(e).__name__)
+@pytest.mark.django_db
+def test_access_errors_are_answered_as_ninja_answers_them(user, exc, anonymous):
+    from django.contrib.auth.models import AnonymousUser
+    from rest_framework.test import force_authenticate
+
+    view = type("RaisesNow", (Raises,), {"exc": exc}).as_view()
+    request = APIRequestFactory().get("/")
+    if not anonymous:
+        force_authenticate(request, user=user)
+
+    drf = view(request).render()
+    ninja = _ninja_answer(exc, AnonymousUser() if anonymous else user)
+
+    assert drf.status_code == ninja.status_code, drf.content
+    assert drf["Content-Type"] == ninja["Content-Type"] == PROBLEM_JSON
+    assert body(drf) == json.loads(ninja.content)
+
+
+class ListsItself(APIView):
+    """An adopter's view filtering a list with the access core itself."""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        from scoped_rbac.policy import Permission
+
+        listed = access.authorized_list(
+            request,
+            ExampleAccessControlledModel.objects.all(),
+            Permission("http.GET", f"{EXAMPLE}/list"),
+        )
+        return Response({"count": listed.count()})
+
+
+@pytest.mark.django_db
+def test_an_adopter_view_calling_the_access_core_gets_its_errors(user, monkeypatch):
+    from rest_framework.test import force_authenticate
+
+    sources = conf.scoped_rbac_settings().sources
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([*sources, {"CONDITIONAL_LIST_MAX_ROWS": 1}]),
+    )
+
+    def get():
+        request = APIRequestFactory().get("/")
+        force_authenticate(request, user=user)
+        return ListsItself.as_view()(request).render()
+
+    denied = get()
+    assert denied.status_code == 403, denied.content
+    assert body(denied)["code"] == "permission_denied"
+
+    grant(user, {"http.GET": {f"{EXAMPLE}/list": {"condition": "name != ''"}}}, "A")
+    for name in ("a", "b"):
+        ExampleAccessControlledModel.objects.create(name=name, rbac_context="A")
+    too_large = get()
+    assert too_large.status_code == 400, too_large.content
+    assert body(too_large) == json.loads(
+        _ninja_answer(access.ConditionalListTooLarge(), user).content
+    )
