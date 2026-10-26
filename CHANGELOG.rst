@@ -22,8 +22,8 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   ``scoped_rbac.conf.conditional_list_max_rows()``): the most objects a list
   evaluates a conditional grant on, one by one. A list with more candidates is a
   400 ``conditional_list_too_large`` problem, the same from both front ends
-  (``scoped_rbac.access.ConditionalListTooLarge``; DRF's
-  ``scoped_rbac.filters.ConditionalListTooLargeError``). Keep it below the
+  (``scoped_rbac.access.ConditionalListTooLarge``; in DRF, raised by
+  ``RbacFilter`` as ``scoped_rbac.filters.AccessAPIError``). Keep it below the
   database's limit on query parameters.
 
 * The list documents (``"<iri>.list"``) of a resource that registers none are
@@ -36,7 +36,7 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   schema satisfies ``scoped_rbac.E001``.
 
 * ``scoped_rbac.models.checked_policy`` / ``is_valid_definition`` (and
-  ``INVALID_DEFINITION_MESSAGE``), ``scoped_rbac.rest.AccessAPIError``,
+  ``INVALID_DEFINITION_MESSAGE``), ``scoped_rbac.filters.AccessAPIError`` (also ``scoped_rbac.rest.AccessAPIError``),
   ``scoped_rbac.ninja.schemas.PolicyDefinition``, ``access.request_user``,
   ``access.written_contexts``, ``access.check_not_reserved``,
   ``access.persisted_copy``, ``models.model_etag`` / ``models.model_modified_at``

@@ -46,7 +46,7 @@ from scrudful.rest_framework import (
 from scrudful.rest_framework import exception_handler as scrudful_exception_handler
 
 from . import access, problems, semantic
-from .filters import ConditionalListTooLargeError, RbacFilter
+from .filters import AccessAPIError, RbacFilter
 from .models import (
     Role,
     RoleAssignment,
@@ -369,15 +369,6 @@ def _render_as_json(request, view):
     request.accepted_media_type = renderer.media_type
 
 
-class AccessAPIError(APIException):
-    """An :class:`~scoped_rbac.access.AccessError` with no DRF equivalent: its
-    status (:func:`problems.from_access_error`), code and message."""
-
-    def __init__(self, exc: access.AccessError):
-        self.status_code, _ = problems.from_access_error(exc)
-        super().__init__(exc.message, code=exc.code)
-
-
 def _drf_error(exc, request=None):
     """The DRF exception equivalent to the access core's `exc`, same code: as
     the ninja front end answers it. An ``AccessDenied`` of an unauthenticated
@@ -387,8 +378,6 @@ def _drf_error(exc, request=None):
         return ValidationError(exc.message, code=exc.code)
     if isinstance(exc, access.ObjectNotFound):
         return NotFound(exc.message, code=exc.code)
-    if isinstance(exc, access.ConditionalListTooLarge):
-        return ConditionalListTooLargeError(exc.message, code=exc.code)
     if isinstance(exc, access.AccessDenied):
         if (
             isinstance(request, Request)
