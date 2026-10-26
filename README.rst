@@ -109,7 +109,7 @@ Upgrading from 0.10
 0.11 is a breaking release. Check each item (``CHANGELOG.rst`` has the details):
 
 * Install the DRF extra: ``django-scoped-rbac[drf]`` (DRF is optional now). The
-  ``[ninja]`` extra needs django-ninja 1.7.x; both need scrudful 0.7.1.
+  ``[ninja]`` extra needs django-ninja 1.7.x; both need scrudful 0.8 (``>=0.8,<0.9``).
 * ninja: a list operation of your own passes ``scrudful_list(**list_check(iri,
   queryset))`` and returns ``checked_list(request)``, so it checks before the
   throttles and filters after them, before its ``page`` / ``page_size``, as DRF

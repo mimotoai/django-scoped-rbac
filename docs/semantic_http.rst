@@ -8,7 +8,7 @@ Semantic HTTP
 
 django-scoped-rbac serves `Semantic HTTP 0.1
 <https://gitlab.com/dcharbon/semantic-http-spec>`_ through `scrudful
-<https://pypi.org/project/scrudful/>`_ (0.7), which defines conditional requests,
+<https://pypi.org/project/scrudful/>`_ (0.8), which defines conditional requests,
 the schema and JSON-LD context ``Link`` headers, the OPTIONS *HTTP Schema Resource*
 and the list envelope. There are two first-class front ends, and a project may use
 either or both:

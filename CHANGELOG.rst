@@ -9,7 +9,7 @@ v0.11.1
 
 Semantic HTTP release. The branch carries version 0.11.0; CI's publish job bumps
 the patch version, so 0.11.1 is the first release published with these changes.
-scoped-rbac now serves Semantic HTTP 0.1 through scrudful 0.7 from two first-class
+scoped-rbac now serves Semantic HTTP 0.1 through scrudful 0.8 from two first-class
 front ends, Django REST framework and django-ninja, which answer the same request the
 same way; see the design document
 ``docs/superpowers/specs/2026-10-25-semantic-http-drf-ninja-design.md`` and the new
@@ -33,7 +33,7 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 * ``scoped_rbac.ninja.list_check(iri, queryset)`` and ``checked_list(request)``:
   ``list_check`` gives a list operation its two hooks
-  (``scrudful_list(**list_check(...))``, scrudful 0.7.1): ``before``, the
+  (``scrudful_list(**list_check(...))``, scrudful 0.8.0): ``before``, the
   request-level check, after authentication and before ninja's throttles, and
   ``after_throttles``, the per-object filter (with the conditional-list limit),
   after the throttles and before the ``page`` / ``page_size`` errors. That is
@@ -48,7 +48,7 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 * ``scoped_rbac.ninja.item_check(iri, *, contexts_from=...)``: the ``before``
   hook of an item or create operation (``@scrudful(**item_check(...))``,
-  ``@scrudful_create(**item_check(...))``, scrudful 0.7.1), which makes the
+  ``@scrudful_create(**item_check(...))``, scrudful 0.8.0), which makes the
   request-level check where DRF's ``IsAuthorized`` makes it: after
   authentication (and the CSRF check), before ninja's throttles. A PUT's or
   POST's body is read for it as DRF reads ``request.data`` (415, 400
@@ -346,7 +346,7 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 * **Breaking:** DRF is now an optional extra: install
   ``django-scoped-rbac[drf]``. A ``ninja`` extra is added; ``scrudful`` is pinned
-  to 0.7.1 (``>=0.7.1,<0.8``). The ``ninja`` extra pins ``django-ninja>=1.7,<1.8``:
+  to 0.8 (``>=0.8,<0.9``). The ``ninja`` extra pins ``django-ninja>=1.7,<1.8``:
   ``install_error_handlers`` relies on ninja internals, and scrudful's
   ``scrudful_list(before=..., after_throttles=...)`` hooks, which
   ``crud_router`` uses, are verified on ninja
@@ -429,7 +429,7 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   and the post-save re-check (moving an object into a context the user may not
   write).
 
-* **Breaking:** the DRF front end serves Semantic HTTP 0.1 through scrudful 0.7.
+* **Breaking:** the DRF front end serves Semantic HTTP 0.1 through scrudful 0.8.
   Every ``AccessControlledModelViewSet`` subclass is decorated with
   ``scrudful_viewset`` when it is created, with a ``Meta`` that a ``Meta`` on the
   subclass can override (``AccessControlledModelViewSet.scrudful_meta``):

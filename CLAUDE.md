@@ -3,7 +3,7 @@
 Django / DRF app for role-based access control where roles are assigned *within* an
 access-control context (e.g. "editor in project A"), with optional CEL conditions on
 permissions. Import package: `scoped_rbac` (in `src/`). Python ≥3.11, Django 5.2 LTS.
-Serves Semantic HTTP 0.1 (via scrudful 0.7) from two front ends, DRF (`[drf]` extra)
+Serves Semantic HTTP 0.1 (via scrudful 0.8) from two front ends, DRF (`[drf]` extra)
 and django-ninja (`[ninja]` extra), with identical answers; design in
 `docs/superpowers/specs/2026-10-25-semantic-http-drf-ninja-design.md`.
 
