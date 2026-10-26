@@ -696,6 +696,42 @@ def test_json_is_sent_without_charset():
     assert response["Content-Type"] == "application/json"
 
 
+def test_json_is_written_as_drf_writes_it():
+    # DRF's JSONRenderer defaults: compact, UTF-8 rather than \u escapes, U+2028
+    # and U+2029 escaped, NaN rejected (Task 8 parity: the same bytes).
+    request = RequestFactory().get("/")
+    data = {"a": [1, "na\u00efve \u2603 \u2028 \u2029"]}
+
+    response = api.create_response(request, data, status=200)
+
+    assert response.content.decode() == '{"a":[1,"na\u00efve \u2603 \\u2028 \\u2029"]}'
+    with pytest.raises(ValueError):
+        api.create_response(request, {"a": float("nan")}, status=200)
+
+
+def test_a_configured_renderer_is_kept():
+    from ninja.renderers import JSONRenderer
+
+    class Indented(JSONRenderer):
+        json_dumps_params = {"indent": 2}
+
+    configured = NinjaAPI(urls_namespace="configured", renderer=Indented())
+    install_error_handlers(configured)
+
+    assert type(configured.renderer) is Indented
+
+
+def test_access_error_problems_expose_the_link():
+    # As scrudful's error handlers expose it (and DRF's problems do).
+    request = RequestFactory().get("/blocks/x")
+    request.user = AnonymousUser()
+
+    for exc in (access.ObjectNotFound(), access.AccessDenied()):
+        response = api.on_exception(request, exc)
+
+        assert response["Access-Control-Expose-Headers"] == "Link"
+
+
 def test_resolve_user_checks_csrf_only_for_the_session_user(user, monkeypatch):
     # The session's authenticated user, an unsafe method, no token: denied.
     request = RequestFactory().post("/")

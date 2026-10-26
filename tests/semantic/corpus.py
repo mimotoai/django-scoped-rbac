@@ -13,6 +13,7 @@ The worked example is ``tests/worked_example.py`` (``example/...``), not the old
 ``tests/rest.py`` example viewset.
 """
 
+import json as jsonlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -741,8 +742,8 @@ _ANONYMOUS_MAY = {
     "B": {"http.GET": list(TYPES)},
 }
 
-# (The anonymous cases are built below from explicit rows: an object in "C" is
-# hidden from the anonymous user, one in "B" readable, one in "A" writable.)
+# An object in "C" is hidden from the anonymous user, one in "B" readable, one in
+# "A" writable.
 
 
 def _anonymous_world(user):
@@ -942,10 +943,8 @@ _RA_BODIES = {
 }
 
 
-# A JSON `null` body is sent as the text "null" (json=None sends no body).
+# Sent as raw JSON text: a JSON `null` body is "null" (json=None sends no body).
 def _raw_json(value):
-    import json as jsonlib
-
     return jsonlib.dumps(value)
 
 
@@ -954,22 +953,27 @@ for resource, bodies in (
     (RESOURCES[2], _EXAMPLE_BODIES),
     (RESOURCES[1], _RA_BODIES),
 ):
-    editor = world(A=EDIT, **{"": EDIT})
-    for name, value in bodies.items():
-        for method, path, headers in (
-            ("POST", resource.list_path, None),
-            ("PUT", resource.item(), if_match(resource.row)),
-            ("PATCH", resource.item(), if_match(resource.row)),
-        ):
-            case(
-                f"{resource.name}-{method.lower()}-body-{name}",
-                editor,
-                method,
-                path,
-                content=_raw_json(value),
-                content_type="application/json",
-                headers=headers,
-            )
+    # Granted in "A" and "": the request-level check sees the raw body's context
+    # first. Granted in any context ("*"): every body reaches validation.
+    for scope, editor in (
+        ("", world(A=EDIT, **{"": EDIT})),
+        ("anywhere-", world(**{"*": EDIT})),
+    ):
+        for name, value in bodies.items():
+            for method, path, headers in (
+                ("POST", resource.list_path, None),
+                ("PUT", resource.item(), if_match(resource.row)),
+                ("PATCH", resource.item(), if_match(resource.row)),
+            ):
+                case(
+                    f"{resource.name}-{method.lower()}-{scope}body-{name}",
+                    editor,
+                    method,
+                    path,
+                    content=_raw_json(value),
+                    content_type="application/json",
+                    headers=headers,
+                )
 
 
 # Non-ASCII text (and U+2028, which DRF escapes in JSON)
@@ -1046,6 +1050,31 @@ case("pk-delete", _pk_world, "DELETE", f"{PKS}{MINE}/")
 case("pk-list", _pk_world, "GET", PKS)
 case("pk-create-with-pk", _pk_world, "POST", PKS, {"id": FRESH, "rbac_context": "A"})
 case("pk-create-without-pk", _pk_world, "POST", PKS, {"rbac_context": "A"})
+
+
+case(
+    "ra-create-both-bad-reversed",
+    _ra_creator,
+    "POST",
+    RAS,
+    lambda n: {"role": "x", "rbac_context": "A", "user": "y"},
+)
+
+
+#: The tag of the cases whose response body scrudful's ninja adapter writes
+#: itself, with Django's ``JsonResponse`` (``json.dumps`` defaults: ``", "`` and
+#: ``": "`` separators, ``\\u`` escapes) instead of the API's renderer: OPTIONS,
+#: and the 412 / 428 / 400 problem of a failed precondition. scrudful's DRF
+#: adapter renders them with DRF's renderer (compact UTF-8). The JSON is the
+#: same; the bytes (and Content-Length) are not, until a scrudful release renders
+#: them with ninja's renderer.
+SCRUDFUL_JSON = "scrudful-json"
+
+for c in CASES:
+    if c.method == "OPTIONS" or any(
+        marker in c.id for marker in ("-412", "-428", "-400-malformed")
+    ):
+        c.tags = frozenset({SCRUDFUL_JSON})
 
 
 # Hidden vs missing pairs: identical within each front end, and across them.

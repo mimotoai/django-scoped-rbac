@@ -739,3 +739,19 @@ class TestCopying:
             assert getattr(copied, "compiled_expression_", None) is None
             assert copied == condition
             assert copied.identity == identity
+
+
+# An unhashable key (Task 8 parity corpus: a request body's ``rbac_context`` that
+# is a JSON object or list) names no child of its own: only "*" matches it.
+
+
+@pytest.mark.parametrize("context", [{"a": 1}, ["A"]], ids=["object", "list"])
+def test_an_unhashable_context_matches_only_any_context(context):
+    permission = Permission("http.POST", "rbac.Role")
+    definition = {"http.POST": ["rbac.Role"]}
+    named = RootPolicy().add_json_policy_for_context(definition, "A")
+    anywhere = RootPolicy().add_json_policy_for_context(definition, "*")
+
+    assert named.evaluate(permission, context) is DENIED
+    assert not named.should_allow(permission, context)
+    assert anywhere.should_allow(permission, context)

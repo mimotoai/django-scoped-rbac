@@ -36,8 +36,10 @@ from django.urls import URLPattern, reverse
 from django.utils.http import parse_header_parameters
 from ninja import NinjaAPI
 from ninja import errors as ninja_errors
+from ninja.renderers import JSONRenderer
 from pydantic_core import PydanticCustomError
 from scrudful.ninja import add_error_links
+from scrudful.utils import merge_expose_headers
 
 from .. import access, conf, iris, problems
 from ..policy import Permission
@@ -57,6 +59,7 @@ __all__ = [
     "SCOPED_RBAC_ERROR",
     "field_error",
     "validation_error",
+    "DRFStyleJSONRenderer",
 ]
 
 _RESOLVED_USER_ATTR = "_scoped_rbac_ninja_user"
@@ -484,8 +487,13 @@ def install_error_handlers(api: NinjaAPI) -> None:
     With uniform errors off it registers only the ``AccessError`` handler, which
     answers ninja's native ``{"detail": message}`` with the same statuses.
 
-    Either way, `api`'s JSON is then sent as ``application/json`` without
-    ninja's ``charset`` parameter (JSON defines none), as DRF sends it.
+    Either way, `api`'s JSON is then sent as DRF sends it (when `api` uses
+    ninja's ``JSONRenderer`` without ``json_dumps_params`` of its own): as
+    ``application/json`` without ninja's ``charset`` parameter (JSON defines
+    none), and written as DRF's ``JSONRenderer`` writes it by default
+    (``COMPACT_JSON``, ``UNICODE_JSON`` and ``STRICT_JSON`` on): compact, UTF-8
+    text rather than ``\\u`` escapes, ``NaN`` and the infinities rejected, and
+    U+2028 / U+2029 escaped.
     """
     if getattr(api, "_bound_routers_cache", None) is not None and not getattr(
         api._get_urls, _URLS_WRAPPED, False
@@ -494,7 +502,7 @@ def install_error_handlers(api: NinjaAPI) -> None:
             "install_error_handlers(api) must be called before the API's routers "
             "were bound (e.g. by reading api.urls or calling get_openapi_schema())"
         )
-    _json_without_charset(api)
+    _json_as_drf(api)
     _wrap_url_patterns(api)
     if not problems.uniform_errors("ninja"):
         api.add_exception_handler(access.AccessError, _native_access_error(api))
@@ -504,6 +512,10 @@ def install_error_handlers(api: NinjaAPI) -> None:
         response = api.create_response(request, body, status=status)
         response["Content-Type"] = problems.PROBLEM_JSON
         response["Link"] = problems.PROBLEM_LINKS
+        # As scrudful's error handlers (in DRF and ninja) expose the Link.
+        response["Access-Control-Expose-Headers"] = merge_expose_headers(
+            response.get("Access-Control-Expose-Headers"), ["Link"]
+        )
         return response
 
     def access_error(request, exc):
@@ -548,10 +560,31 @@ def install_error_handlers(api: NinjaAPI) -> None:
     add_error_links(api, problems.problem_entity())
 
 
-def _json_without_charset(api: NinjaAPI) -> None:
-    """Send `api`'s JSON as ``application/json``, without the ``charset``
-    parameter that ninja adds (none is defined for JSON, RFC 8259), as DRF does."""
+class DRFStyleJSONRenderer(JSONRenderer):
+    """ninja's ``JSONRenderer`` writing JSON as DRF's ``JSONRenderer`` does with
+    its default settings: compact separators, non-ASCII characters as UTF-8
+    (not ``\\u`` escapes), ``NaN`` and the infinities rejected, and U+2028 and
+    U+2029 escaped (DRF escapes them for JavaScript)."""
+
+    json_dumps_params = {
+        "ensure_ascii": False,
+        "allow_nan": False,
+        "separators": (",", ":"),
+    }
+
+    def render(self, request, data, *, response_status):
+        text = super().render(request, data, response_status=response_status)
+        return text.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def _json_as_drf(api: NinjaAPI) -> None:
+    """Send `api`'s JSON as DRF does: written by :class:`DRFStyleJSONRenderer`
+    (if `api` has ninja's own ``JSONRenderer``, not configured), and as
+    ``application/json``, without the ``charset`` parameter that ninja adds (none
+    is defined for JSON, RFC 8259)."""
     renderer = api.renderer
+    if type(renderer) is JSONRenderer and not renderer.json_dumps_params:
+        renderer = api.renderer = DRFStyleJSONRenderer()
     if getattr(renderer, "media_type", None) == "application/json":
         api.get_content_type = lambda: renderer.media_type
 

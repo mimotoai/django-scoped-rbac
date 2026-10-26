@@ -11,7 +11,8 @@ from typing import Any
 import pydantic
 from django.db import models
 from django.db.models import QuerySet
-from ninja import Schema, Status
+from django.http import HttpResponse
+from ninja import Schema
 from scrudful._adapter import reason_phrase
 from scrudful.entity import Entity
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
@@ -159,6 +160,14 @@ def _request_body(schema: type[Schema]) -> dict:
             "content": {"application/json": {"schema": json_schema}},
         }
     }
+
+
+def _no_content() -> HttpResponse:
+    """A 204 without a ``Content-Type`` (it has no content), as DRF sends it:
+    ninja's would be ``application/json``."""
+    response = HttpResponse(status=204)
+    del response["Content-Type"]
+    return response
 
 
 def _updater(obj, values):
@@ -395,7 +404,7 @@ def crud_router(
     @scrudful(load=load, **validators, **item_links, **conditional)
     def destroy_item(request, pk: str, obj):
         obj.delete()
-        return Status(204, None)
+        return _no_content()
 
     for operation in router.path_operations[_ITEM_PATH].operations:
         setattr(operation.view_func, DETAIL_MARK, iri)

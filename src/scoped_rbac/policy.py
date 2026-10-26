@@ -640,8 +640,15 @@ class PolicyNode(Policy):
         return Explanation(decision, tuple(results))
 
     def _children_for(self, key):
-        """The children that match `key`: its own, then the one for any key."""
-        keys = (key,) if key == ANY else (key, ANY)
+        """The children that match `key`: its own, then the one for any key. An
+        unhashable key (e.g. a JSON object or list that a request body gives as
+        its context) has no child of its own: only the one for any key."""
+        try:
+            hash(key)
+        except TypeError:
+            keys = (ANY,)
+        else:
+            keys = (key,) if key == ANY else (key, ANY)
         return tuple(self.children[k] for k in keys if k in self.children)
 
     def _evaluate(self, keys, resource, evaluated):

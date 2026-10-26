@@ -38,6 +38,10 @@ Unreleased
   maps a 415 to ``unsupported_media_type``, and sends JSON as
   ``application/json`` without a ``charset`` parameter, as DRF does. It must be
   called before ``api.urls`` is read (``ImproperlyConfigured`` otherwise).
+  An API using ninja's own ``JSONRenderer`` (without ``json_dumps_params``) then
+  writes JSON as DRF's ``JSONRenderer`` does by default
+  (``scoped_rbac.ninja.DRFStyleJSONRenderer``: compact, UTF-8, ``NaN``
+  rejected, U+2028 and U+2029 escaped).
 
 * CSRF for the ninja front end: when ``resolve_user`` keeps the session's user
   (no ``NINJA_USER`` hook, no user in ``request.auth``), an unsafe request of an
@@ -287,6 +291,21 @@ Unreleased
   removed (``delete`` made DRF list DELETE as allowed on list routes).
 
 **Fixed:**
+
+* A POST or PUT whose body gives an ``rbac_context`` that is a JSON object or
+  list failed with a 500 (``TypeError: unhashable type``) in the request-level
+  check, in both front ends. Such a context now matches only grants in any
+  context (``"*"``): others get a 403, and the serializer's 400 follows for a
+  user granted everywhere.
+
+* The ninja front end now answers byte for byte as the DRF front end (the parity
+  suite, ``tests/semantic/test_parity.py``): its JSON is DRF's compact UTF-8
+  form, its access-error problems (401, 403, 404, reserved context) send
+  ``Access-Control-Expose-Headers: Link`` as its other problems do, and
+  ``crud_router``'s 204 has no ``Content-Type``. Known remaining difference,
+  from scrudful: the OPTIONS bodies and the 412 / 428 / 400 bodies of failed
+  preconditions that scrudful's ninja adapter writes are the same JSON in other
+  bytes (``json.dumps`` defaults).
 
 * A role IRI or a default user URN with a non-canonical integer primary key
   (``01``, ``+1``, ``1_0``, a non-ASCII digit) no longer names the row: one row

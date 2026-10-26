@@ -9,6 +9,7 @@ a savepoint that is then rolled back, with a clock and ETag sequence started
 afresh, so both front ends see the same rows, primary keys, times and ETags.
 """
 
+import dataclasses
 import datetime
 import itertools
 import json
@@ -25,7 +26,7 @@ from scoped_rbac.policy import policy_from_json
 from .. import helpers
 from ..helpers import RA, ROLE, grant, make_role
 from ..models import ExampleUuidPkModel
-from .corpus import CASES, CASES_BY_ID, HIDDEN_PAIRS
+from .corpus import CASES, CASES_BY_ID, HIDDEN_PAIRS, SCRUDFUL_JSON
 from .exchanges import MOUNTS, call
 
 FRONT_ENDS = ("drf", "ninja")
@@ -120,6 +121,35 @@ def test_same_response_from_both(case, user, clock, monkeypatch):
     drf = run(case, "drf", user, clock, monkeypatch)
     ninja = run(case, "ninja", user, clock, monkeypatch)
 
+    if SCRUDFUL_JSON in case.tags:
+        # scrudful's ninja adapter writes this body (see corpus.SCRUDFUL_JSON):
+        # the same JSON, other bytes. test_scrudful_writes_the_same_bytes holds
+        # the byte comparison.
+        drf, ninja = as_json(drf), as_json(ninja)
+    assert drf == ninja
+
+
+def as_json(exchange):
+    """`exchange` with its body parsed as JSON, without Content-Length."""
+    headers = {k: v for k, v in exchange.headers.items() if k != "Content-Length"}
+    body = None if exchange.body is None else json.loads(exchange.body)
+    return dataclasses.replace(exchange, headers=headers, body=body)
+
+
+SCRUDFUL_CASES = [c for c in CASES if SCRUDFUL_JSON in c.tags]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="scrudful's ninja adapter writes OPTIONS and failed-precondition bodies "
+    "with Django's JsonResponse, not the API's renderer: needs a scrudful release",
+)
+@pytest.mark.parametrize("case", SCRUDFUL_CASES, ids=[c.id for c in SCRUDFUL_CASES])
+@pytest.mark.django_db
+def test_scrudful_writes_the_same_bytes(case, user, clock, monkeypatch):
+    drf = run(case, "drf", user, clock, monkeypatch)
+    ninja = run(case, "ninja", user, clock, monkeypatch)
+
     assert drf == ninja
 
 
@@ -134,6 +164,8 @@ def test_hidden_same_as_missing_in_both(hidden, missing, user, clock, monkeypatc
         for name in (hidden, missing)
     }
 
+    if SCRUDFUL_JSON in CASES_BY_ID[hidden].tags:
+        exchanges = {key: as_json(exchange) for key, exchange in exchanges.items()}
     drf_hidden = exchanges["drf", hidden]
     assert drf_hidden.status == 404, drf_hidden
     for key, exchange in exchanges.items():

@@ -59,8 +59,9 @@ def call(
 
     With `every_header` (the parity suite), the exchange keeps every response
     header but :data:`IGNORED_HEADERS`, as sent (a ``Content-Length`` is that of
-    the body with the mount replaced), and the body as text (``None`` when
-    empty), with the mount replaced: nothing else is normalized.
+    the body with the mount replaced: for a HEAD, of the body of the same request
+    sent as a GET), and the body as text (``None`` when empty), with the mount
+    replaced: nothing else is normalized.
     """
     if not path.startswith(_PREFIXES):
         raise ValueError(f"path must start with one of {_PREFIXES}: {path!r}")
@@ -79,9 +80,16 @@ def call(
     response = client.generic(method, mount + path, **kwargs)
     if every_header:
         text = response.content.decode() if response.content else None
+        length_of = text
+        if method == "HEAD" and response.has_header("Content-Length"):
+            # The body a HEAD leaves out is the GET's: its Content-Length counts
+            # the mount too.
+            get = client.generic("GET", mount + path, **kwargs)
+            assert get.status_code == response.status_code, get
+            length_of = get.content.decode()
         return Exchange(
             status=response.status_code,
-            headers=_every_header(response, mount, text),
+            headers=_every_header(response, mount, length_of),
             body=None if text is None else text.replace(mount, MOUNT),
         )
     return Exchange(
@@ -92,12 +100,15 @@ def call(
 
 
 def _every_header(response, mount, text):
+    """`response`'s headers but the ignored ones, with the mount replaced; its
+    ``Content-Length`` is that of `text` (its body, or a HEAD's GET body) with
+    the mount replaced."""
     kept = {}
     for name, value in response.headers.items():
         if name.lower() in {ignored.lower() for ignored in IGNORED_HEADERS}:
             continue
         if name.lower() == "content-length" and text is not None:
-            if int(value) != len(response.content):
+            if int(value) != len(text.encode()):
                 raise AssertionError(f"Content-Length {value} is not the body's")
             value = str(len(text.replace(mount, MOUNT).encode()))
         kept[name] = value.replace(mount, MOUNT)
