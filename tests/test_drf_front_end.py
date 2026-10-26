@@ -492,3 +492,30 @@ def test_an_adopter_view_calling_the_access_core_gets_its_errors(user, monkeypat
     assert body(too_large) == json.loads(
         _ninja_answer(access.ConditionalListTooLarge(), user).content
     )
+
+
+@pytest.mark.parametrize("authentication", ["basic", "session"])
+def test_an_unauthenticated_access_denial_is_answered_as_drfs_own(authentication):
+    # As DRF's own NotAuthenticated through this handler: 401, with the
+    # authenticator's challenge when it has one (Basic), without one otherwise.
+    from rest_framework.authentication import (
+        BasicAuthentication,
+        SessionAuthentication,
+    )
+    from rest_framework.permissions import IsAuthenticated
+
+    classes = {"basic": BasicAuthentication, "session": SessionAuthentication}
+    attrs = {"authentication_classes": [classes[authentication]]}
+    raises = type("RaisesNow", (Raises,), {**attrs, "exc": access.AccessDenied()})
+    denies = type(
+        "DeniesNow", (Raises,), {**attrs, "permission_classes": [IsAuthenticated]}
+    )
+
+    ours = raises.as_view()(APIRequestFactory().get("/")).render()
+    drfs = denies.as_view()(APIRequestFactory().get("/")).render()
+
+    assert ours.status_code == drfs.status_code == 401
+    assert ours.headers.get("WWW-Authenticate") == drfs.headers.get("WWW-Authenticate")
+    if authentication == "basic":
+        assert ours["WWW-Authenticate"] == 'Basic realm="api"'
+    assert body(ours) == body(drfs)

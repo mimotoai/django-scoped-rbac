@@ -251,6 +251,15 @@ def exception_handler(exc, context):
         # Raised by the adopter's own code (e.g. a view calling
         # access.authorized_list): answered as the front ends answer it.
         exc = _drf_error(exc, context.get("request"))
+        if isinstance(exc, NotAuthenticated):
+            # The challenge APIView.handle_exception gives DRF's own
+            # NotAuthenticated, which it saw before this conversion.
+            view = context.get("view")
+            request = context.get("request")
+            get_header = getattr(view, "get_authenticate_header", None)
+            header = get_header(request) if get_header and request else None
+            if header:
+                exc.auth_header = header
     response = scrudful_exception_handler(exc, context)
     if response is None:
         return response
