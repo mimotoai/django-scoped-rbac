@@ -24,6 +24,8 @@ from .models import RoleAssignment
 from .policy import Permission, RootPolicy
 from .rbac_contexts import SOME_CONTEXT
 
+logger = logging.getLogger(__name__)
+
 
 class AccessError(Exception):
     code: str = "permission_denied"
@@ -61,9 +63,6 @@ class ReservedContext(AccessError):
 class PrimaryKeyChanged(AccessError):
     code = "primary_key_changed"
     default_message = "The primary key cannot be changed by an update."
-
-
-logger = logging.getLogger(__name__)
 
 
 class ConditionalListTooLarge(AccessError):
