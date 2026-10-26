@@ -21,13 +21,15 @@ classifiers = [
 dependencies = [
     "cel-expr-python>=0.1.3",
     "django>=5.2",
-    "scrudful>=0.6,<0.7",
+    "scrudful>=0.7,<0.8",
 ]
 
 [project.optional-dependencies]
-drf = ["djangorestframework>=3.15", "scrudful[drf]>=0.6,<0.7"]
-# install_error_handlers relies on ninja internals: each minor release is vetted.
-ninja = ["django-ninja>=1.7,<1.8", "scrudful[ninja]>=0.6,<0.7"]
+drf = ["djangorestframework>=3.15", "scrudful[drf]>=0.7,<0.8"]
+# install_error_handlers relies on ninja internals, and crud_router's list uses
+# scrudful_list(before=...), which scrudful 0.7 verifies only on ninja 1.7.x
+# (ConfigError at startup on another release): each minor release is vetted.
+ninja = ["django-ninja>=1.7,<1.8", "scrudful[ninja]>=0.7,<0.8"]
 
 [project.urls]
 Repository = "https://gitlab.com/openteams/django-scoped-rbac"

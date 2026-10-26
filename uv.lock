@@ -498,9 +498,9 @@ requires-dist = [
     { name = "django", specifier = ">=5.2" },
     { name = "django-ninja", marker = "extra == 'ninja'", specifier = ">=1.7,<1.8" },
     { name = "djangorestframework", marker = "extra == 'drf'", specifier = ">=3.15" },
-    { name = "scrudful", specifier = ">=0.6,<0.7" },
-    { name = "scrudful", extras = ["drf"], marker = "extra == 'drf'", specifier = ">=0.6,<0.7" },
-    { name = "scrudful", extras = ["ninja"], marker = "extra == 'ninja'", specifier = ">=0.6,<0.7" },
+    { name = "scrudful", specifier = ">=0.7,<0.8" },
+    { name = "scrudful", extras = ["drf"], marker = "extra == 'drf'", specifier = ">=0.7,<0.8" },
+    { name = "scrudful", extras = ["ninja"], marker = "extra == 'ninja'", specifier = ">=0.7,<0.8" },
 ]
 provides-extras = ["drf", "ninja"]
 
@@ -1251,11 +1251,11 @@ wheels = [
 
 [[package]]
 name = "scrudful"
-version = "0.6.0"
+version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/80/28/6dbd0d9c8bea378969c5addc3fcb4089ec252562e4d8ef0f73c2b8549758/scrudful-0.6.0.tar.gz", hash = "sha256:32538d0e3e3ca63b632beb6adc15df9d841a108c604c58086cf7ff4aa1ec3eaf", size = 252517, upload-time = "2026-10-25T21:35:36.573Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/3c/d1/dbe9ffe91ddb2fe4cdbc2dde57bc8880df2903754fc45d2fb492f6b6747c/scrudful-0.7.0.tar.gz", hash = "sha256:bcf508bc224cb37053560face4f29fa515e9ebfef7e7a61d8f1d9460e2fccbe0", size = 279255, upload-time = "2026-10-26T20:08:21.898Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5e/90/122632330a72a10b10ae8909eb315d05fd9ad3720af0eb352bec4393eb02/scrudful-0.6.0-py3-none-any.whl", hash = "sha256:d4bdb36a7d956bba1873e6a3abff620a0936061e98c75be5119878cd5d5642e5", size = 105159, upload-time = "2026-10-25T21:35:35.379Z" },
+    { url = "https://files.pythonhosted.org/packages/49/7b/ebcc0bf314ee591051b11d7555fc3ad5462e09c21777b05de2d6916a75d0/scrudful-0.7.0-py3-none-any.whl", hash = "sha256:551418a706e87486bffeec549fefe25c76f81e851718a5c083659b63cae033db", size = 115257, upload-time = "2026-10-26T20:08:20.147Z" },
 ]
 
 [package.optional-dependencies]

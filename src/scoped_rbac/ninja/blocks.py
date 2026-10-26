@@ -725,6 +725,43 @@ def _json_as_drf(api: NinjaAPI) -> None:
         renderer = api.renderer = DRFStyleJSONRenderer()
     if getattr(renderer, "media_type", None) == "application/json":
         api.get_content_type = lambda: renderer.media_type
+        # scrudful (0.7) writes its own responses (OPTIONS, 400 / 412 / 428)
+        # and the error entity's Content-Type with the renderer's charset:
+        # the exception handlers' answers and the URL patterns' views drop it
+        # (_without_charset).
+        setattr(api, _NO_CHARSET_ATTR, True)
+        on_exception = api.on_exception
+        if not getattr(on_exception, _NO_CHARSET_ATTR, False):
+
+            @functools.wraps(on_exception)
+            def on_exception_without_charset(request, exc):
+                return _without_charset(api, on_exception(request, exc))
+
+            setattr(on_exception_without_charset, _NO_CHARSET_ATTR, True)
+            api.on_exception = on_exception_without_charset
+
+
+_NO_CHARSET_ATTR = "_scoped_rbac_no_charset"
+
+
+def _without_charset(api, response):
+    """`response`, sent as DRF sends JSON when `api`'s is (:func:`_json_as_drf`):
+    a JSON ``Content-Type`` (``application/json`` or ``+json``) whose only
+    parameter is ``charset=utf-8`` loses it (JSON is UTF-8 and defines no
+    charset, RFC 8259; RFC 9457's ``application/problem+json`` neither)."""
+    if not getattr(api, _NO_CHARSET_ATTR, False):
+        return response
+    content_type = response.get("Content-Type")
+    if not content_type:
+        return response
+    media_type, parameters = parse_header_parameters(content_type)
+    if (
+        (media_type == "application/json" or media_type.endswith("+json"))
+        and len(parameters) == 1
+        and parameters.get("charset", "").lower() == "utf-8"
+    ):
+        response["Content-Type"] = media_type
+    return response
 
 
 def _denies_anonymous(request, exc) -> bool:
@@ -824,14 +861,13 @@ _URLS_WRAPPED = "_scoped_rbac_urls"
 
 def _wrap_view(api, callback, mark):
     """`callback` (a URL pattern's view), whose ninja 405 is DRF's 405 problem
-    (with uniform errors on), carrying `mark` (see :func:`mark_detail_routes`)."""
+    (with uniform errors on), whose JSON goes without a charset as DRF's does
+    (:func:`_without_charset`), carrying `mark` (see :func:`mark_detail_routes`)."""
     if getattr(callback, _URLS_WRAPPED, False):
         view = callback
     else:
 
-        def as_drf(request, response):
-            if not isinstance(response, HttpResponseNotAllowed):
-                return response
+        def not_allowed(request, response):
             if not problems.uniform_errors("ninja"):
                 return response
             if conf.ninja_user_hook() is None:
@@ -842,13 +878,18 @@ def _wrap_view(api, callback, mark):
                     return api.on_exception(request, exc)
             return _method_not_allowed(response.get("Allow", "").split(","))
 
+        def as_drf(request, response):
+            if isinstance(response, HttpResponseNotAllowed):
+                response = not_allowed(request, response)
+            return _without_charset(api, response)
+
         if inspect.iscoroutinefunction(callback):
 
             @functools.wraps(callback)
             async def view(request, *args, **kwargs):
                 response = await callback(request, *args, **kwargs)
                 if not isinstance(response, HttpResponseNotAllowed):
-                    return response
+                    return _without_charset(api, response)
                 # The CSRF check may load the session (the ORM): not on the loop.
                 return await sync_to_async(as_drf)(request, response)
 

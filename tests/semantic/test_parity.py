@@ -144,11 +144,6 @@ def as_json(exchange):
 SCRUDFUL_CASES = [c for c in CASES if SCRUDFUL_JSON in c.tags]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="scrudful's ninja adapter writes OPTIONS and failed-precondition bodies "
-    "with Django's JsonResponse, not the API's renderer: needs a scrudful release",
-)
 @pytest.mark.parametrize("case", SCRUDFUL_CASES, ids=[c.id for c in SCRUDFUL_CASES])
 @pytest.mark.django_db
 def test_scrudful_writes_the_same_bytes(case, user, clock, monkeypatch):

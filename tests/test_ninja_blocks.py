@@ -783,6 +783,31 @@ def test_json_is_sent_without_charset():
     assert response["Content-Type"] == "application/json"
 
 
+@pytest.mark.parametrize(
+    "sent, kept",
+    [
+        # What scrudful 0.7 adds (OPTIONS, its 400 / 412 / 428, the error entity).
+        ("application/json; charset=utf-8", "application/json"),
+        ("application/problem+json; charset=UTF-8", "application/problem+json"),
+        # Bytes in another charset, other parameters, other content: as sent.
+        ("application/json; charset=latin-1", "application/json; charset=latin-1"),
+        (
+            "application/json; charset=utf-8; profile=x",
+            "application/json; charset=utf-8; profile=x",
+        ),
+        ("text/plain; charset=utf-8", "text/plain; charset=utf-8"),
+    ],
+)
+def test_scrudfuls_json_charset_is_dropped(sent, kept):
+    from django.http import HttpResponse
+
+    from scoped_rbac.ninja.blocks import _without_charset
+
+    response = _without_charset(api, HttpResponse(b"{}", content_type=sent))
+
+    assert response["Content-Type"] == kept
+
+
 def test_json_is_written_as_drf_writes_it():
     # DRF's JSONRenderer defaults: compact, UTF-8 rather than \u escapes, U+2028
     # and U+2029 escaped, NaN rejected (Task 8 parity: the same bytes).
