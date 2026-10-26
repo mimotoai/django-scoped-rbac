@@ -364,3 +364,16 @@ def test_may_read(user):
     obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
     assert access.may_read(request_for(user, "PATCH"), EXAMPLE, obj, ["A"])
     assert not access.may_read(request_for(user, "PATCH"), EXAMPLE, obj, ["B"])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("request_", [SimpleNamespace(method="GET"), request_for(None)])
+def test_a_missing_or_none_user_is_the_anonymous_user(request_):
+    # A request without a user (no authentication middleware) is authorized as
+    # the anonymous user, not a 500 (AttributeError).
+    anonymous = access.build_policy([access.policy_for_unauthenticated()], [])
+
+    assert access.policy_for(request_).to_json() == anonymous.to_json()
+    assert not access.may_act_on(
+        request_, Permission("http.GET", EXAMPLE), object(), []
+    )

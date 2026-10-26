@@ -109,29 +109,38 @@ def policy_for(request):
     saving an update are not affected by changes the update itself made to the
     user's role assignments (`RoleAssignment`).
     """
+    user = request_user(request)
     cached = getattr(request, _POLICY_CACHE_ATTR, None)
-    if cached is not None and cached[0] is request.user:
+    if cached is not None and cached[0] is user:
         return cached[1]
     effective_policy = _build_policy_for(request)
     try:
-        setattr(request, _POLICY_CACHE_ATTR, (request.user, effective_policy))
+        setattr(request, _POLICY_CACHE_ATTR, (user, effective_policy))
     except AttributeError:
         pass
     return effective_policy
 
 
+def request_user(request):
+    """`request.user`, or ``None`` when the request has none (e.g. an API mounted
+    without Django's authentication middleware): a ``None`` user is the anonymous
+    user to every check."""
+    return getattr(request, "user", None)
+
+
 def _build_policy_for(request):
-    if request.user.is_superuser:
-        return ALLOWED
-    if request.user is None or request.user.is_anonymous:
+    user = request_user(request)
+    if user is None or user.is_anonymous:
         return build_policy([policy_for_unauthenticated()], [])
+    if user.is_superuser:
+        return ALLOWED
     defaults = [policy_for_authenticated()]
-    if request.user.is_staff:
+    if user.is_staff:
         defaults.append(policy_for_staff())
     # In role order (then assignment order), not the database's unspecified one:
     # so the same roles reach each context in the same order, and are merged once.
     role_assignments = (
-        RoleAssignment.objects.filter(user=request.user)
+        RoleAssignment.objects.filter(user=user)
         .order_by("role_id", "pk")
         .prefetch_related("role")
     )
@@ -243,7 +252,8 @@ def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) ->
     """True if `permission` is allowed on `obj` in any of `contexts`. An object with
     no contexts is granted by no role; only superusers may act on it."""
     if not contexts:
-        return bool(request.user.is_superuser)
+        user = request_user(request)
+        return bool(user is not None and user.is_superuser)
     return any(may_act_in(request, permission, c, obj) for c in contexts)
 
 

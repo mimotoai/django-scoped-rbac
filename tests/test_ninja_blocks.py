@@ -778,3 +778,22 @@ def test_resolve_user_checks_csrf_only_for_the_session_user(user, monkeypatch):
     hooked.user = AnonymousUser()
     resolve_user(hooked)
     assert hooked.user == user
+
+
+def test_a_request_without_a_user_is_the_anonymous_user():
+    # An API mounted without Django's authentication middleware, no auth and no
+    # NINJA_USER hook: the request has no `user` at all. It is the anonymous
+    # user's request (the test settings let it read objects in ""), and a
+    # denial is the anonymous user's 401, not a 500.
+    from django.urls import resolve
+
+    readable = make("anyone", "")
+    for path_, status in ((item_url(readable), 200), ("/blocks/examples", 401)):
+        request = RequestFactory().get(path_)
+        assert not hasattr(request, "user")
+
+        match = resolve(path_)
+        response = match.func(request, *match.args, **match.kwargs)
+
+        assert response.status_code == status, response.content
+    assert_problem(response, 401, "not_authenticated", "Unauthorized")
