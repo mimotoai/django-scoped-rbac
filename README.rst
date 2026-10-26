@@ -110,9 +110,10 @@ Upgrading from 0.10
 
 * Install the DRF extra: ``django-scoped-rbac[drf]`` (DRF is optional now). The
   ``[ninja]`` extra needs django-ninja 1.7.x; both need scrudful 0.7.
-* ninja: a list operation of your own passes ``list_check(iri, queryset)`` as
-  ``scrudful_list(before=...)`` and returns ``checked_list(request)``, so it checks
-  before its ``page`` / ``page_size`` (``crud_router`` does this for you).
+* ninja: a list operation of your own passes ``scrudful_list(**list_check(iri,
+  queryset))`` and returns ``checked_list(request)``, so it checks before the
+  throttles and filters after them, before its ``page`` / ``page_size``, as DRF
+  does (``crud_router`` does this for you).
 * Include ``scoped_rbac.semantic_urls`` once in the URLconf. Without it the system
   check ``scoped_rbac.E002`` fails, which stops ``manage.py`` commands.
 * Set ``REST_FRAMEWORK["EXCEPTION_HANDLER"] = "scoped_rbac.rest.exception_handler"``

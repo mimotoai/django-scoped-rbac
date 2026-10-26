@@ -189,11 +189,12 @@ forbidden context), rolling back on failure. Handlers must be ``def``, not
 ``async def``.
 
 ninja validates a list operation's ``page`` and ``page_size`` (``scrudful_list``'s
-query parameters) before the handler runs, while DRF checks the permission and
-filters the list (``CONDITIONAL_LIST_MAX_ROWS``) first. To answer in DRF's order, a
-list operation of your own passes ``list_check(iri, queryset)`` as
-``scrudful_list``'s ``before`` (scrudful 0.7; ``crud_router`` does), and returns
-``checked_list(request)``, the rows it authorized:
+query parameters) before the handler runs, and runs its throttles before that, while
+DRF checks the permission, then throttles, then filters the list
+(``CONDITIONAL_LIST_MAX_ROWS``) and only then paginates. To answer in DRF's order, a
+list operation of your own passes the hooks of ``list_check(iri, queryset)`` to
+``scrudful_list`` (scrudful 0.7.1; ``crud_router`` does), and returns
+``checked_list(request)``, the rows they authorized:
 
 .. code-block:: python
 
@@ -202,23 +203,36 @@ list operation of your own passes ``list_check(iri, queryset)`` as
    @router.api_operation(["GET", "HEAD"], "/", response=list[ProjectOut])
    @scrudful_list(
        href_func=href,
-       before=list_check(IRI, Project.objects.order_by("pk")),
+       **list_check(IRI, Project.objects.order_by("pk")),
    )
    def list_projects(request):
        return checked_list(request)
 
-scrudful calls ``before`` after ninja's authentication and before its throttles and
-any parameter validation, so a bad ``page`` is answered with the 401, 403 or
-``conditional_list_too_large`` the check raises, if it raises one, and a refused
-request uses none of a throttle's quota. ``list_check`` runs ``authorized_list``
-once a request and keeps its result for ``checked_list``, which raises
-``RuntimeError`` when no ``list_check`` ran for the request (nothing is listed
-unchecked). ``queryset`` may also be a callable ``(request, **path_params)``,
-given the path parameters as the URL has them (strings, not yet validated). Its
-errors are ``AccessError`` subclasses, which ``install_error_handlers`` answers.
-scrudful verifies ``before=`` against ninja 1.7.0 and 1.7.1 (``ConfigError`` at
-startup on a ninja whose per-operation checks differ), which is why the
-``[ninja]`` extra pins ``django-ninja>=1.7,<1.8``.
+``list_check`` returns ``{"before": ..., "after_throttles": ...}``, and both front
+ends then answer a list in this order:
+
+1. authentication;
+2. ``before``: the request-level check (401 for the anonymous user, else 403), as
+   DRF's ``IsAuthorized``. A request it refuses uses none of a throttle's quota;
+3. the throttles (429);
+4. ``after_throttles``: ``authorized_list``, the per-object filter, whose
+   ``CONDITIONAL_LIST_MAX_ROWS`` limit is a 400 ``conditional_list_too_large``. A
+   request it refuses has used its throttle quota (as in DRF), and a throttled
+   request evaluates no condition;
+5. the ``page`` and ``page_size`` parameters, then the handler.
+
+``after_throttles`` filters once a request and keeps the result for
+``checked_list``, which raises ``RuntimeError`` when it did not run for the request
+(nothing is listed unchecked); it also makes the request-level check again (the
+policy is cached per request), so it never lists for a request that was not
+checked. An operation with a ``before`` of its own calls ``list_check``'s from it.
+``queryset`` may also be a callable ``(request, **path_params)``, given the path
+parameters as the URL has them (strings, not yet validated). The hooks are
+synchronous; an ``async def`` list operation may use them too (scrudful runs them
+in a thread, and pages ``checked_list``'s queryset off the event loop). Their errors are ``AccessError`` subclasses, which
+``install_error_handlers`` answers. scrudful verifies its hooks against ninja 1.7.0
+and 1.7.1 (``ConfigError`` at startup on a ninja whose per-operation checks
+differ), which is why the ``[ninja]`` extra pins ``django-ninja>=1.7,<1.8``.
 
 Resolving the user
 ==================

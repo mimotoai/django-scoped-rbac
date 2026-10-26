@@ -32,13 +32,16 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   outright or raise it.
 
 * ``scoped_rbac.ninja.list_check(iri, queryset)`` and ``checked_list(request)``:
-  ``list_check`` is the ``before`` of a list operation
-  (``scrudful_list(before=list_check(...))``, scrudful 0.7), which makes a list's
-  request-level check and its per-object filter (with the conditional-list limit)
-  after authentication and before ninja's throttles and its ``page`` /
-  ``page_size`` errors, as DRF orders them; the operation returns
-  ``checked_list(request)``, the rows it authorized (``RuntimeError`` without
-  one). ``crud_router``'s list uses them; an adopter's own list operation needs
+  ``list_check`` gives a list operation its two hooks
+  (``scrudful_list(**list_check(...))``, scrudful 0.7.1): ``before``, the
+  request-level check, after authentication and before ninja's throttles, and
+  ``after_throttles``, the per-object filter (with the conditional-list limit),
+  after the throttles and before the ``page`` / ``page_size`` errors. That is
+  DRF's order in both front ends: authentication, the check, the throttles, the
+  filter and its limit, the parameters. A request the check refuses uses no
+  throttle quota; one the limit refuses does, and a throttled request evaluates
+  no condition. The operation returns ``checked_list(request)``, the rows
+  ``after_throttles`` authorized (``RuntimeError`` when it did not run). ``crud_router``'s list uses them; an adopter's own list operation needs
   them to answer as DRF. They replace ``authorize_before_parameters``, a run
   decorator for ninja's ``decorate_view`` added earlier on this release's
   branch, which needed ``install_error_handlers`` and is removed.
@@ -288,8 +291,9 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * **Breaking:** DRF is now an optional extra: install
   ``django-scoped-rbac[drf]``. A ``ninja`` extra is added; ``scrudful`` is pinned
   to 0.7 (``>=0.7,<0.8``). The ``ninja`` extra pins ``django-ninja>=1.7,<1.8``:
-  ``install_error_handlers`` relies on ninja internals, and scrudful 0.7's
-  ``scrudful_list(before=...)``, which ``crud_router`` uses, is verified on ninja
+  ``install_error_handlers`` relies on ninja internals, and scrudful's
+  ``scrudful_list(before=..., after_throttles=...)`` hooks, which
+  ``crud_router`` uses, are verified on ninja
   1.7.0 and 1.7.1 only (scrudful raises ``ConfigError`` at startup on a ninja
   whose per-operation checks differ).
 
@@ -483,10 +487,17 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * A ninja list answered a bad ``page`` or ``page_size`` (400, or 422 with uniform
   errors off) before its request-level check and the conditional-list limit;
   DRF answers 401 / 403 / ``conditional_list_too_large`` first. ``crud_router``'s
-  list now answers in DRF's order (see ``list_check``), and ninja's throttles
-  now come after a list's check too, as DRF's do; a refused request uses none of
-  a throttle's quota. A ``crud_router`` list works through ninja's
-  ``TestClient(router)`` (without ``install_error_handlers``).
+  list now answers in DRF's order (see ``list_check``): authentication, the
+  request-level check, ninja's throttles, the per-object filter and its
+  conditional-list limit, then the parameters. A request the check refuses uses
+  none of a throttle's quota; a throttled request is a 429 before any condition
+  is evaluated, however large its list. A ``crud_router`` list works through
+  ninja's ``TestClient(router)`` (without ``install_error_handlers``).
+
+* A ninja 429 said ``"Too many requests."``; it now says what DRF's says
+  (``"Request was throttled."``, then ``"Expected available in N seconds."``
+  when the throttle gives a wait), so both front ends answer a throttled
+  request with the same problem.
 
 * A ninja PUT (or POST) whose body had no ``Content-Length`` (a chunked body) was
   authorized against its content but validated and saved as ``{}``.
