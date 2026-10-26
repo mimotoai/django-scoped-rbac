@@ -3,7 +3,7 @@
 Django / DRF app for role-based access control where roles are assigned *within* an
 access-control context (e.g. "editor in project A"), with optional CEL conditions on
 permissions. Import package: `scoped_rbac` (in `src/`). Python ≥3.11, Django 5.2 LTS.
-Serves Semantic HTTP 0.1 (via scrudful 0.6) from two front ends, DRF (`[drf]` extra)
+Serves Semantic HTTP 0.1 (via scrudful 0.7) from two front ends, DRF (`[drf]` extra)
 and django-ninja (`[ninja]` extra), with identical answers; design in
 `docs/superpowers/specs/2026-10-25-semantic-http-drf-ninja-design.md`.
 
@@ -49,8 +49,9 @@ A PostToolUse hook ruff-formats Python files after each edit.
   `semantic_urls.py` (plain Django views serving them; must be included once).
 - `checks.py` — `scoped_rbac.E001` (resource served by both front ends needs an
   explicit schema) and `E002` (`semantic_urls` not in the URLconf).
-- `ninja/` — `blocks.py` (`rbac_load`, `authorized_list`, `save_checked`,
-  `install_error_handlers`, `resolve_user`/`NINJA_USER`), `crud.py` (`crud_router`),
+- `ninja/` — `blocks.py` (`rbac_load`, `authorized_list`, `list_check`/`checked_list`
+  (a list's `scrudful_list(before=...)`), `save_checked`, `install_error_handlers`,
+  `resolve_user`/`NINJA_USER`), `crud.py` (`crud_router`),
   `schemas.py` and `api.py` (scoped-rbac's own endpoints). Call
   `install_error_handlers` before the API's routers are bound. A session user's
   unsafe requests are CSRF-checked unless a `NINJA_USER` hook returns the session

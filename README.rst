@@ -108,7 +108,11 @@ Upgrading from 0.10
 
 0.11 is a breaking release. Check each item (``CHANGELOG.rst`` has the details):
 
-* Install the DRF extra: ``django-scoped-rbac[drf]`` (DRF is optional now).
+* Install the DRF extra: ``django-scoped-rbac[drf]`` (DRF is optional now). The
+  ``[ninja]`` extra needs django-ninja 1.7.x; both need scrudful 0.7.
+* ninja: a list operation of your own passes ``list_check(iri, queryset)`` as
+  ``scrudful_list(before=...)`` and returns ``checked_list(request)``, so it checks
+  before its ``page`` / ``page_size`` (``crud_router`` does this for you).
 * Include ``scoped_rbac.semantic_urls`` once in the URLconf. Without it the system
   check ``scoped_rbac.E002`` fails, which stops ``manage.py`` commands.
 * Set ``REST_FRAMEWORK["EXCEPTION_HANDLER"] = "scoped_rbac.rest.exception_handler"``

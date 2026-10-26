@@ -571,7 +571,8 @@ def install_error_handlers(api: NinjaAPI) -> None:
     Either way, `api`'s JSON is then sent as DRF sends it (when `api` uses
     ninja's ``JSONRenderer`` without ``json_dumps_params`` of its own): as
     ``application/json`` without ninja's ``charset`` parameter (JSON defines
-    none), and written as DRF's ``JSONRenderer`` writes it by default
+    none; the ``charset=utf-8`` scrudful gives its own responses and the
+    problem details is dropped too, see :func:`_without_charset`), and written as DRF's ``JSONRenderer`` writes it by default
     (``COMPACT_JSON``, ``UNICODE_JSON`` and ``STRICT_JSON`` on): compact, UTF-8
     text rather than ``\\u`` escapes, ``NaN`` and the infinities rejected, and
     U+2028 / U+2029 escaped.

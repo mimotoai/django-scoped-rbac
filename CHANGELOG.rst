@@ -9,7 +9,7 @@ v0.11.1
 
 Semantic HTTP release. The branch carries version 0.11.0; CI's publish job bumps
 the patch version, so 0.11.1 is the first release published with these changes.
-scoped-rbac now serves Semantic HTTP 0.1 through scrudful 0.6 from two first-class
+scoped-rbac now serves Semantic HTTP 0.1 through scrudful 0.7 from two first-class
 front ends, Django REST framework and django-ninja, which answer the same request the
 same way; see the design document
 ``docs/superpowers/specs/2026-10-25-semantic-http-drf-ninja-design.md`` and the new
@@ -31,11 +31,17 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   contexts before any other filter of the list: for large contexts, grant the list
   outright or raise it.
 
-* ``scoped_rbac.ninja.authorize_before_parameters(check)``: a run decorator (for
-  ninja's ``decorate_view``) that decides a list's request-level check and the
-  conditional-list limit before ninja's ``page`` / ``page_size`` errors, as DRF
-  orders them. ``crud_router``'s list uses it; an adopter's own list operation
-  needs it to answer as DRF.
+* ``scoped_rbac.ninja.list_check(iri, queryset)`` and ``checked_list(request)``:
+  ``list_check`` is the ``before`` of a list operation
+  (``scrudful_list(before=list_check(...))``, scrudful 0.7), which makes a list's
+  request-level check and its per-object filter (with the conditional-list limit)
+  after authentication and before ninja's throttles and its ``page`` /
+  ``page_size`` errors, as DRF orders them; the operation returns
+  ``checked_list(request)``, the rows it authorized (``RuntimeError`` without
+  one). ``crud_router``'s list uses them; an adopter's own list operation needs
+  them to answer as DRF. They replace ``authorize_before_parameters``, a run
+  decorator for ninja's ``decorate_view`` added earlier on this release's
+  branch, which needed ``install_error_handlers`` and is removed.
 
 * The list documents (``"<iri>.list"``) of a resource that registers none are
   derived from the item's: the list envelope's schema when the item has a schema
@@ -281,9 +287,13 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 * **Breaking:** DRF is now an optional extra: install
   ``django-scoped-rbac[drf]``. A ``ninja`` extra is added; ``scrudful`` is pinned
-  to 0.6.
+  to 0.7 (``>=0.7,<0.8``). The ``ninja`` extra pins ``django-ninja>=1.7,<1.8``:
+  ``install_error_handlers`` relies on ninja internals, and scrudful 0.7's
+  ``scrudful_list(before=...)``, which ``crud_router`` uses, is verified on ninja
+  1.7.0 and 1.7.1 only (scrudful raises ``ConfigError`` at startup on a ninja
+  whose per-operation checks differ).
 
-* **Breaking:** under scrudful 0.6, conditional writes require preconditions: a
+* **Breaking:** under scrudful 0.6 (and 0.7), conditional writes require preconditions: a
   ``PATCH`` (like ``PUT``) on a Role endpoint now returns 428 unless it sends
   ``If-Match`` or ``If-Unmodified-Since``. ETag values changed: they no longer
   have the scrudful version appended, so previously issued ETags now fail with 412
@@ -359,7 +369,7 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   and the post-save re-check (moving an object into a context the user may not
   write).
 
-* **Breaking:** the DRF front end serves Semantic HTTP 0.1 through scrudful 0.6.
+* **Breaking:** the DRF front end serves Semantic HTTP 0.1 through scrudful 0.7.
   Every ``AccessControlledModelViewSet`` subclass is decorated with
   ``scrudful_viewset`` when it is created, with a ``Meta`` that a ``Meta`` on the
   subclass can override (``AccessControlledModelViewSet.scrudful_meta``):
@@ -413,7 +423,21 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * ``page`` and ``page_size`` are read alike by both front ends: DRF's
   ``RbacPagination`` used ``int()`` (``"1.0"`` was a 400 on DRF and page 1 on
   ninja, ``"٣"`` page 3 on DRF and a 400 on ninja); it now reads them as pydantic's
-  lax ints, which ninja's parameters are.
+  lax ints, which ninja's parameters are. scrudful 0.7's ``ScrudfulPagination``
+  does this (and names both bad parameters in one 400); ``RbacPagination`` is
+  now that class with scoped-rbac's settings. A subclass should override
+  ``_parse_parameter``, not ``_integer``: with ``_integer`` overridden, the 400
+  names the first bad parameter only.
+
+* ninja's ``OPTIONS`` bodies and scrudful's own 400, 412 and 428 bodies are
+  written by the API's renderer (scrudful 0.7), so they are the bytes DRF sends.
+  scrudful 0.7 labels them, and the error entity's responses, with the
+  renderer's ``charset``; ``install_error_handlers`` drops a lone
+  ``charset=utf-8`` from a JSON ``Content-Type`` (from its exception handlers'
+  answers and from its URL patterns' responses), as it already did for ninja's
+  own responses, so both front ends send ``application/json`` and
+  ``application/problem+json`` without a ``charset`` (JSON defines none,
+  RFC 8259).
 
 * ninja's 401s now send the ``WWW-Authenticate`` challenge DRF sends for the same
   configuration: the operation's first auth object's ``www_authenticate``, or
@@ -426,10 +450,6 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   now ``ImproperlyConfigured``. ``SCOPED_RBAC`` changes (``override_settings``)
   are now picked up: the resolved settings are reset. ``scoped_rbac.E003`` also
   reports settings that cannot be imported.
-
-* ``authorize_before_parameters`` runs its check at most once a request, and a
-  request to an operation using it raises ``ImproperlyConfigured`` when the API
-  lacks ``install_error_handlers`` (it did nothing).
 
 * The documented ``ResourceCondition`` form, an object in a list two levels down
   mapping resource types to a condition (e.g. the settings default
@@ -463,7 +483,10 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * A ninja list answered a bad ``page`` or ``page_size`` (400, or 422 with uniform
   errors off) before its request-level check and the conditional-list limit;
   DRF answers 401 / 403 / ``conditional_list_too_large`` first. ``crud_router``'s
-  list now answers in DRF's order (see ``authorize_before_parameters``).
+  list now answers in DRF's order (see ``list_check``), and ninja's throttles
+  now come after a list's check too, as DRF's do; a refused request uses none of
+  a throttle's quota. A ``crud_router`` list works through ninja's
+  ``TestClient(router)`` (without ``install_error_handlers``).
 
 * A ninja PUT (or POST) whose body had no ``Content-Length`` (a chunked body) was
   authorized against its content but validated and saved as ``{}``.

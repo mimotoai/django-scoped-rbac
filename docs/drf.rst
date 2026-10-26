@@ -183,6 +183,13 @@ Validators
    ``access.object_contexts``: the model's ``rbac_contexts``, else ``[rbac_context]``).
    Subclass ``IsAuthorized`` and set it in ``permission_classes``.
 
+Pagination
+   ``pagination_class`` (default ``rest.RbacPagination``: scrudful 0.7's
+   ``ScrudfulPagination`` with ``page_size`` 100, at most 1000). It reads ``page`` and
+   ``page_size`` as the ninja front end does (pydantic's lax ``int``) and names every
+   bad one in a 400. To read them otherwise, override ``_parse_parameter`` in a
+   subclass, not ``_integer`` (the 400 would then name the first bad one only).
+
 Error entity
    ``Meta.error`` / ``Meta.list_error`` and ``Meta.error_body_func`` /
    ``Meta.list_error_body_func``: the problem details entity (default
