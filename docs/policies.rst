@@ -356,12 +356,16 @@ Writes: contexts and conditions
 
 A PUT or POST is checked twice, on both front ends:
 
-#. **Before the save**, at the request level, in the contexts the body names
-   (``access.body_contexts``): its ``rbac_context`` (``""`` when it has none) and
-   each value of its ``rbac_contexts``. **Any one** of them allowed suffices. A
-   repeated (list) ``rbac_context``, such as a form field given more than once,
-   needs **each** of its values: the object has one ``rbac_context``, which may be
-   any of them. The resource conditions read is the request body.
+#. **Before the save**, at the request level, in the contexts the body writes. By
+   default (``access.body_contexts``) that is the column it writes, its
+   ``rbac_context`` (``""`` when it has none); a repeated (list) ``rbac_context``,
+   such as a form field given more than once, needs **each** of its values (the
+   object has one ``rbac_context``, which may be any of them). A body's
+   ``rbac_contexts`` is not among them. This is all that ``rbac_load`` alone (an
+   operation without ``save_checked``) guarantees: the object is written only in a
+   column the user may write. A model that writes several contexts names them in a
+   ``contexts_from`` of its own (below), where **any one** allowed suffices. The
+   resource conditions read is the request body.
 #. **After the save**, in the contexts the object actually ends up in, in the same
    transaction (a denial rolls the write back): after an update, the method must
    be allowed in any one of the saved object's contexts (``contexts_for``) and, if
@@ -372,6 +376,30 @@ A PUT or POST is checked twice, on both front ends:
    not checked). An unsafe write needs the permission where the object lands.
    The resource conditions read is the **saved object**: its
    ``to_cel()``, or ``cel_resource(request)`` where defined.
+
+An object whose contexts are empty (e.g. a tagged object created without tags) is
+granted by no role: after the save it is denied to everyone but a superuser.
+
+A model with a writable multi-context field passes the contexts a body writes
+through ``contexts_from``, so that any one of them allowed passes the request-level
+check (the post-save check then reads the contexts the object ends up in):
+
+.. code-block:: python
+
+   def contexts_from(body):
+       contexts = body.get("rbac_contexts") or []
+       return [body.get("rbac_context", ""), *contexts]
+
+   # DRF: a classmethod of the viewset's serializer class
+   class ProjectSerializer(serializers.ModelSerializer):
+       @classmethod
+       def contexts_from(cls, body):
+           return contexts_from(body)
+
+   # ninja: the item and create operations' building blocks
+   load_project = rbac_load(Project, IRI, contexts_from=contexts_from)
+   check = item_check(IRI, contexts_from=contexts_from)
+   router = crud_router(..., contexts_from=contexts_from)
 
 **Multi-context objects: any one context suffices.** An object in several contexts
 (``rbac_contexts``, or a ``contexts_for`` of your own) may be written by a user who

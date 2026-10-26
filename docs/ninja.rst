@@ -177,11 +177,12 @@ Queryset
    ``queryset``: a row it leaves out is a 404, identical to a missing one.
 
 ``contexts_from``, ``contexts_for``
-   ``contexts_from=`` takes the raw body and gives the contexts it names, any one
-   of which allowed suffices (default ``access.body_contexts``: its
-   ``rbac_context``, ``""`` when absent, and each value of its ``rbac_contexts``;
-   a repeated ``rbac_context`` needs each of its values; see
-   :ref:`writes-contexts-and-conditions`); ``contexts_for=`` takes
+   ``contexts_from=`` takes the raw body and gives the contexts it writes, any one
+   of which allowed suffices (default ``access.body_contexts``: the column it
+   writes, its ``rbac_context``, ``""`` when absent, a repeated one needing each
+   of its values; not its ``rbac_contexts``: name a writable multi-context field
+   in a ``contexts_from`` of your own, see :ref:`writes-contexts-and-conditions`);
+   ``contexts_for=`` takes
    an object and gives its contexts (default ``access.object_contexts``), any one
    of which suffices for the post-save check of a create or an update.
 
@@ -220,9 +221,10 @@ read, with the parser ``install_error_handlers`` sets:
   whatever its ``Content-Length`` (under ASGI Django builds ``request.POST`` from
   the whole body). A field given more than once is the list of every value, and
   every value is authorized: a repeated ``rbac_context`` (which a single-valued
-  ``Form`` parameter reads one value of) needs each of its values, the contexts of
-  an ``rbac_contexts`` list are alternatives (``save_checked`` then checks where the
-  object lands), and a condition reads the field as
+  ``Form`` parameter reads one value of) needs each of its values, an
+  ``rbac_contexts`` list counts only through a ``contexts_from`` that names it
+  (any one of its contexts then; ``save_checked`` checks where the object lands),
+  and a condition reads the field as
   that list (so ``name == 'x'`` is false for ``name=x&name=x``). A single-valued
   field is thus checked against a superset of what it reads (it may be denied
   more, never allowed more). A JSON body parameter in a multipart form is a 415.

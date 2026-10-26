@@ -233,15 +233,17 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
-* **Behaviour change (both front ends):** the contexts a PUT's or POST's body
-  names for the request-level check (``IsAuthorized.contexts_from`` without a
-  serializer ``contexts_from``, and the ninja ``default_contexts_from``) are
-  ``scoped_rbac.access.body_contexts(content)``: its ``rbac_context`` (``""``
-  when absent) and, new, each value of its ``rbac_contexts``; any one allowed
-  suffices, as for multi-context objects (see *Writes: contexts and
-  conditions* in the policies documentation for why). A repeated (list)
+* The default contexts of a PUT's or POST's request-level check
+  (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
+  the ninja ``default_contexts_from``) are one shared implementation,
+  ``scoped_rbac.access.body_contexts(content)``: the column the body writes,
+  its ``rbac_context`` (``""`` when absent), as before. New: a repeated (list)
   ``rbac_context``, e.g. a form field given more than once, needs each of its
-  values: the object's one ``rbac_context`` may be any of them.
+  values (the object's one ``rbac_context`` may be any of them). A body's
+  ``rbac_contexts`` is not among them: a model with a writable multi-context
+  field names its contexts in a ``contexts_from`` of its own, where any one
+  allowed suffices (see *Writes: contexts and conditions* in the policies
+  documentation).
 
 * **Behaviour change (both front ends):** a create is checked after the save
   as an update is, in the same transaction (403 and rolled back on denial):
@@ -256,7 +258,9 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   contexts** (e.g. from a parent, through an annotation of the view's
   queryset) now need the create permission there too: a create a grant in the
   body's context alone used to allow is now a 403. A model without contexts
-  (no ``rbac_context`` or ``rbac_contexts``, e.g. ``User``) is not checked.
+  (no ``rbac_context`` or ``rbac_contexts``, e.g. ``User``) is not checked; one
+  whose contexts are empty (e.g. a tagged object created without tags) is
+  denied to everyone but a superuser.
 
 * Conditional grants must hold for the saved object too (the post-save checks
   evaluate them on it). ``RoleAssignment.cel_resource(request)`` gives

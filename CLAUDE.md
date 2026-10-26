@@ -38,9 +38,10 @@ A PostToolUse hook ruff-formats Python files after each edit.
 - `access.py` — framework-neutral authorization core (no web framework imports):
   `policy_for`, the `AccessError` family, `authorize_request`/`authorized_list`/
   `authorized_object`, `SaveCheck`, `scope_by_context`, `body_contexts`. Both
-  front ends call it, in the same order of checks. Writes: any one context the
-  body names passes the request check (a repeated `rbac_context` needs each
-  value); after the save, a create or an update needs any one of the object's
+  front ends call it, in the same order of checks. Writes: the request check is
+  in the written column, `rbac_context` (each value of a repeated one), unless a
+  `contexts_from` names more (any one then); after the save, a create or an
+  update needs any one of the object's
   `contexts_for` (multi-context: any one suffices, by owner decision,
   docs/policies.rst; an update also its new `rbac_context`; objects without
   contexts, e.g. User, skipped); conditions then read the saved object
