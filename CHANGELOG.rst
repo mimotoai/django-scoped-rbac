@@ -178,6 +178,23 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
+* **Breaking:** ``AccessControlledModelViewSet`` and ``UserRbacPolicyView`` answer
+  JSON whatever the request asks for, as the ninja front end: their
+  ``renderer_classes`` is ``[JSONRenderer]`` and their ``content_negotiation_class``
+  the new ``scoped_rbac.rest.JSONOnlyNegotiation``, which ignores ``Accept`` and
+  ``?format=``, never answers 406 and picks the view's first JSON renderer (a
+  format-suffix URL still selects as DRF does). DRF's browsable API is off on
+  these views by default (``Accept: text/html`` and ``?format=api`` get JSON); set
+  both attributes on a subclass to bring it back. The URLs in responses
+  (``url``, ``role``, ``Location``, ``href``) no longer carry the ``?format=``
+  DRF copied from the request (``serializers.resource_reverse``).
+
+* ``django-ninja`` is pinned to 1.7.x in the ``ninja`` extra (and so in the dev
+  group): ``install_error_handlers`` relies on ninja internals, so each minor
+  release is vetted before the pin moves.
+
+* The package description mentions the django-ninja front end and Semantic HTTP.
+
 * **Breaking:** ``AccessControlledModelViewSet`` accepts JSON request bodies
   only (``parser_classes = [JSONParser]``): a form, multipart or other body is a
   415 ``unsupported_media_type``, as on the ninja front end (set
@@ -319,6 +336,19 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   removed (``delete`` made DRF list DELETE as allowed on list routes).
 
 **Fixed:**
+
+* ``crud_router`` without ``queryset`` listed the default manager's rows but
+  looked up detail requests through the base manager, so GET, PUT, PATCH and
+  DELETE reached rows the default manager hides (a soft delete, say). The
+  default manager's queryset is now listed, looked up and read back alike, as
+  DRF's ``queryset``: a hidden row is a 404 identical to a missing one in both
+  front ends. ``rbac_load``'s second call after a ``save_checked`` write (for the
+  validators) now returns ``None`` when the write moved the object out of reach,
+  so the committed write is answered without validators, as DRF answers it, not
+  with a 404.
+
+* ``ruff`` skips the planning documents in ``docs/superpowers``, whose Python
+  code blocks failed CI's repository-wide ``ruff format --check``.
 
 * A POST or PUT whose body gives an ``rbac_context`` that is a JSON object or
   list failed with a 500 (``TypeError: unhashable type``) in the request-level

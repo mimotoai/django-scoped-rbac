@@ -9,7 +9,7 @@ import scoped_rbac.urls
 from scoped_rbac.ninja import install_error_handlers
 from scoped_rbac.rest import UserViewSet
 
-from . import rest, worked_example, writable_pk_example
+from . import rest, undeleted_example, worked_example, writable_pk_example
 
 router = scoped_rbac.urls.OpenRouter()
 router.register(r"users", UserViewSet)
@@ -38,6 +38,8 @@ example_router.register(
 example_router.register(
     r"example-uuid-pk-models", writable_pk_example.WritablePkViewSet
 )
+# A default manager that hides rows (the parity suite's hidden rows).
+example_router.register(r"example-undeleted-models", undeleted_example.UndeletedViewSet)
 
 # The DRF mount of the conformance suite. Its namespace makes DRF's
 # NamespaceVersioning (the test settings' DEFAULT_VERSIONING_CLASS) reverse the
@@ -59,6 +61,9 @@ ninja_api.add_router(
 )
 ninja_api.add_router(
     "example/example-uuid-pk-models/", writable_pk_example.ninja_router()
+)
+ninja_api.add_router(
+    "example/example-undeleted-models/", undeleted_example.ninja_router()
 )
 install_error_handlers(ninja_api)
 

@@ -25,7 +25,11 @@ from django.utils.http import http_date, quote_etag
 from scoped_rbac.models import Role, RoleAssignment
 
 from ..helpers import RA, ROLE, assign, grant, make_role
-from ..models import ExampleAccessControlledModel, ExampleUuidPkModel
+from ..models import (
+    ExampleAccessControlledModel,
+    ExampleUndeletedModel,
+    ExampleUuidPkModel,
+)
 from ..worked_example import example_etag, example_modified
 
 EXAMPLE = ExampleAccessControlledModel.resource_type.iri
@@ -585,6 +589,86 @@ for method, path in (
     )
 
 
+# Accept and ?format= (P3-18): both answer JSON whatever the request asks for,
+# never a 406 and never DRF's browsable API, on successes and errors alike.
+
+ACCEPTS = {
+    "ld-json": "application/ld+json",
+    "problem-json": "application/problem+json",
+    "xml": "application/xml",
+    "html": "text/html",
+    "any": "*/*",
+    "html-browser": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+}
+for label, accept in ACCEPTS.items():
+    for target, method, path, setup, body, headers in (
+        ("role-get", "GET", ROLES + "{role}/", world(A=READ), None, None),
+        ("role-get-hidden", "GET", ROLES + "{role_b}/", world(A=READ), None, None),
+        (
+            "role-get-missing",
+            "GET",
+            ROLES + "{missing_role}/",
+            world(A=READ),
+            None,
+            None,
+        ),
+        ("role-head", "HEAD", ROLES + "{role}/", world(A=READ), None, None),
+        ("role-list", "GET", ROLES, world(A=READ), None, None),
+        ("role-get-anonymous", "GET", ROLES + "{role}/", world(), None, None),
+        (
+            "role-patch",
+            "PATCH",
+            ROLES + "{role}/",
+            world(A=EDIT),
+            {"definition": {}},
+            "role",
+        ),
+        (
+            "role-create",
+            "POST",
+            ROLES,
+            world(A=EDIT),
+            {"rbac_context": "A", "definition": {}},
+            None,
+        ),
+        ("role-create-400", "POST", ROLES, world(A=EDIT), {"rbac_context": "A"}, None),
+        ("example-get", "GET", EXAMPLES + "{example}/", world(A=READ), None, None),
+        ("policy-get", "GET", POLICY, world(A=READ), None, None),
+    ):
+
+        def accept_headers(n, accept=accept, row=headers):
+            sent = {"Accept": accept}
+            if row is not None:
+                sent["If-Match"] = n[f"{row}_etag"]
+            return sent
+
+        case(
+            f"accept-{label}-{target}",
+            setup,
+            method,
+            path,
+            body,
+            accept_headers,
+            who="anonymous" if target.endswith("-anonymous") else "user",
+        )
+for fmt in ("api", "json", "xml", "html"):
+    for target, path, setup in (
+        ("role-get", ROLES + "{role}/", world(A=READ)),
+        ("role-get-hidden", ROLES + "{role_b}/", world(A=READ)),
+        ("role-get-missing", ROLES + "{missing_role}/", world(A=READ)),
+        ("role-list", ROLES, world(A=READ)),
+        ("policy-get", POLICY, world(A=READ)),
+    ):
+        case(f"format-{fmt}-{target}", setup, "GET", f"{path}?format={fmt}")
+    # A page's next and previous links keep the request's query, ?format= too.
+    case(
+        f"format-{fmt}-role-list-page-2",
+        world(A=READ),
+        "GET",
+        f"{ROLES}?page=2&page_size=2&format={fmt}",
+    )
+
+
 # The policy endpoint
 
 case("policy-get", world(A=READ, B=everywhere("http.PUT")), "GET", POLICY)
@@ -1052,12 +1136,66 @@ case("pk-create-with-pk", _pk_world, "POST", PKS, {"id": FRESH, "rbac_context": 
 case("pk-create-without-pk", _pk_world, "POST", PKS, {"rbac_context": "A"})
 
 
+# A default manager that hides rows (tests/undeleted_example.py): a row it hides
+# is missing to the detail requests (404, as a missing one) as to the list.
+
+UNDELETED = "example/example-undeleted-models/"
+UNDELETED_IRI = ExampleUndeletedModel.resource_type.iri
+KEPT = "00000000-0000-4000-8000-000000000011"
+DELETED = "00000000-0000-4000-8000-000000000012"
+NO_ROW = "00000000-0000-4000-8000-000000000013"
+
+
+def _undeleted_world(user):
+    grant(user, everywhere(*METHODS, types=[UNDELETED_IRI]), "A")
+    ExampleUndeletedModel.objects.create(id=KEPT, name="kept", rbac_context="A")
+    ExampleUndeletedModel.objects.create(id=DELETED, name="deleted", rbac_context="A")
+    return {}
+
+
+case("undeleted-list", _undeleted_world, "GET", UNDELETED)
+case("undeleted-get", _undeleted_world, "GET", f"{UNDELETED}{KEPT}/")
+for method, body in (
+    ("GET", None),
+    ("HEAD", None),
+    ("PUT", {"name": "x", "rbac_context": "A"}),
+    ("PATCH", {"name": "x"}),
+    ("DELETE", None),
+):
+    m = method.lower()
+    for kind, pk in (("hidden", DELETED), ("missing", NO_ROW)):
+        case(
+            f"undeleted-{m}-{kind}", _undeleted_world, method, f"{UNDELETED}{pk}/", body
+        )
+        if method not in ("GET", "HEAD"):
+            case(
+                f"undeleted-{m}-{kind}-if-match-star",
+                _undeleted_world,
+                method,
+                f"{UNDELETED}{pk}/",
+                body,
+                lambda n: {"If-Match": "*"},
+            )
+
+
 case(
     "ra-create-both-bad-reversed",
     _ra_creator,
     "POST",
     RAS,
     lambda n: {"role": "x", "rbac_context": "A", "user": "y"},
+)
+
+
+# A write that hides the row it saves: committed, a 200 without validators in
+# both (the read back after the write finds nothing).
+case(
+    "undeleted-patch-to-deleted",
+    _undeleted_world,
+    "PATCH",
+    f"{UNDELETED}{KEPT}/",
+    {"name": "deleted"},
+    lambda n: {"If-Match": "*"},
 )
 
 

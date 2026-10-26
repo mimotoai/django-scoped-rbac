@@ -235,8 +235,9 @@ def crud_router(
     ``context["request"]``; :func:`scoped_rbac.ninja.detail_iri` gives an IRI).
     The validators are `etag_func` / `last_modified_func`, by default the model's
     ``etag`` / ``modified_at`` when it has them. `queryset` (default: the model's
-    default manager) is what is listed and looked up; an unordered one is
-    ordered by primary key.
+    default manager) is what is listed, looked up for the detail routes and
+    read back after a write; an unordered one is ordered by primary key for the
+    list. A row it leaves out is missing (404) to every route, as in DRF.
 
     Building it records that ninja serves `iri` and ``"<iri>.list"``
     (:data:`scoped_rbac.semantic.served_by`, for the system check
@@ -247,6 +248,11 @@ def crud_router(
     """
     if contexts_from is None:
         contexts_from = default_contexts_from
+    if queryset is None:
+        # Listed, looked up and read back alike, as DRF's queryset: the
+        # building blocks' own default (the base manager) would reach rows the
+        # default manager hides.
+        queryset = model._default_manager.all()
     if schema_patch is None:
         schema_patch = partial_schema(schema_in)
     if etag_func is None and hasattr(model, "etag"):
@@ -285,7 +291,7 @@ def crud_router(
         return detail_iri(request, url_name, obj.pk)
 
     def rows():
-        found = model._default_manager.all() if queryset is None else queryset.all()
+        found = queryset.all()
         return found if found.ordered else found.order_by("pk")
 
     load = rbac_load(

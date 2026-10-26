@@ -157,6 +157,11 @@ Validators
    model's ``etag`` and ``modified_at``. PUT, PATCH and DELETE need a precondition
    (428 without) when there are validators.
 
+Queryset
+   ``queryset=`` (default: the model's default manager) is what the list shows,
+   what the detail routes look up and what a write is read back through, as DRF's
+   ``queryset``: a row it leaves out is a 404, identical to a missing one.
+
 ``contexts_from``, ``contexts_for``
    ``contexts_from=`` takes the raw body (default: its ``rbac_context``, else ``""``)
    and gives the contexts written to; ``contexts_for=`` takes an object and gives its

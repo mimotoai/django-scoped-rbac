@@ -1,7 +1,7 @@
 [project]
 name = "django-scoped-rbac"
 version = "0.11.0"
-description = "A rich and flexible Django application for role-based access control within distinct access control scopes supporting Django Rest Framework."
+description = "Role-based access control within distinct access-control scopes for Django, serving Semantic HTTP from Django REST framework and django-ninja front ends."
 readme = "README.rst"
 authors = [{ name = "David Charboneau", email = "david@adadabase.com" }]
 license = "MIT AND BSD-3-Clause"
@@ -26,7 +26,8 @@ dependencies = [
 
 [project.optional-dependencies]
 drf = ["djangorestframework>=3.15", "scrudful[drf]>=0.6,<0.7"]
-ninja = ["django-ninja>=1.7,<2", "scrudful[ninja]>=0.6,<0.7"]
+# install_error_handlers relies on ninja internals: each minor release is vetted.
+ninja = ["django-ninja>=1.7,<1.8", "scrudful[ninja]>=0.6,<0.7"]
 
 [project.urls]
 Repository = "https://gitlab.com/openteams/django-scoped-rbac"
@@ -97,7 +98,7 @@ exclude_also = [
 [tool.ruff]
 line-length = 88
 target-version = "py311"
-extend-exclude = ["src/scoped_rbac/migrations"]
+extend-exclude = ["src/scoped_rbac/migrations", "docs/superpowers"]
 
 [tool.ruff.format]
 quote-style = "preserve"

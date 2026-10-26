@@ -89,7 +89,7 @@ Requires Python 3.11+ and Django 5.2+. Install a front end, or both:
 .. code-block:: shell
 
    uv add 'django-scoped-rbac[drf]'     # Django REST framework 3.15+
-   uv add 'django-scoped-rbac[ninja]'   # django-ninja 1.7+
+   uv add 'django-scoped-rbac[ninja]'   # django-ninja 1.7.x
    # or: pip install 'django-scoped-rbac[drf,ninja]'
 
 Add ``"scoped_rbac"`` to ``INSTALLED_APPS``, configure policies with the
@@ -106,14 +106,33 @@ worked ``Project`` example for each front end and the full contract.
 Upgrading from 0.10
 -------------------
 
-0.11 is a breaking release: DRF is an optional extra (``[drf]``); lists use the scrud
-envelope (``content``, not ``results``); errors are RFC 9457 problem details when
-``REST_FRAMEWORK["EXCEPTION_HANDLER"]`` is ``scoped_rbac.rest.exception_handler``;
-PUT, PATCH and DELETE need ``If-Match`` or ``If-Unmodified-Since`` (428); an object
-the user cannot read is a 404 for every method; ``IsAuthorized`` denies views with no
-resource type IRI (non-RBAC DRF views need ``permission_classes = [AllowAny]``);
-request bodies are JSON only (415 otherwise; override ``parser_classes`` to accept
-forms); an unauthenticated denial is a 401. See ``CHANGELOG.rst``.
+0.11 is a breaking release. Check each item (``CHANGELOG.rst`` has the details):
+
+* Install the DRF extra: ``django-scoped-rbac[drf]`` (DRF is optional now).
+* Include ``scoped_rbac.semantic_urls`` once in the URLconf. Without it the system
+  check ``scoped_rbac.E002`` fails, which stops ``manage.py`` commands.
+* Set ``REST_FRAMEWORK["EXCEPTION_HANDLER"] = "scoped_rbac.rest.exception_handler"``
+  for RFC 9457 problem details (an unauthenticated denial is a 401).
+* Clients: lists use the scrud envelope (``content``, not ``results``); PUT, PATCH and
+  DELETE need ``If-Match`` or ``If-Unmodified-Since`` (428); ETags issued by 0.10 no
+  longer match (412): refetch before writing.
+* Role and RoleAssignment have new shapes: ``{"url", "rbac_context", "definition"}``
+  and ``{"url", "rbac_context", "user", "role"}``, where ``role`` is the role's
+  absolute IRI on the serving front end and ``user`` an IRI (default
+  ``urn:scoped-rbac:user:<pk>``, see ``SCOPED_RBAC["USER_IRI"]``), not a pk or a
+  ``user-detail`` link.
+* Request bodies are JSON only (415 otherwise; override ``parser_classes`` to accept
+  forms), and responses are JSON whatever ``Accept`` or ``?format=`` asks for: DRF's
+  browsable API is off on scoped-rbac's views (set ``renderer_classes`` and
+  ``content_negotiation_class`` to bring it back).
+* ``IsAuthorized`` denies views with no resource type IRI: non-RBAC DRF views need
+  ``permission_classes = [AllowAny]`` (use ``scoped_rbac.urls.OpenRouter`` for an open
+  API root).
+* An object the user cannot read is a 404 for every method, the anonymous user
+  included.
+* Mounting the DRF viewsets more than once (or beside the ninja front end): give each
+  mount a URL namespace and use ``NamespaceVersioning``, so that ``url``,
+  ``Location`` and ``href`` are reversed under the mount a request came through.
 
 
 Conditional policy expressions

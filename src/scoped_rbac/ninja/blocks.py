@@ -254,8 +254,11 @@ def rbac_load(
        does for a detail request. Missing (or a malformed value): 404;
     3. :func:`access.check_object_access` in ``contexts_for(obj)``.
 
-    scrudful calls it again after a 2xx PUT or PATCH: it then finds the object
-    the write saved, which :func:`save_checked` allowed.
+    scrudful calls it again after a 2xx PUT or PATCH, for the validators of
+    what was written. After a :func:`save_checked` write, a lookup or check that
+    fails (the write moved the object out of `queryset`, say) returns ``None``
+    instead: the write is answered without validators, as DRF's front end
+    answers it, not with a 404 or 403 for a committed write.
     """
 
     def load(request, **params):
@@ -282,14 +285,19 @@ def rbac_load(
             ):
                 raise access.ObjectNotFound() from None
 
-        return access.authorized_object(
-            request,
-            permission,
-            fetch,
-            contexts_for,
-            contexts=contexts,
-            resource=resource,
-        )
+        try:
+            return access.authorized_object(
+                request,
+                permission,
+                fetch,
+                contexts_for,
+                contexts=contexts,
+                resource=resource,
+            )
+        except access.AccessError:
+            if getattr(request, _SAVED, False):
+                return None
+            raise
 
     return load
 
@@ -329,6 +337,11 @@ def _written_contexts(contexts_for):
         return contexts
 
     return written_contexts
+
+
+#: The request attribute :func:`save_checked` sets once a write passed its
+#: checks (see :func:`rbac_load`).
+_SAVED = "_scoped_rbac_saved"
 
 
 def save_checked(
@@ -374,9 +387,12 @@ def save_checked(
             model = queryset.model
         if model is None:
             raise TypeError("save_checked needs model= or queryset= for a create")
-        return check.create(save, db=router.db_for_write(model))
-    db = router.db_for_write(type(instance), instance=instance)
-    return check.update(instance, save, db=db)
+        saved = check.create(save, db=router.db_for_write(model))
+    else:
+        db = router.db_for_write(type(instance), instance=instance)
+        saved = check.update(instance, save, db=db)
+    setattr(request, _SAVED, True)
+    return saved
 
 
 # Validation errors

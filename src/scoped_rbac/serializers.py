@@ -10,6 +10,8 @@ from django.contrib.auth import get_user_model
 from rest_framework import serializers
 from rest_framework.relations import PKOnlyObject
 from rest_framework.reverse import reverse
+from rest_framework.settings import api_settings
+from rest_framework.utils.urls import remove_query_param
 
 from . import iris
 from .models import Role, RoleAssignment
@@ -37,9 +39,23 @@ def _is_role_viewset_detail(match):
 iris.register_role_detail_route("role-detail", _is_role_viewset_detail)
 
 
+def resource_reverse(viewname, *, request=None, **kwargs):
+    """
+    DRF's ``reverse`` (versioning namespaces included), without the
+    ``?format=`` override DRF copies from the request into every URL it
+    reverses: a resource's IRI does not depend on how it was asked for, as in
+    the ninja front end (the views render JSON whatever the request asks for,
+    see :class:`scoped_rbac.rest.JSONOnlyNegotiation`).
+    """
+    url = reverse(viewname, request=request, **kwargs)
+    override = api_settings.URL_FORMAT_OVERRIDE
+    # A reversed path has no query string of its own.
+    return remove_query_param(url, override) if override and "?" in url else url
+
+
 def _detail_iri(view_name, obj, request):
     """The absolute detail URL of `obj` on this front end."""
-    return reverse(view_name, args=[obj.pk], request=request)
+    return resource_reverse(view_name, args=[obj.pk], request=request)
 
 
 class DetailIRIField(serializers.Field):

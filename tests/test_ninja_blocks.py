@@ -652,6 +652,32 @@ def test_rbac_load_malformed_lookup_is_not_found(user):
         load(request, pk="not-a-number")
 
 
+def test_rbac_load_after_a_checked_write_finds_nothing_softly(user):
+    # scrudful calls load again after a 2xx PUT / PATCH: once save_checked has
+    # passed, an object the write moved out of the queryset is None (no
+    # validators, as DRF), not a 404 for a committed write.
+    grant(user, {"http.PATCH": [EXAMPLE]}, "A")
+    obj = make("kept", "A")
+    load = rbac_load(
+        ExampleAccessControlledModel,
+        EXAMPLE,
+        queryset=ExampleAccessControlledModel.objects.exclude(name="gone"),
+    )
+    request = RequestFactory().patch("/")
+    request._dont_enforce_csrf_checks = True  # as Django's test client
+    request.user = user
+    assert load(request, pk=obj.pk) == obj
+
+    save_checked(request, EXAMPLE, instance=obj, save=_updater(obj, {"name": "gone"}))
+
+    assert load(request, pk=obj.pk) is None
+    fresh = RequestFactory().patch("/")
+    fresh._dont_enforce_csrf_checks = True
+    fresh.user = user
+    with pytest.raises(access.ObjectNotFound):
+        load(fresh, pk=obj.pk)
+
+
 def test_save_checked_create_needs_a_model(user):
     request = RequestFactory().post("/")
     request._dont_enforce_csrf_checks = True  # as Django's test client

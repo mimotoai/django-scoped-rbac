@@ -361,3 +361,38 @@ def test_allow_is_sent_only_on_options_and_405():
     assert "Allow" not in view(factory.get("/"))
     assert "Allow" in view(factory.options("/"))
     assert "Allow" in view(factory.delete("/"))
+
+
+# JSON whatever the request asks for (P3-18)
+
+
+def test_json_only_negotiation_picks_the_first_json_renderer():
+    from rest_framework.renderers import BrowsableAPIRenderer, JSONRenderer
+
+    request = APIRequestFactory().get("/?format=api", HTTP_ACCEPT="text/html")
+    browsable, json_renderer = BrowsableAPIRenderer(), JSONRenderer()
+    negotiation = rest.JSONOnlyNegotiation()
+
+    assert negotiation.select_renderer(request, [browsable, json_renderer]) == (
+        json_renderer,
+        "application/json",
+    )
+    # A format suffix in the path selects as DRF does: 404 when none has it.
+    assert negotiation.select_renderer(
+        request, [browsable, json_renderer], format_suffix="json"
+    ) == (json_renderer, "application/json")
+    with pytest.raises(Http404):
+        negotiation.select_renderer(request, [json_renderer], format_suffix="api")
+    # Without a JSON renderer, the first one (never a 406).
+    assert negotiation.select_renderer(request, [browsable]) == (
+        browsable,
+        browsable.media_type,
+    )
+
+
+def test_the_views_render_json_only_by_default():
+    from rest_framework.renderers import JSONRenderer
+
+    for view in (AccessControlledModelViewSet, RoleViewSet, rest.UserRbacPolicyView):
+        assert view.renderer_classes == [JSONRenderer]
+        assert view.content_negotiation_class is rest.JSONOnlyNegotiation

@@ -219,6 +219,30 @@ front end is JSON only: a form, multipart or other body, including ``+json`` med
 types, is 415 ``unsupported_media_type``. An adopter whose clients post forms must
 override ``parser_classes`` on the viewset.
 
+JSON-only responses
+===================
+
+``AccessControlledModelViewSet`` and ``UserRbacPolicyView`` answer JSON whatever the
+request asks for, as the ninja front end: ``renderer_classes`` is ``[JSONRenderer]``
+and ``content_negotiation_class`` is ``scoped_rbac.rest.JSONOnlyNegotiation``, which
+ignores ``Accept`` and ``?format=``, never answers 406 and picks the view's first JSON
+renderer (a format-suffix URL such as ``roles/1.json`` still selects as DRF does, a
+suffix no renderer has being a 404). DRF's browsable API is
+therefore off on these views. URLs in responses (``url``, ``role``, ``Location``,
+``href``) are reversed without the ``?format=`` DRF would copy from the request. To
+bring the browsable API back on a viewset (it then answers ``text/html`` where ninja
+answers JSON, outside the contract), set both:
+
+.. code-block:: python
+
+   from rest_framework.negotiation import DefaultContentNegotiation
+   from rest_framework.renderers import BrowsableAPIRenderer, JSONRenderer
+
+
+   class ProjectViewSet(AccessControlledModelViewSet):
+       renderer_classes = [JSONRenderer, BrowsableAPIRenderer]
+       content_negotiation_class = DefaultContentNegotiation
+
 Errors
 ======
 

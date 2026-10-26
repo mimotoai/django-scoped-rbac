@@ -100,6 +100,12 @@ The contract
      - JSON only. A body of any other media type, including ``+json`` types, is
        415 ``unsupported_media_type``; a body that is not JSON is 400
        ``parse_error``. An empty body is no body.
+   * - Responses
+     - JSON whatever the request asks for: ``Accept`` (``text/html``,
+       ``application/xml``, ``application/ld+json``, ...) and ``?format=`` are
+       ignored, never a 406; DRF's browsable API is off. A URL in a response
+       (``url``, ``role``, ``Location``, ``href``) does not carry the request's
+       ``?format=``.
    * - Schemas
      - One per resource type IRI, served by ``semantic_urls``. scoped-rbac ships the
        canonical schemas and contexts of ``rbac.Role``, ``rbac.RoleAssignment``,
@@ -225,7 +231,10 @@ Known differences
   the 412, 428 and 400 precondition bodies have the same JSON as DRF's but other
   whitespace, and so another ``Content-Length``, until scrudful is patched.
 * **Format-suffix URLs** (``roles/1.json``) are DRF's, and out of the contract; ninja
-  does not serve them.
+  does not serve them. A suffix no renderer has (``roles/1.api``) is a 404 on DRF.
+  This reaches a primary key with a dot too, which DRF reads as a format suffix:
+  ``OPTIONS roles/1.0/`` is a 404 on DRF and a 200 on ninja (whose OPTIONS loads no
+  object); its other methods are a 404 on both.
 * **Adopters' own DRF ``ValidationError`` messages** are replaced by the canonical
   wording of their code, unless raised with the code ``scoped_rbac_invalid``, which
   keeps the message (scoped-rbac's own "Not a role of this API." uses it).

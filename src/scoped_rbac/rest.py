@@ -27,13 +27,13 @@ from rest_framework.exceptions import (
     PermissionDenied,
     ValidationError,
 )
+from rest_framework.negotiation import BaseContentNegotiation, DefaultContentNegotiation
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AND, NOT, OR, AllowAny
 from rest_framework.renderers import JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.reverse import reverse
 from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
@@ -55,11 +55,49 @@ from .serializers import (
     RoleAssignmentSerializer,
     RoleSerializer,
     UserSerializer,
+    resource_reverse,
 )
 
 # Re-exported: this was importable from here before the move to `access`.
 _is_reserved_context = access.is_reserved_context
 _ANY_CONTEXT = ANY
+
+
+def _is_json(media_type):
+    return isinstance(media_type, str) and (
+        media_type == "application/json" or media_type.endswith("+json")
+    )
+
+
+class JSONOnlyNegotiation(BaseContentNegotiation):
+    """
+    Content negotiation that answers JSON whatever the request asks for, as the
+    ninja front end does: it ignores ``Accept`` and the ``?format=`` override,
+    never raises ``NotAcceptable`` (406), and selects the view's first JSON
+    renderer (else its first renderer). A format suffix in the path
+    (``roles/1.json``, DRF's own and outside the contract) still selects among
+    the renderers as DRF does: one no renderer has is a 404. Parsers are
+    selected as DRF's ``DefaultContentNegotiation`` selects them.
+
+    The default of :class:`AccessControlledModelViewSet` and
+    :class:`UserRbacPolicyView`; set ``content_negotiation_class`` (and
+    ``renderer_classes``) on a subclass to negotiate, e.g. for DRF's browsable
+    API.
+    """
+
+    def select_parser(self, request, parsers):
+        return DefaultContentNegotiation().select_parser(request, parsers)
+
+    def select_renderer(self, request, renderers, format_suffix=None):
+        if format_suffix:
+            renderers = DefaultContentNegotiation().filter_renderers(
+                renderers, format_suffix
+            )
+        renderer = next(
+            (r for r in renderers if _is_json(getattr(r, "media_type", None))),
+            renderers[0],
+        )
+        return renderer, renderer.media_type
 
 
 def _leaf_permissions(permission):
@@ -305,10 +343,7 @@ def _render_as_json(request, view):
     picked: with the view's first JSON renderer, else DRF's ``JSONRenderer``."""
     renderer = JSONRenderer()
     for renderer_class in getattr(view, "renderer_classes", ()):
-        media_type = getattr(renderer_class, "media_type", None)
-        if isinstance(media_type, str) and (
-            media_type == "application/json" or media_type.endswith("+json")
-        ):
+        if _is_json(getattr(renderer_class, "media_type", None)):
             renderer = renderer_class()
             break
     request.accepted_renderer = renderer
@@ -580,6 +615,9 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     pagination_class = RbacPagination
     # JSON bodies only, as the ninja front end: another media type is a 415.
     parser_classes = [JSONParser]
+    # JSON responses whatever the request asks for, as the ninja front end.
+    renderer_classes = [JSONRenderer]
+    content_negotiation_class = JSONOnlyNegotiation
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
@@ -639,7 +677,7 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         basename = getattr(self, "basename", None) or obj._meta.object_name.lower()
         field = self.lookup_field
         kwarg = self.lookup_url_kwarg or field
-        return reverse(
+        return resource_reverse(
             f"{basename}-detail", kwargs={kwarg: getattr(obj, field)}, request=request
         )
 
@@ -879,6 +917,9 @@ class UserRbacPolicyView(SemanticHTTPHeaders, APIView):
     context Links."""
 
     permission_classes = [AllowAny]
+    # JSON whatever the request asks for, as the ninja front end.
+    renderer_classes = [JSONRenderer]
+    content_negotiation_class = JSONOnlyNegotiation
 
     @property
     def resource_type_iri(self):

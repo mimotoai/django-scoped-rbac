@@ -151,3 +151,27 @@ class ExampleBothContextsModel(ScopedRbacTestModel, AccessControlledModel):
     @property
     def rbac_contexts(self):
         return [self.ctx_a]
+
+
+class UndeletedManager(models.Manager):
+    """Hides the rows named "deleted" (a soft delete)."""
+
+    def get_queryset(self):
+        return super().get_queryset().exclude(name="deleted")
+
+
+class ExampleUndeletedModel(ExampleUuidPkModel):
+    """`ExampleUuidPkModel` through a default manager that hides rows: what it
+    hides is missing to both front ends, for detail requests as for the list."""
+
+    objects = UndeletedManager()
+
+    class Meta:
+        app_label = "tests"
+        proxy = True
+
+    resource_type = ResourceType(
+        "rbac.ExampleUndeletedModel",
+        "ExampleUndeletedModel",
+        "An example model whose default manager hides the rows named 'deleted'.",
+    )
