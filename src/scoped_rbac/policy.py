@@ -1101,8 +1101,7 @@ def _policy_from_resource_policy_dict(policy_dict):
 def _policy_from_resource_condition(resource_condition):
     """
     ```
-    ResourceCondition: { String::ResourceName: String::Expr | Condition | OperatorConfig }
-                     | OperatorConfig
+    ResourceCondition: OperatorConfig | { String::ResourceName: String::Expr | Condition | OperatorConfig }
     ```
     An object with ``"operator"`` is an operator configuration (a condition);
     any other object maps resource names (checked as every key is) to their
