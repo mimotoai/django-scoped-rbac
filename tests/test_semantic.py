@@ -353,3 +353,136 @@ def test_wheel_ships_the_data_files(tmp_path):
         assert f"scoped_rbac/semantic_data/{path.name}" in names
     assert "scoped_rbac/ninja/__init__.py" in names
     assert "scoped_rbac/ninja/crud.py" in names
+
+
+# The list documents of a resource that registers none: derived from the item's.
+
+
+def without_shipped_lists():
+    for iri in ("rbac.Role.list", "rbac.RoleAssignment.list"):
+        semantic._explicit_schemas.pop(iri)
+        semantic._contexts.pop(iri)
+
+
+@pytest.mark.parametrize("item", ["rbac.Role", "rbac.RoleAssignment"])
+def test_derived_list_documents_are_the_shipped_ones(clean_registry, item):
+    without_shipped_lists()
+    shipped_context = json.loads(
+        (DATA / f"{item}.list.context.jsonld")
+        .read_text()
+        .replace("{VOCAB}", semantic.VOCABULARY)
+    )
+
+    assert semantic.schema_for(f"{item}.list") == json.loads(
+        (DATA / f"{item}.list.schema.json").read_text()
+    )
+    assert semantic.context_for(f"{item}.list") == shipped_context
+
+
+def test_list_documents_derive_from_a_generated_schema_and_a_hosted_context(
+    clean_registry,
+):
+    from scrudful.collection import collection_context, collection_schema
+
+    semantic.register_schema("app.Thing", {"generated": 1}, front_end="ninja")
+    semantic.register_context("app.Thing", "https://example.com/ctx/thing.jsonld")
+
+    assert semantic.schema_for("app.Thing.list") == collection_schema(
+        "app.Thing.json", title="app.Thing list"
+    )
+    assert semantic.context_for("app.Thing.list") == collection_context(
+        "https://example.com/ctx/thing.jsonld", vocabulary=semantic.VOCABULARY
+    )
+    # Served, not linked elsewhere: the list's context is a document.
+    request = RequestFactory().get("/x")
+    assert semantic.context_link(request, "app.Thing.list") == (
+        "http://testserver/api/semantic/contexts/app.Thing.list.jsonld"
+    )
+
+
+def test_registered_list_documents_win_over_derived_ones(clean_registry):
+    semantic.register_schema("app.Thing", {"item": 1})
+    semantic.register_context("app.Thing", {"@context": {}})
+    semantic.register_schema("app.Thing.list", {"list": 1}, front_end="drf")
+    semantic.register_context("app.Thing.list", {"@context": {"list": "@id"}})
+
+    assert semantic.schema_for("app.Thing.list") == {"list": 1}
+    assert semantic.context_for("app.Thing.list") == {"@context": {"list": "@id"}}
+
+
+def test_list_documents_need_the_item_documents(clean_registry):
+    semantic.register_schema("app.Schema", {})
+    semantic.register_context("app.Context", {"@context": {}})
+
+    for missing in ("app.Context.list", "nope.list", "app.Schema.list.list"):
+        with pytest.raises(KeyError):
+            semantic.schema_for(missing)
+    for missing in ("app.Schema.list", "nope.list", "app.Context.list.list"):
+        with pytest.raises(KeyError):
+            semantic.context_for(missing)
+
+
+def test_check_e001_accepts_a_list_derived_from_an_explicit_schema(clean_registry):
+    semantic.served_by["app.Thing"] = {"drf", "ninja"}
+    semantic.served_by["app.Thing.list"] = {"drf", "ninja"}
+    semantic.register_schema("app.Thing", {})
+
+    assert scoped_rbac_errors() == []
+
+
+@pytest.mark.django_db
+def test_a_drf_adopter_list_links_to_served_documents(django_user_model):
+    # ExampleDerivedContextModel registers nothing: DRF's generated item schema,
+    # and the list's derived from it.
+    from scrudful.collection import collection_schema
+
+    from .models import ExampleDerivedContextModel
+
+    iri = ExampleDerivedContextModel.resource_type.iri
+    client = Client()
+    client.force_login(django_user_model.objects.create_superuser("root"))
+
+    listed = client.get("/api/example-derived-context-models/")
+    schema_link = next(
+        link.split(";")[0].strip(" <>")
+        for link in listed["Link"].split(",")
+        if 'rel="describedby"' in link
+    )
+    assert schema_link == f"http://testserver/api/semantic/schemas/{iri}.list.json"
+    response = client.get(schema_link)
+
+    assert response.status_code == 200, response.content
+    assert json.loads(response.content) == collection_schema(
+        f"{iri}.json", title=f"{iri} list"
+    )
+
+
+@pytest.mark.django_db
+def test_a_ninja_adopter_list_documents_are_served(clean_registry):
+    from scrudful.collection import collection_context, collection_schema
+
+    from scoped_rbac.ninja import crud_router
+    from scoped_rbac.ninja.schemas import RoleIn, RoleOut
+
+    from .models import ExampleAccessControlledModel
+
+    crud_router(
+        model=ExampleAccessControlledModel,
+        iri="app.Thing",
+        schema_in=RoleIn,
+        schema_out=RoleOut,
+        url_name="thing-detail",
+    )
+    semantic.register_context("app.Thing", {"@context": {"url": "@id"}})
+
+    schema = Client().get("/api/semantic/schemas/app.Thing.list.json")
+    context = Client().get("/api/semantic/contexts/app.Thing.list.jsonld")
+
+    assert schema.status_code == 200, schema.content
+    assert json.loads(schema.content) == collection_schema(
+        "app.Thing.json", title="app.Thing list"
+    )
+    assert context.status_code == 200, context.content
+    assert json.loads(context.content) == collection_context(
+        "app.Thing.jsonld", vocabulary=semantic.VOCABULARY
+    )

@@ -7,7 +7,9 @@ serves once. A document is named by the IRI of the resource type it describes
 (``"rbac.Role"``, ``"rbac.Policy"``, a list variant ``"rbac.Role.list"``).
 
 Adopters register documents for their own resources with :func:`register_schema`
-and :func:`register_context`. This module needs neither Django REST framework nor
+and :func:`register_context`. The list variant ``"<iri>.list"`` of a resource
+that registers none is derived from the item's (:func:`schema_for`,
+:func:`context_for`). This module needs neither Django REST framework nor
 django-ninja.
 """
 
@@ -18,6 +20,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from django.urls import reverse
+from scrudful.collection import collection_context, collection_schema
 
 #: The base of the vocabulary IRIs of the shipped contexts: a placeholder that is
 #: changed here, in one place.
@@ -84,9 +87,21 @@ def _resolve(value):
     return value() if callable(value) else value
 
 
-def schema_for(iri: str) -> Mapping:
-    """The schema of `iri`: the explicit one, else a generated one (the first
-    front end's, in ``drf``, ``ninja`` order). Raises ``KeyError`` if none."""
+LIST_SUFFIX = ".list"
+
+
+def _list_item(iri: str) -> str | None:
+    """The item IRI of a list IRI ``"<item>.list"`` (not itself a list), else
+    ``None``."""
+    if not iri.endswith(LIST_SUFFIX):
+        return None
+    item = iri.removesuffix(LIST_SUFFIX)
+    if not item or item.endswith(LIST_SUFFIX):
+        return None
+    return item
+
+
+def _registered_schema(iri: str) -> Mapping:
     if iri in _explicit_schemas:
         return _resolve(_explicit_schemas[iri])
     generated = _generated_schemas.get(iri)
@@ -96,15 +111,54 @@ def schema_for(iri: str) -> Mapping:
     raise KeyError(iri)
 
 
+def _has_registered_schema(iri: str) -> bool:
+    return iri in _explicit_schemas or bool(_generated_schemas.get(iri))
+
+
+def schema_for(iri: str) -> Mapping:
+    """The schema of `iri`: the explicit one, else a generated one (the first
+    front end's, in ``drf``, ``ninja`` order). For a list ``"<item>.list"`` with
+    neither, the list envelope's schema derived from the item's when `item` has
+    a schema (``scrudful.collection.collection_schema``, each entry's content a
+    ``$ref`` to ``"<item>.json"``, titled ``"<item> list"``: the shape of the
+    shipped ``rbac.Role.list``). Raises ``KeyError`` if none."""
+    if _has_registered_schema(iri):
+        return _registered_schema(iri)
+    item = _list_item(iri)
+    if item is not None and _has_registered_schema(item):
+        return collection_schema(f"{item}.json", title=f"{item} list")
+    raise KeyError(iri)
+
+
 def has_explicit_schema(iri: str) -> bool:
-    return iri in _explicit_schemas
+    """Whether `iri` has an explicit schema, or is a list whose schema is derived
+    from an explicit item schema (which both front ends then serve alike)."""
+    if iri in _explicit_schemas:
+        return True
+    item = _list_item(iri)
+    return (
+        item is not None
+        and not _generated_schemas.get(iri)
+        and item in _explicit_schemas
+    )
 
 
 def context_for(iri: str) -> Mapping | str:
     """The context of `iri`: a mapping, or the URL ``str`` it was registered as.
+    For a list ``"<item>.list"`` without one, the list envelope's context
+    derived from the item's when `item` has a context
+    (``scrudful.collection.collection_context`` with :data:`VOCABULARY`, each
+    entry's content read with ``"<item>.jsonld"``, or with the URL the item's
+    context was registered as: the shape of the shipped ``rbac.Role.list``).
     Raises ``KeyError`` if none."""
-    context = _contexts[iri]
-    return context() if callable(context) else context
+    if iri in _contexts:
+        return _resolve(_contexts[iri])
+    item = _list_item(iri)
+    if item is not None and item in _contexts:
+        registered = _contexts[item]
+        item_context = registered if isinstance(registered, str) else f"{item}.jsonld"
+        return collection_context(item_context, vocabulary=VOCABULARY)
+    raise KeyError(iri)
 
 
 def type_for(iri: str) -> str | None:
