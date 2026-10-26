@@ -559,13 +559,42 @@ def _spellings():
 
 def test_page_parameters_read_integers_as_pydantic_does():
     # ninja's page parameters are pydantic ints (lax, from a query string): DRF's
-    # RbacPagination reads exactly what they read, as the same value.
+    # RbacPagination (scrudful 0.7's ScrudfulPagination) reads exactly what they
+    # read, as the same value.
+    from types import SimpleNamespace
+
     from pydantic import TypeAdapter, ValidationError
 
     as_int = TypeAdapter(int)
+    pagination = rest.RbacPagination()
     for raw in _spellings():
         try:
             expected = as_int.validate_python(raw)
         except ValidationError:
             expected = None
-        assert rest._query_int(raw) == expected, repr(raw)
+        request = SimpleNamespace(query_params={"page": raw})
+        value, error = pagination._parse_parameter(request, "page", 1, None)
+        if expected is None:
+            assert (value, error.code) == (None, "invalid"), repr(raw)
+        elif expected < 1:
+            assert (value, error.code) == (None, "min_value"), repr(raw)
+        else:
+            assert (value, error) == (expected, None), repr(raw)
+
+
+def test_rbac_pagination_reports_both_bad_page_parameters():
+    # An overridden _integer would make scrudful 0.7 report the first one only.
+    from types import SimpleNamespace
+
+    from rest_framework.request import Request
+
+    request = Request(APIRequestFactory().get("/", {"page": "x", "page_size": "0"}))
+    view = SimpleNamespace(Meta=SimpleNamespace(href_func=lambda *args: "/x"))
+    with pytest.raises(exceptions.ValidationError) as raised:
+        rest.RbacPagination().paginate_queryset([], request, view)
+
+    detail = raised.value.detail
+    assert {name: [e.code for e in errors] for name, errors in detail.items()} == {
+        "page": ["invalid"],
+        "page_size": ["min_value"],
+    }

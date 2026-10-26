@@ -8,7 +8,6 @@ except ImportError as exc:
 
 import functools
 import inspect
-import re
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
@@ -20,7 +19,6 @@ from rest_framework import status
 from rest_framework.exceptions import (
     APIException,
     AuthenticationFailed,
-    ErrorDetail,
     MethodNotAllowed,
     NotAuthenticated,
     NotFound,
@@ -137,133 +135,15 @@ class DefaultPageNumberPagination(PageNumberPagination):
 class RbacPagination(ScrudfulPagination):
     """
     scrudful's list envelope (``page`` from 1, ``page_size`` 100 by default and
-    at most 1000), whose bad ``page`` / ``page_size`` errors carry the canonical
-    validation codes: ``invalid`` (not an integer), ``min_value`` (below 1) and
-    ``max_value`` (above `max_page_size`), as the ninja front end's do. Both
-    parameters are reported at once.
+    at most 1000). ``page`` and ``page_size`` are read as the ninja front end
+    reads them (pydantic's lax ``int``: ``"2.0"`` is 2, ``"٣"`` is not an
+    integer), and a 400 names each bad one, with the canonical validation
+    codes: ``invalid`` (not an integer), ``min_value`` (below 1) and
+    ``max_value`` (above `max_page_size`). scrudful 0.7's
+    ``ScrudfulPagination`` does all of this: don't override its ``_integer``
+    in a subclass (the 400 would then name the first bad parameter only);
+    override ``_parse_parameter`` instead.
     """
-
-    def paginate_queryset(self, queryset, request, view=None):
-        errors = {}
-        for name, maximum in (
-            (self.page_query_param, None),
-            (self.page_size_query_param, self.max_page_size),
-        ):
-            error = _page_parameter_error(request.query_params.get(name), maximum)
-            if error is not None:
-                errors[name] = [error]
-        if errors:
-            raise ValidationError(errors)
-        return super().paginate_queryset(queryset, request, view)
-
-    def _integer(self, request, name, default, maximum):
-        # scrudful's reading of page / page_size (int()), after
-        # paginate_queryset validated them: read as ninja's are (_query_int).
-        raw = request.query_params.get(name)
-        return default if raw is None else _query_int(raw)
-
-
-# A query parameter read as an int exactly as ninja's page parameters read it:
-# pydantic-core 2's ``str_as_int`` (src/input/shared.rs, lax mode), restated
-# here because the DRF front end does not depend on pydantic. tests/
-# test_drf_front_end.py compares it with pydantic on a large set of spellings.
-
-#: Rust's ``str::trim`` (Unicode White_Space; Python's ``str.strip()`` also
-#: strips U+001C to U+001F).
-_RUST_WHITESPACE = (
-    "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006"
-    "\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
-)
-#: A JSON integer (jiter's ``NumberInt``).
-_JSON_INT = re.compile(r"-?(?:0|[1-9][0-9]*)")
-
-
-def _json_int(text):
-    if _JSON_INT.fullmatch(text) is None:
-        return None
-    try:
-        return int(text)
-    except ValueError:  # more digits than int() reads (pydantic: too large)
-        return None
-
-
-def _strip_leading_zeros(text):
-    if not text:
-        return None
-    if text[0] != "0":
-        return text if text[0] in "123456789-" else None
-    for index in range(1, len(text)):
-        char = text[index]
-        if char in "0_":
-            continue
-        if char in "123456789-":
-            return text[index:]
-        if char == ".":
-            return text[index - 1 :]
-        return None
-    return text[-1]
-
-
-def _strip_underscores(text):
-    if text.startswith("_") or text.endswith("_") or "_" not in text or "__" in text:
-        return None
-    return text.replace("_", "")
-
-
-def _clean_int(raw):
-    text = raw.strip(_RUST_WHITESPACE)
-    if text.startswith("+"):
-        if text[1:].startswith("-"):
-            return None
-        text = text[1:]
-    sign = ""
-    if text.startswith("-"):
-        if text[1:].startswith(("-", "+")):
-            return None
-        sign, text = "-", text[1:]
-    text = _strip_leading_zeros(text)
-    if text is None:
-        return None
-    point = text.find(".")
-    if point != -1:
-        decimals = text[point + 1 :]
-        if decimals and set(decimals) == {"0"}:
-            text = text[:point]
-    stripped = _strip_underscores(text)
-    if stripped is not None:
-        return sign + stripped
-    if len(raw) == len(text):
-        return None
-    return sign + text
-
-
-def _query_int(raw):
-    """`raw` (a query parameter) as the int ninja's page parameters (pydantic
-    ints, lax mode) read it, or ``None`` where they reject it: ``" 2"``,
-    ``"1_0"`` and ``"1.0"`` are ints; ``"1.5"``, ``"1e0"`` and non-ASCII digits
-    (which ``int()`` reads: ``int("٣")`` is 3) are not."""
-    value = _json_int(raw)
-    if value is not None:
-        return value
-    cleaned = _clean_int(raw)
-    return None if cleaned is None else _json_int(cleaned)
-
-
-def _page_parameter_error(raw, maximum):
-    if raw is None:
-        return None
-    value = _query_int(raw)
-    if value is None:
-        return ErrorDetail("A valid integer is required.", code="invalid")
-    if value < 1:
-        return ErrorDetail(
-            "Ensure this value is greater than or equal to 1.", code="min_value"
-        )
-    if maximum is not None and value > maximum:
-        return ErrorDetail(
-            f"Ensure this value is less than or equal to {maximum}.", code="max_value"
-        )
-    return None
 
 
 # Problem details (RFC 9457): the DRF exception handler and the viewsets' Meta.
