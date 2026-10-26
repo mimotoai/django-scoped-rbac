@@ -187,6 +187,31 @@ re-checks the saved object (reserved context, primary key change, a move to a
 forbidden context), rolling back on failure. Handlers must be ``def``, not
 ``async def``.
 
+ninja validates a list operation's ``page`` and ``page_size`` (``scrudful_list``'s
+query parameters) before the handler runs, while DRF checks the permission and
+filters the list (``CONDITIONAL_LIST_MAX_ROWS``) first. To answer in DRF's order, a
+list operation of your own needs ``authorize_before_parameters(check)``, a run
+decorator for ninja's ``decorate_view`` (``crud_router`` uses it), placed above the
+operation decorator:
+
+.. code-block:: python
+
+   from ninja.decorators import decorate_view
+   from scoped_rbac.ninja import authorize_before_parameters, authorized_list
+
+   def rows(request):
+       return authorized_list(request, Project.objects.order_by("pk"), IRI)
+
+   @decorate_view(authorize_before_parameters(rows))
+   @router.api_operation(["GET", "HEAD"], "/", response=list[ProjectOut])
+   @scrudful_list(href_func=href)
+   def list_projects(request):
+       return rows(request)
+
+A bad ``page`` is then answered with the 401, 403 or ``conditional_list_too_large``
+the check raises, if it raises one (``install_error_handlers`` runs the check before
+answering the parameter error).
+
 Resolving the user
 ==================
 

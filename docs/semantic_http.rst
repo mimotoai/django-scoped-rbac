@@ -191,7 +191,13 @@ narrow it or ask for an unconditional grant."), the same from both front ends,
 rather than reading them all and passing every allowed key to the database in one
 query (which fails past the database's limit on query parameters). Keep the
 setting below that limit (SQLite: 32 766, 999 before 3.32; PostgreSQL with
-psycopg: 65 535). A list granted outright is not limited. Models used in
+psycopg: 65 535). A list granted outright is not limited. The limit counts the
+rows of the conditional contexts (of every context, for a condition in ``"*"``)
+before any other filter of the list (a search, a page): for large contexts, grant
+the list outright (without a condition) or raise the limit. The system check
+``scoped_rbac.E003`` fails at startup unless the setting is a positive ``int``. On
+both front ends the request-level check comes first, then the limit, then the
+``page`` / ``page_size`` parameters. Models used in
 field conditions must define ``to_cel()``, returning the fields the conditions read; a
 list over a model without it raises ``TypeError``. A ``get_queryset`` that calls
 ``filter_queryset`` inside ``get_object`` gets the context-only scope there (the

@@ -26,6 +26,17 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   ``RbacFilter`` as ``scoped_rbac.filters.AccessAPIError``). Keep it below the
   database's limit on query parameters.
 
+* System check ``scoped_rbac.E003``: ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]``
+  must be a positive ``int``. The limit counts the rows of the conditional
+  contexts before any other filter of the list: for large contexts, grant the list
+  outright or raise it.
+
+* ``scoped_rbac.ninja.authorize_before_parameters(check)``: a run decorator (for
+  ninja's ``decorate_view``) that decides a list's request-level check and the
+  conditional-list limit before ninja's ``page`` / ``page_size`` errors, as DRF
+  orders them. ``crud_router``'s list uses it; an adopter's own list operation
+  needs it to answer as DRF.
+
 * The list documents (``"<iri>.list"``) of a resource that registers none are
   derived from the item's: the list envelope's schema when the item has a schema
   (explicit or generated), its JSON-LD context when the item has a context (a
@@ -217,6 +228,24 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   holders' requests. Evaluating an invalid condition of a policy built otherwise
   (``policy.py``) still raises, as before.
 
+* ``policy_from_json`` raises ``scoped_rbac.policy.PolicyJSONError`` (a
+  ``ValueError``) where it raised a bare ``Exception`` ("Invalid policy
+  content"), ``TypeError`` for an action list item that is not an object (was
+  ``AttributeError``), and for a resource list item that is neither a name nor an
+  operator configuration a ``PolicyJSONError`` that is also a
+  ``NotImplementedError``, as before. Code catching ``Exception`` is unaffected.
+
+* ``Role.as_policy`` goes through the same check as the front ends' writes and
+  ``policy_for`` (cached) and raises a ``ValueError`` naming the role for exactly
+  the definitions ``policy_for`` leaves out (it raised the parser's error, and
+  accepted invalid conditions). Checked role policies are kept across requests,
+  keyed by the definition's content, at most 1024, until the settings change.
+
+* A ``SCOPED_RBAC["OPERATORS"]`` or ``["CEL_FUNCTIONS"]`` dotted path that cannot
+  be imported is ``ImproperlyConfigured`` (was ``ImportError``), and the role
+  check lets configuration errors through rather than answering 400 or skipping
+  the role.
+
 * The shipped schemas and contexts are read and parsed once, DRF's generated
   schema is built once per serializer class and ninja's once per
   ``crud_router``; ``semantic.schema_for`` and ``context_for`` return copies, so a
@@ -395,8 +424,14 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * An ``access.AccessError`` raised by an adopter's own DRF code (a view calling
   ``access.authorized_list`` or ``filter_authorized`` itself, say) was a 500:
   ``scoped_rbac.rest.exception_handler`` now answers every subclass as the ninja
-  front end does (403, or 401 unauthenticated; 404; the 400s; another subclass
+  front end does (403, or 401 unauthenticated with the authenticator's
+  ``WWW-Authenticate`` challenge when it has one; 404; the 400s; another subclass
   with its status, code and message).
+
+* A ninja list answered a bad ``page`` or ``page_size`` (400, or 422 with uniform
+  errors off) before its request-level check and the conditional-list limit;
+  DRF answers 401 / 403 / ``conditional_list_too_large`` first. ``crud_router``'s
+  list now answers in DRF's order (see ``authorize_before_parameters``).
 
 * A ninja PUT (or POST) whose body had no ``Content-Length`` (a chunked body) was
   authorized against its content but validated and saved as ``{}``.

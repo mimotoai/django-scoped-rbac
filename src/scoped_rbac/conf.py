@@ -122,7 +122,10 @@ def conditional_list_max_rows():
     :class:`scoped_rbac.access.ConditionalListTooLarge`), rather than evaluating
     them all and passing their keys to the database in one query (past the
     database's limit on query parameters, a 500). Keep it below that limit
-    (SQLite: 32 766, 999 before 3.32; PostgreSQL with psycopg: 65 535). For
+    (SQLite: 32 766, 999 before 3.32; PostgreSQL with psycopg: 65 535). It
+    counts the rows of the conditional contexts before any other filter of the
+    list: for large contexts, grant the list outright (without a condition) or
+    raise it. The system check ``scoped_rbac.E003`` checks it at startup. For
     example:
 
     .. code-block:: python
