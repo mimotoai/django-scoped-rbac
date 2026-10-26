@@ -1,9 +1,9 @@
+import json
 import threading
 from collections import OrderedDict
 from uuid import uuid4
 
 from django.conf import settings
-from django.core.signals import setting_changed
 from django.db import models
 from django.utils.timezone import now
 
@@ -59,36 +59,62 @@ def clear_checked_policies() -> None:
         _checked_policies.clear()
 
 
-def _settings_changed(setting, **kwargs):
-    if setting == "SCOPED_RBAC":
-        clear_checked_policies()
-
-
-# A change of SCOPED_RBAC (override_settings) may change operators and CEL
-# functions; so does a new resolution of the settings (checked in _checked).
-setting_changed.connect(_settings_changed)
-
-
 def checked_policies_size() -> int:
     return len(_checked_policies)
 
 
+#: The types a cache key is made of: exactly these (not subclasses, such as
+#: ``SafeString``, which the check rejects where it wants a ``str``).
+_JSON_TYPES = (str, int, float, bool, type(None))
+#: Deeper than this, a definition is not a policy (nor a key): checked, not kept.
+_KEY_DEPTH = 80
+
+
+def _cache_key(definition) -> str | None:
+    """`definition`'s canonical JSON when it is made only of exactly JSON types
+    (dicts with exactly-``str`` keys, lists, ``str``, ``int``, ``float``,
+    ``bool``, ``None``), so that equal keys are equal definitions to the check;
+    else (or nested too deeply) ``None``, and it is checked but not kept. Keys
+    keep their order (the node's JSON is sorted anyway)."""
+    stack = [(definition, 0)]
+    while stack:
+        value, depth = stack.pop()
+        if depth > _KEY_DEPTH:
+            return None
+        kind = type(value)
+        if kind is dict:
+            for key, item in value.items():
+                if type(key) is not str:
+                    return None
+                stack.append((item, depth + 1))
+        elif kind is list:
+            stack.extend((item, depth + 1) for item in value)
+        elif kind not in _JSON_TYPES:
+            return None
+    return json.dumps(definition, ensure_ascii=False)
+
+
+def _check_reason(definition):
+    """``(node, None)``, or ``(None, reason)`` with the reason as text (a cached
+    rejection keeps no exception, and so no traceback)."""
+    try:
+        return _check(definition), None
+    except (TypeError, ValueError) as error:
+        return None, f"{type(error).__name__}: {error}"
+
+
 def _checked(definition):
-    """``(node, None)`` or ``(None, error)`` for `definition`, from the cache when
+    """``(node, None)`` or ``(None, reason)`` for `definition`, from the cache when
     it was checked under the current settings."""
     global _checked_policies_settings
-    # The content, told apart by type (json.dumps would make 1 and "1" one key).
-    try:
-        key = repr(definition)
-    except RecursionError:
-        # Nested too deeply to be a policy (or a key): checked, not kept.
-        key = None
     current = scoped_rbac_settings()
+    # Resolved outside the check: a broken CEL_FUNCTIONS or OPERATORS setting is
+    # ImproperlyConfigured, not a definition rejected (or a role skipped).
+    current.cel_environment  # noqa: B018
+    operators()
+    key = _cache_key(definition)
     if key is None:
-        try:
-            return _check(definition), None
-        except (TypeError, ValueError) as error:
-            return None, error
+        return _check_reason(definition)
     with _checked_policies_lock:
         if _checked_policies_settings is not current:
             _checked_policies.clear()
@@ -97,10 +123,7 @@ def _checked(definition):
         if found is not None:
             _checked_policies.move_to_end(key)
             return found
-    try:
-        found = (_check(definition), None)
-    except (TypeError, ValueError) as error:
-        found = (None, error)
+    found = _check_reason(definition)
     with _checked_policies_lock:
         if _checked_policies_settings is current:
             _checked_policies[key] = found
@@ -121,7 +144,8 @@ def checked_policy(definition):
     writes, of the roles a user's policy is built from and of
     :attr:`Role.as_policy`.
 
-    Checked once per content (``repr``) and kept, at most
+    Checked once per content (its canonical JSON, see :func:`_cache_key`) and
+    kept, at most
     :data:`CHECKED_POLICIES_SIZE` definitions, least recently used first out,
     until the settings change. The node is shared: policies are immutable. A
     configuration error (``ImproperlyConfigured``) propagates.
@@ -223,11 +247,11 @@ class Role(AccessControlledModel):
         """The role's policy (:func:`checked_policy`). Raises ``ValueError``,
         naming the role, for a definition the check rejects: exactly those whose
         assignments a user's policy leaves out."""
-        node, error = _checked(self.definition)
+        node, reason = _checked(self.definition)
         if node is None:
             raise ValueError(
-                f"Role {self.pk} has a definition that is not a valid policy: {error}"
-            ) from error
+                f"Role {self.pk} has a definition that is not a valid policy: {reason}"
+            )
         return node
 
     def to_cel(self):

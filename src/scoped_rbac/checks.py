@@ -64,7 +64,7 @@ def check_conditional_list_max_rows(app_configs, **kwargs):
     ``int`` (it is checked per request too)."""
     try:
         conf.conditional_list_max_rows()
-    except ImproperlyConfigured as exc:
+    except (ImportError, ImproperlyConfigured) as exc:
         return [
             checks.Error(
                 str(exc),

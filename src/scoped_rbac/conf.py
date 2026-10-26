@@ -1,5 +1,8 @@
+from collections.abc import Mapping
+
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
+from django.core.signals import setting_changed
 from django.utils.module_loading import import_string
 
 DEFAULTS = {
@@ -218,7 +221,12 @@ class Settings:
         if self._cel_environment is None:
             from scoped_rbac.cel import new_environment
 
-            self._cel_environment = new_environment(self.cel_functions)
+            try:
+                self._cel_environment = new_environment(self.cel_functions)
+            except (TypeError, ValueError, ImportError) as exc:
+                raise ImproperlyConfigured(
+                    f'SCOPED_RBAC["CEL_FUNCTIONS"] cannot be registered: {exc}'
+                ) from exc
         return self._cel_environment
 
     @property
@@ -312,11 +320,28 @@ class Settings:
                     ) from exc
             if callable(value):
                 value = value()
+            if not isinstance(value, Mapping):
+                raise ImproperlyConfigured(
+                    f'SCOPED_RBAC["{setting_key}"] must be a mapping (or the dotted '
+                    f"path of one, or a callable returning one), not {value!r}"
+                )
             result.update(value)
         return result
 
 
 RESOLVED_SETTINGS = None
+
+
+def _settings_changed(setting, **kwargs):
+    """Resolve the settings again when ``SCOPED_RBAC`` changes
+    (``override_settings``): a new :class:`Settings` object, which also clears
+    what is computed from it (``scoped_rbac.models.checked_policy``)."""
+    global RESOLVED_SETTINGS
+    if setting == "SCOPED_RBAC":
+        RESOLVED_SETTINGS = None
+
+
+setting_changed.connect(_settings_changed)
 
 
 def scoped_rbac_settings():

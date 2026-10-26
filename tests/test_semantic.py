@@ -614,3 +614,14 @@ def test_check_e003_passes_with_the_default_and_a_positive_int(monkeypatch):
         conf, "RESOLVED_SETTINGS", conf.Settings([{"CONDITIONAL_LIST_MAX_ROWS": 5}])
     )
     assert e003_errors() == []
+
+
+def test_check_e003_reports_settings_that_cannot_be_imported(monkeypatch):
+    from scoped_rbac import conf
+
+    monkeypatch.setattr(
+        conf, "RESOLVED_SETTINGS", conf.Settings(["tests.no_such_module.SETTINGS"])
+    )
+
+    (error,) = e003_errors()
+    assert "no_such_module" in error.msg

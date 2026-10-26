@@ -196,3 +196,69 @@ def test_the_cache_is_bounded():
         models.checked_policy({"G": [f"T{n}"]})
 
     assert models.checked_policies_size() == models.CHECKED_POLICIES_SIZE
+
+
+# Fix round 3: a broken CEL_FUNCTIONS / OPERATORS setting is a configuration
+# error, never a rejected (or skipped) definition.
+
+
+@pytest.mark.parametrize(
+    "entries, definition",
+    [
+        ({"CEL_FUNCTIONS": {"f": 42}}, {"G": {"T": {"condition": "name == 'x'"}}}),
+        ({"CEL_FUNCTIONS": {"g": dict}}, {"G": {"T": {"condition": "name == 'x'"}}}),
+        ({"OPERATORS": "os.path"}, {"G": {"T": {"condition": {"operator": "op"}}}}),
+    ],
+    ids=["function-not-callable", "function-without-signature", "operators-module"],
+)
+def test_a_broken_cel_or_operators_setting_is_improperly_configured(
+    monkeypatch, entries, definition
+):
+    models.clear_checked_policies()
+    monkeypatch.setattr(conf, "RESOLVED_SETTINGS", conf.Settings([entries]))
+
+    with pytest.raises(ImproperlyConfigured):
+        models.checked_policy(definition)
+    with pytest.raises(ImproperlyConfigured):
+        Role(pk=7, definition=definition).as_policy  # noqa: B018
+
+
+def test_override_settings_with_a_new_operator_accepts_definitions_using_it(settings):
+    definition = {"G": {"T": {"condition": {"operator": "round3_op"}}}}
+    assert models.checked_policy(definition) is None
+
+    settings.SCOPED_RBAC = {
+        **settings.SCOPED_RBAC,
+        "OPERATORS": {"round3_op": lambda resource, configuration: True},
+    }
+
+    assert models.checked_policy(definition) is not None
+
+
+def test_a_str_subclass_never_hits_the_cached_entry_of_its_str():
+    from django.utils.safestring import SafeString
+
+    models.clear_checked_policies()
+    assert models.checked_policy({"G": ["T"]}) is not None
+
+    # The checker rejects keys and expressions that are not exactly str.
+    assert models.checked_policy({"G": [SafeString("T")]}) is None
+    assert models.checked_policy({SafeString("G"): ["T"]}) is None
+    condition = unique_condition()
+    assert models.checked_policy({"G": {"T": {"condition": condition}}}) is not None
+    assert (
+        models.checked_policy({"G": {"T": {"condition": SafeString(condition)}}})
+        is None
+    )
+
+
+def test_cached_rejections_keep_no_exception():
+    models.clear_checked_policies()
+    for definition in ({"G": 5}, {"G": {"T": {"condition": "name =="}}}):
+        assert models.checked_policy(definition) is None
+        with pytest.raises(ValueError, match="Role 3"):
+            Role(pk=3, definition=definition).as_policy  # noqa: B018
+
+    kept = list(models._checked_policies.values())
+    assert kept
+    assert not any(isinstance(part, BaseException) for entry in kept for part in entry)
