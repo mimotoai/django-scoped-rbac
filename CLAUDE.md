@@ -59,7 +59,9 @@ A PostToolUse hook ruff-formats Python files after each edit.
   `save_checked`, `install_error_handlers`, `resolve_user`/`NINJA_USER`), `crud.py`
   (`crud_router`),
   `schemas.py` and `api.py` (scoped-rbac's own endpoints). Call
-  `install_error_handlers` before the API's routers are bound. A session user's
+  `install_error_handlers` before the API's routers are bound; it also sets
+  `api.parser` to `RbacBodyParser` (typed bodies read what was authorized) and
+  refuses an API with a parser of its own. A session user's
   unsafe requests are CSRF-checked unless a `NINJA_USER` hook returns the session
   user (don't).
 - `permissions.py` — `policy_for(request)` builds a user's `RootPolicy` from the

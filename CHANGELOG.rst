@@ -540,15 +540,30 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   ``RbacJSONParser`` under **Changed**), so that what is authorized is what is
   validated.
 
-* **Security:** ``request_content``, which ``rbac_load`` authorizes a PUT's body
-  with, fails closed: a body with content that it cannot read is answered as
-  DRF answers it (400 ``parse_error``, 415 for a JSON body of another media
-  type), never authorized as ``{}`` (the default context). An adopter's
-  operation with a typed payload parameter and ``rbac_load`` alone (no
-  ``item_check``, no ``save_checked``) could otherwise write a body ninja's
-  parser reads (a byte-order mark, UTF-16, ``NaN``, or a form's fields) into a
-  context it was not checked in. ``{}`` is kept for an empty body and a JSON
-  value that is not an object; a form body gives its fields.
+* **Security:** an adopter's ninja operation with a typed body parameter and
+  ``rbac_load`` alone (no ``item_check``, no ``save_checked``) could write a
+  body into a context it was not checked in: ``rbac_load`` authorized ``{}``
+  (the default context) where ninja's parser (``json.loads(request.body)``)
+  read the body: one with a byte-order mark, UTF-16, ``NaN``, a JSON part of a
+  multipart form, or, under ASGI, a body sent without ``Content-Length``
+  (chunked) or with ``Content-Length: 0``, which Django's ``ASGIRequest`` reads
+  anyway. Now:
+
+  - ``request_content`` reads a body as ``request_json`` does: 400
+    ``parse_error`` for a body DRF cannot read, 415 for another media type;
+    ``{}`` only when DRF reads no body (``Content-Length`` 0 or missing) or for
+    a JSON value that is not an object; a form gives its fields;
+  - ``install_error_handlers`` sets the API's parser to the new
+    ``scoped_rbac.ninja.RbacBodyParser``, whose ``parse_body`` returns what
+    ``request_json`` returns (and raises its 400 / 415, answered as such, not as
+    ninja's own 400), so a typed body parameter reads exactly the body that was
+    authorized (nothing, when ``Content-Length`` is 0 or missing). A JSON part
+    of a multipart form is a 415, as in DRF's JSON-only front end; form and
+    file parameters are read as before.
+  - **Breaking (ninja):** ``install_error_handlers`` raises
+    ``ImproperlyConfigured`` for an API with a parser of its own
+    (``NinjaAPI(parser=...)`` other than ninja's ``Parser``); subclass
+    ``RbacBodyParser`` instead.
 
 * A ninja 429 whose throttle's ``wait()`` was 0 sent ``Retry-After: 0``; as in
   DRF, it now sends no ``Retry-After`` (a wait of 0.2 is ``Retry-After: 1`` in

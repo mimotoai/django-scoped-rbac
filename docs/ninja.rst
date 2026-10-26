@@ -52,6 +52,17 @@ that the JSON is the bytes DRF sends: compact, UTF-8, ``application/json`` witho
 be resolved to JSON types by your schemas, and ``allow_nan=False`` turns a ``NaN`` or
 infinity into a 500, like DRF's ``STRICT_JSON``.
 
+``install_error_handlers`` also sets the API's parser (``api.parser``) to
+``scoped_rbac.ninja.RbacBodyParser``, so that an operation's typed body parameters
+read the body scoped-rbac authorizes, as DRF's ``request.data`` reads it (see
+``request_json``): nothing when ``Content-Length`` is 0 or missing (even where an
+ASGI server read a chunked body), 415 for a body of another media type than JSON
+(and for a JSON part of a multipart form), 400 ``parse_error`` for a body DRF
+cannot read. Form and file parameters are read as by ninja's ``Parser``. An API
+created with a parser of your own (``NinjaAPI(parser=...)``) is refused
+(``ImproperlyConfigured``): it could read a body otherwise than it was authorized;
+subclass ``RbacBodyParser`` without changing ``parse_body`` instead.
+
 The system check ``scoped_rbac.E002`` fails if ``scoped_rbac.semantic_urls`` is not in
 the URLconf.
 
@@ -189,11 +200,14 @@ forbidden context), rolling back on failure. Handlers must be ``def``, not
 ``async def``.
 
 The body a PUT's ``rbac_load`` (and ``authorize_write`` given
-``request_content(request)``) authorizes is the body read as DRF reads it: a body
-with content that DRF cannot read, or that ninja's parser would read otherwise
-(a byte-order mark, UTF-16 without its ``charset``, ``NaN``), is a 400
-``parse_error``, and a JSON body of another media type a 415, never authorized as
-an empty body; a form gives its fields. Use ``save_checked`` too: it re-checks
+``request_content(request)``) authorizes is the body read as DRF reads it, and,
+with the parser ``install_error_handlers`` sets, the body a typed body parameter
+is validated from: a body that DRF cannot read, or that ``json.loads`` of its
+bytes reads otherwise (a byte-order mark, UTF-16 without its ``charset``, ``NaN``,
+UTF-8 declared as latin-1), is a 400 ``parse_error``, and a JSON body of another
+media type a 415. A body is read as empty (``{}``) only when DRF reads none
+(``Content-Length`` 0 or missing), and then the operation's parameters read none
+either; a form gives its fields to both. Use ``save_checked`` too: it re-checks
 what was written.
 
 ninja runs an operation's throttles before its handler, and so before ``rbac_load``
