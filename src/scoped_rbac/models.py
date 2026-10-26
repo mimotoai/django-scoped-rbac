@@ -4,7 +4,8 @@ from django.conf import settings
 from django.db import models
 from django.utils.timezone import now
 
-from .policy import policy_from_json
+from .conf import operators
+from .policy import Expression, Operator, as_node, policy_from_json
 from .registry import ResourceType, register_access_controlled_model
 
 #: The message of the validation error of a Role ``definition`` that is a JSON
@@ -12,16 +13,45 @@ from .registry import ResourceType, register_access_controlled_model
 INVALID_DEFINITION_MESSAGE = "Not a valid policy definition."
 
 
-def is_valid_definition(definition) -> bool:
-    """Whether `definition` is a policy :func:`~scoped_rbac.policy.policy_from_json`
-    reads without an error (it raises ``TypeError``, ``ValueError``, ``Exception``
-    and others for content that is not a policy). Conditions are read, not
-    compiled: an invalid condition is kept, and fails when evaluated."""
+def checked_policy(definition):
+    """
+    The policy of `definition` (a Role's), or ``None`` when it is not a policy
+    whose conditions can be evaluated: :func:`~scoped_rbac.policy.policy_from_json`
+    cannot read it (it raises ``TypeError``, ``ValueError``, ``Exception`` and
+    others), or one of its conditions is invalid (issue #17), a CEL expression
+    that does not compile in the settings' environment, or an operator that is
+    not registered (:func:`scoped_rbac.conf.operators`). The one check of both
+    front ends' writes and of the roles a user's policy is built from.
+    """
     try:
-        policy_from_json(definition)
+        node = as_node(policy_from_json(definition))
+        for condition in _conditions(node):
+            if not condition.is_valid:
+                return None
+            if isinstance(condition, Expression):
+                # Compiled as evaluation compiles it, and kept for it.
+                condition.compiled_expression  # noqa: B018
+            elif isinstance(condition, Operator):
+                if condition.operator_name not in operators():
+                    return None
     except Exception:
-        return False
-    return True
+        return None
+    return node
+
+
+def _conditions(node):
+    """Every condition of `node` and of the nodes below it."""
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        yield from current.conditions
+        stack.extend(as_node(child) for child in current.children.values())
+
+
+def is_valid_definition(definition) -> bool:
+    """Whether `definition` is a policy whose conditions can be evaluated
+    (:func:`checked_policy`)."""
+    return checked_policy(definition) is not None
 
 
 class IdentifiedByIRI:

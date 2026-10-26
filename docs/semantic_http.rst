@@ -154,7 +154,9 @@ Statuses of authorization
      - 400 ``reserved_rbac_context``.
    * - A write that changes the primary key
      - 400 ``primary_key_changed``.
-   * - A Role ``definition`` that is a JSON object but not a policy
+   * - A Role ``definition`` that is a JSON object but not a policy, or has a
+       condition that cannot be evaluated (CEL that does not compile, an unknown
+       operator)
      - 400 validation problem, ``definition``: ``invalid``, "Not a valid policy
        definition.".
    * - A list whose conditional grant would be evaluated on more objects than

@@ -1024,6 +1024,19 @@ _ROLE_BODIES = {
         "rbac_context": "A",
         "definition": {"http.GET": {"thing": None}},
     },
+    # Conditions that cannot be evaluated: a 400 too.
+    "definition-cel-syntax": {
+        "rbac_context": "A",
+        "definition": {"http.GET": {"thing": {"condition": "name =="}}},
+    },
+    "definition-cel-not-a-string": {
+        "rbac_context": "A",
+        "definition": {"http.GET": {"thing": {"condition": 5}}},
+    },
+    "definition-unknown-operator": {
+        "rbac_context": "A",
+        "definition": {"http.GET": {"thing": {"condition": {"operator": "nope"}}}},
+    },
     "context-number": {"rbac_context": 5, "definition": {}},
     "context-float": {"rbac_context": 1.5, "definition": {}},
     "context-bool": {"rbac_context": True, "definition": {}},

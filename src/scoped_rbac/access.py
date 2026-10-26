@@ -20,7 +20,7 @@ from .conf import (
     policy_for_staff,
     policy_for_unauthenticated,
 )
-from .models import RoleAssignment
+from .models import RoleAssignment, checked_policy
 from .policy import Permission, RootPolicy
 from .rbac_contexts import SOME_CONTEXT
 
@@ -175,19 +175,18 @@ def _build_policy_for(request):
 
 
 def _role_policy(role):
-    """`role`'s policy, or ``None`` (logged) when its definition is not a policy:
-    a role saved before definitions were validated grants nothing (fail closed),
-    rather than failing every request of its holders."""
-    try:
-        return role.as_policy
-    except Exception:
+    """`role`'s policy, or ``None`` (logged) when its definition fails the check
+    of the front ends' writes (:func:`scoped_rbac.models.checked_policy`): a role
+    saved before definitions were checked grants nothing (fail closed), rather
+    than failing the requests of its holders."""
+    checked = checked_policy(role.definition)
+    if checked is None:
         logger.error(
-            "Role %s has a definition that is not a policy; its assignments grant "
-            "nothing until it is fixed.",
+            "Role %s has a definition that is not a policy whose conditions can be "
+            "evaluated; its assignments grant nothing until it is fixed.",
             role.pk,
-            exc_info=True,
         )
-        return None
+    return checked
 
 
 def action_iri_for(method):

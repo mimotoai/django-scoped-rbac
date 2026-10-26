@@ -1021,6 +1021,15 @@ NOT_A_POLICY = [
     {"http.GET": {ROLE: [5]}},
     {"http.GET": {ROLE: None}},
     {"a": {"b": [1, None]}},
+    # Conditions that cannot be evaluated: CEL that does not compile, a CEL
+    # expression that is not a string, an operator that is not registered.
+    {"http.GET": {ROLE: {"condition": "name =="}}},
+    {"http.GET": [{ROLE: "rbac_context =="}]},
+    {"http.GET": {ROLE: {"condition": 5}}},
+    {"condition": {"x": 1}},
+    {"http.GET": {ROLE: {"condition": {"operator": "no_such_operator"}}}},
+    {"condition": {"operator": 5}},
+    {"http.GET": {ROLE: [{"operator": "no_such_operator"}]}},
 ]
 INVALID_DEFINITION = problems.validation_problem(
     {"definition": [("invalid", "Not a valid policy definition.")]}
@@ -1121,3 +1130,49 @@ def test_a_conditional_list_over_the_limit_is_a_400(
     assert over.status == 400, over
     assert over.headers["Content-Type"] == problems.PROBLEM_JSON
     assert over.body == TOO_LARGE
+
+
+VALID_CONDITIONS = [
+    {"http.GET": {ROLE: {"condition": "name == 'x'"}}},
+    {"http.GET": [{ROLE: "rbac_context == 'A'"}]},
+    {"http.GET": {ROLE: {"condition": {"operator": "istrue"}}}},
+    {"http.GET": {ROLE: [{"operator": "a_at_least", "n": 1}]}},
+]
+
+
+@pytest.mark.parametrize("definition", VALID_CONDITIONS)
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_definition_with_evaluable_conditions_is_accepted(
+    editor, front_end, definition
+):
+    exchange = call(
+        front_end,
+        editor,
+        "POST",
+        "scoped-rbac/roles/",
+        json={"rbac_context": "A", "definition": definition},
+    )
+
+    assert exchange.status == 201, exchange
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_holder_of_a_stored_role_with_invalid_cel_keeps_the_valid_grants(
+    user, front_end, caplog
+):
+    # Stored before conditions were validated: evaluating its condition would
+    # raise. Its grants are skipped (logged); the valid role's are kept.
+    bad = grant(user, {"http.GET": {ROLE: {"condition": "rbac_context =="}}}, "A")
+    grant(user, {"http.GET": [ROLE]}, "B")
+    in_a, in_b = make_role({}, "A"), make_role({}, "B")
+
+    with caplog.at_level("WARNING", logger="scoped_rbac.access"):
+        hidden = call(front_end, user, "GET", f"scoped-rbac/roles/{in_a.pk}/")
+        readable = call(front_end, user, "GET", f"scoped-rbac/roles/{in_b.pk}/")
+        policy = call(front_end, user, "GET", "scoped-rbac/user-rbac-policy/")
+
+    assert hidden.status == 404, hidden
+    assert readable.status == 200, readable
+    granted = {"http.GET": {ROLE: True}}
+    assert policy.body == {"B": granted, SOME_CONTEXT: granted}
+    assert any(str(bad.pk) in record.getMessage() for record in caplog.records)

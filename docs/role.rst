@@ -61,11 +61,13 @@ Element Definitions
      - object
      - The policy the role grants wherever it is assigned: action IRI, then resource
        type IRI, then ``true`` or a condition. The format is that of :ref:`Policies`.
-       A JSON object that is not a policy (``{"http.GET": 5}``) is a 400,
-       ``{"definition": [{"code": "invalid", "message": "Not a valid policy
-       definition."}]}``, from both front ends. Conditions are not compiled when the
-       role is written. A role stored with a definition that is not a policy (before
-       this check) grants nothing, and is logged (logger ``scoped_rbac.access``).
+       A JSON object that is not a policy (``{"http.GET": 5}``), or whose conditions
+       cannot be evaluated (a CEL expression that does not compile in the settings'
+       environment or is not a string, an operator that is not registered), is a
+       400, ``{"definition": [{"code": "invalid", "message": "Not a valid policy
+       definition."}]}``, from both front ends. A role stored with such a definition
+       (before this check) grants nothing, and is logged (logger
+       ``scoped_rbac.access``).
 
 Methods
 =======

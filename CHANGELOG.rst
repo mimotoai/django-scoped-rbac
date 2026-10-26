@@ -202,15 +202,19 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
-* A Role ``definition`` must be a policy: a JSON object that
-  ``policy_from_json`` cannot read (``{"http.GET": 5}``) is a 400 validation
-  problem, ``definition``: ``invalid``, "Not a valid policy definition.", from
-  both front ends (POST, PUT and PATCH). Such a role used to be saved, and then
-  failed every request of the users it was assigned to with a 500. Conditions
-  are still not compiled when the role is written. A role already stored with
-  such a definition now grants nothing (fail closed) and is logged as an error
-  (logger ``scoped_rbac.access``, with the role's primary key), instead of
-  failing its holders' requests.
+* A Role ``definition`` must be a policy whose conditions can be evaluated: a
+  JSON object that ``policy_from_json`` cannot read (``{"http.GET": 5}``), or with
+  a condition that is invalid (issue #17), a CEL expression that does not compile
+  in the settings' environment, or an operator that is not registered, is a 400
+  validation problem, ``definition``: ``invalid``, "Not a valid policy
+  definition.", from both front ends (POST, PUT and PATCH), checked by
+  ``scoped_rbac.models.checked_policy``. Such a role used to be saved, and then
+  failed requests of the users it was assigned to with a 500 (every request, or
+  those reaching the condition). A role already stored with such a definition
+  now grants nothing (fail closed) and is logged as an error (logger
+  ``scoped_rbac.access``, with the role's primary key), instead of failing its
+  holders' requests. Evaluating an invalid condition of a policy built otherwise
+  (``policy.py``) still raises, as before.
 
 * The shipped schemas and contexts are read and parsed once, DRF's generated
   schema is built once per serializer class and ninja's once per
