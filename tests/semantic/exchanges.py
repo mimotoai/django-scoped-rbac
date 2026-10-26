@@ -18,6 +18,10 @@ MOUNT = "{mount}"
 #: The only response headers compared.
 KEPT_HEADERS = ("ETag", "Last-Modified", "Link", "Location", "Allow", "Content-Type")
 
+#: The response headers the parity suite ignores (with ``every_header``): those
+#: the design's normalization drops. Framework cookies are ``Set-Cookie``.
+IGNORED_HEADERS = ("Date", "Vary", "WWW-Authenticate", "Set-Cookie")
+
 _PREFIXES = ("scoped-rbac/", "example/")
 
 
@@ -28,30 +32,76 @@ class Exchange:
     body: Any
 
 
-def call(front_end, user, method, path, *, json=None, headers=None) -> Exchange:
+def call(
+    front_end,
+    user,
+    method,
+    path,
+    *,
+    json=None,
+    headers=None,
+    client=None,
+    content=None,
+    content_type=None,
+    every_header=False,
+) -> Exchange:
     """
     Send `method` `path` to `front_end`'s mount as `user` (``None``: anonymous).
 
     `path` starts with ``scoped-rbac/`` (scoped-rbac's own endpoints) or
     ``example/`` (the worked example) and may carry a query string. `json` is sent
     as an ``application/json`` body, `headers` as request headers.
+
+    `client` is the Django test ``Client`` to send with (default: a new one),
+    `content` a raw body (``str`` or ``bytes``) sent instead of `json`, and
+    `content_type` the body's media type (default ``application/json`` for
+    `json`, ``application/octet-stream`` for `content`).
+
+    With `every_header` (the parity suite), the exchange keeps every response
+    header but :data:`IGNORED_HEADERS`, as sent (a ``Content-Length`` is that of
+    the body with the mount replaced), and the body as text (``None`` when
+    empty), with the mount replaced: nothing else is normalized.
     """
     if not path.startswith(_PREFIXES):
         raise ValueError(f"path must start with one of {_PREFIXES}: {path!r}")
     mount = MOUNTS[front_end]
-    client = Client()
+    if client is None:
+        client = Client()
     if user is not None:
         client.force_login(user)
     kwargs = {"headers": dict(headers or {})}
-    if json is not None:
+    if content is not None:
+        kwargs["data"] = content
+        kwargs["content_type"] = content_type or "application/octet-stream"
+    elif json is not None:
         kwargs["data"] = jsonlib.dumps(json)
-        kwargs["content_type"] = "application/json"
+        kwargs["content_type"] = content_type or "application/json"
     response = client.generic(method, mount + path, **kwargs)
+    if every_header:
+        text = response.content.decode() if response.content else None
+        return Exchange(
+            status=response.status_code,
+            headers=_every_header(response, mount, text),
+            body=None if text is None else text.replace(mount, MOUNT),
+        )
     return Exchange(
         status=response.status_code,
         headers=_headers(response, mount),
         body=_normalized(_body(response), mount),
     )
+
+
+def _every_header(response, mount, text):
+    kept = {}
+    for name, value in response.headers.items():
+        if name.lower() in {ignored.lower() for ignored in IGNORED_HEADERS}:
+            continue
+        if name.lower() == "content-length" and text is not None:
+            if int(value) != len(response.content):
+                raise AssertionError(f"Content-Length {value} is not the body's")
+            value = str(len(text.replace(mount, MOUNT).encode()))
+        kept[name] = value.replace(mount, MOUNT)
+    return kept
 
 
 def _headers(response, mount):

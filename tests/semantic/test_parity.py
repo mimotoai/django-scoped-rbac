@@ -1,0 +1,247 @@
+"""
+Parity: the DRF and the ninja front end answer every request of the corpus
+(:mod:`tests.semantic.corpus`) alike, normalized only as the design allows: the
+mount prefix replaced, ``Date``, ``Vary``, ``WWW-Authenticate`` and framework
+cookies ignored. Both are mounted at once (tests/urls.py), over one database.
+
+Each case runs on each front end on fresh data: the setup and the request run in
+a savepoint that is then rolled back, with a clock and ETag sequence started
+afresh, so both front ends see the same rows, primary keys, times and ETags.
+"""
+
+import datetime
+import itertools
+import json
+import uuid
+
+import pytest
+from django.db import transaction
+from django.test import Client
+
+from scoped_rbac import conf, models
+from scoped_rbac.models import Role
+from scoped_rbac.policy import policy_from_json
+
+from .. import helpers
+from ..helpers import RA, ROLE, grant, make_role
+from ..models import ExampleUuidPkModel
+from .corpus import CASES, CASES_BY_ID, HIDDEN_PAIRS
+from .exchanges import MOUNTS, call
+
+FRONT_ENDS = ("drf", "ninja")
+
+SETUP_TIME = datetime.datetime(2026, 10, 1, 12, 0, 0, tzinfo=datetime.UTC)
+REQUEST_TIME = SETUP_TIME + datetime.timedelta(minutes=1)
+
+CSRF_SECRET = "a" * 32
+
+
+class Clock:
+    """``now()`` for the setup, then for the request; ``uuid4()`` a sequence."""
+
+    def __init__(self):
+        self.start()
+
+    def start(self):
+        self.time = SETUP_TIME
+        self.ids = itertools.count(1)
+
+    def now(self):
+        return self.time
+
+    def uuid4(self):
+        return uuid.UUID(int=next(self.ids))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    from django.utils import timezone
+
+    clock = Clock()
+    monkeypatch.setattr(timezone, "now", clock.now)
+    monkeypatch.setattr(models, "now", clock.now)
+    monkeypatch.setattr(models, "uuid4", clock.uuid4)
+    monkeypatch.setattr(helpers, "now", clock.now)
+    monkeypatch.setattr(ExampleUuidPkModel._meta.pk, "default", clock.uuid4)
+    return clock
+
+
+def _client(who):
+    if who in ("csrf", "csrf-token"):
+        client = Client(enforce_csrf_checks=True)
+        if who == "csrf-token":
+            client.cookies["csrftoken"] = CSRF_SECRET
+        return client
+    return Client()
+
+
+def run(case, front_end, user, clock, monkeypatch):
+    """The exchange of `case` on `front_end`, on fresh data (rolled back)."""
+    with transaction.atomic():
+        clock.start()
+        with monkeypatch.context() as patch:
+            if case.anonymous_policy is not None:
+                policy = policy_from_json(case.anonymous_policy)
+                patch.setattr(
+                    conf,
+                    "RESOLVED_SETTINGS",
+                    conf.Settings([{"POLICY_FOR_UNAUTHENTICATED": policy}]),
+                )
+            names = case.setup(user)
+            names["mount"] = MOUNTS[front_end]
+            (names["other_mount"],) = (
+                mount for name, mount in MOUNTS.items() if name != front_end
+            )
+            clock.time = REQUEST_TIME
+            headers = dict(case.headers(names)) if case.headers else {}
+            if case.who == "csrf-token":
+                headers["X-CSRFToken"] = CSRF_SECRET
+            body = case.json(names) if callable(case.json) else case.json
+            content = case.content(names) if callable(case.content) else case.content
+            exchange = call(
+                front_end,
+                None if case.who == "anonymous" else user,
+                case.method,
+                case.path.format(**names),
+                json=body,
+                headers=headers,
+                client=_client(case.who),
+                content=content,
+                content_type=case.content_type,
+                every_header=True,
+            )
+        transaction.set_rollback(True)
+    return exchange
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
+@pytest.mark.django_db
+def test_same_response_from_both(case, user, clock, monkeypatch):
+    drf = run(case, "drf", user, clock, monkeypatch)
+    ninja = run(case, "ninja", user, clock, monkeypatch)
+
+    assert drf == ninja
+
+
+@pytest.mark.parametrize(
+    "hidden, missing", HIDDEN_PAIRS, ids=[hidden for hidden, _ in HIDDEN_PAIRS]
+)
+@pytest.mark.django_db
+def test_hidden_same_as_missing_in_both(hidden, missing, user, clock, monkeypatch):
+    exchanges = {
+        (front_end, name): run(CASES_BY_ID[name], front_end, user, clock, monkeypatch)
+        for front_end in FRONT_ENDS
+        for name in (hidden, missing)
+    }
+
+    drf_hidden = exchanges["drf", hidden]
+    assert drf_hidden.status == 404, drf_hidden
+    for key, exchange in exchanges.items():
+        assert exchange == drf_hidden, key
+
+
+def test_the_corpus_covers_every_contract_row():
+    ids = set(CASES_BY_ID)
+    for required in (
+        "role-get",
+        "role-get-304-etag",
+        "role-put-412",
+        "role-put-428",
+        "role-put-400-malformed-if-match",
+        "role-create",
+        "role-put-ok",
+        "role-patch-ok",
+        "role-delete-ok",
+        "role-list-page-1",
+        "conditional-list-page-2",
+        "role-list-head",
+        "options-anonymous-scoped-rbac/roles/{role}/",
+        "options-anonymous-scoped-rbac/roles/",
+        "role-patch-into-write-only-context",
+        "role-put-into-forbidden-context",
+        "role-create-reserved-context",
+        "role-post-body-definition-list",
+        "role-get-anonymous",
+        "405-patch-scoped-rbac/roles/",
+        "policy-get",
+    ):
+        assert required in ids, required
+    for method in ("get", "head", "put", "patch", "delete"):
+        assert f"role-{method}-hidden" in ids
+    for method in ("put", "patch", "delete"):
+        assert f"role-{method}-visible-403" in ids
+
+
+# Both mounted at once, over one database
+
+
+def _etag(response):
+    return response.headers["ETag"]
+
+
+@pytest.mark.django_db
+def test_both_mounted_share_state(user):
+    grant(
+        user,
+        {m: [ROLE, f"{ROLE}/list"] for m in ("http.GET", "http.POST", "http.PATCH")},
+        "A",
+    )
+    drf, ninja = Client(), Client()
+    drf.force_login(user)
+    ninja.force_login(user)
+
+    created = drf.post(
+        "/drf/scoped-rbac/roles/",
+        data='{"rbac_context": "A", "definition": {"http.GET": ["x"]}}',
+        content_type="application/json",
+    )
+    assert created.status_code == 201, created.content
+    pk = Role.objects.get(definition={"http.GET": ["x"]}).pk
+    path = f"/ninja/scoped-rbac/roles/{pk}/"
+
+    not_modified = ninja.get(path, headers={"If-None-Match": _etag(created)})
+    assert not_modified.status_code == 304, not_modified.content
+    assert _etag(not_modified) == _etag(created)
+
+    patched = ninja.patch(
+        path,
+        data='{"definition": {"http.GET": ["y"]}}',
+        content_type="application/json",
+        headers={"If-Match": _etag(created)},
+    )
+    assert patched.status_code == 200, patched.content
+    assert patched.json()["definition"] == {"http.GET": ["y"]}
+    assert _etag(patched) != _etag(created)
+
+    seen_by_drf = drf.get(f"/drf/scoped-rbac/roles/{pk}/")
+    assert _etag(seen_by_drf) == _etag(patched)
+    assert seen_by_drf.json()["definition"] == {"http.GET": ["y"]}
+
+
+@pytest.mark.django_db
+def test_role_iri_accepted_across_mounts(user, django_user_model):
+    grant(user, {"http.POST": [RA], "http.GET": [RA]}, "A")
+    other = django_user_model.objects.create(username="other")
+    role = make_role({"http.GET": ["thing"]}, "A")
+    client = Client()
+    client.force_login(user)
+
+    response = client.post(
+        "/ninja/scoped-rbac/role-assignments/",
+        data=json.dumps(
+            {
+                "rbac_context": "A",
+                "user": f"urn:scoped-rbac:user:{other.pk}",
+                "role": f"http://testserver/drf/scoped-rbac/roles/{role.pk}/",
+            }
+        ),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 201, response.content
+    # The body names the role by the serving (ninja) front end's IRI.
+    assert (
+        response.json()["role"]
+        == f"http://testserver/ninja/scoped-rbac/roles/{role.pk}/"
+    )
+    assert other.roleassignment_set.get().role == role

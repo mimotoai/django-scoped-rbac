@@ -1,0 +1,1060 @@
+"""
+The parity corpus: the requests both front ends must answer alike (design section
+6, plan 3 Task 8), one or more per contract row and fixed rule.
+
+Each :class:`Case` sets up rows and grants for the requesting user (`setup`
+returns the names its `path`, `json` and `headers` are built from) and sends one
+request. :mod:`tests.semantic.test_parity` runs every case on fresh data on each
+front end and compares the two exchanges, normalized only as the design allows
+(the mount prefix; ``Date``, ``Vary``, ``WWW-Authenticate`` and framework
+cookies ignored).
+
+The worked example is ``tests/worked_example.py`` (``example/...``), not the old
+``tests/rest.py`` example viewset.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from django.contrib.auth import get_user_model
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
+from django.utils.http import http_date, quote_etag
+
+from scoped_rbac.models import Role, RoleAssignment
+
+from ..helpers import RA, ROLE, assign, grant, make_role
+from ..models import ExampleAccessControlledModel, ExampleUuidPkModel
+from ..worked_example import example_etag, example_modified
+
+EXAMPLE = ExampleAccessControlledModel.resource_type.iri
+
+ROLES = "scoped-rbac/roles/"
+RAS = "scoped-rbac/role-assignments/"
+EXAMPLES = "example/example-access-controlled-models/"
+POLICY = "scoped-rbac/user-rbac-policy/"
+
+METHODS = ("http.GET", "http.POST", "http.PUT", "http.PATCH", "http.DELETE")
+TYPES = (ROLE, RA, EXAMPLE)
+
+
+@dataclass
+class Case:
+    """
+    One request of the corpus.
+
+    - `setup(user)` creates rows and grants (for `user`, the requesting user
+      unless `who` says otherwise) and returns names; `path` is formatted with
+      them, and `json` and `headers` may be callables of them. The names also
+      hold ``mount`` (this front end's mount, e.g. ``"/drf/"``) and
+      ``other_mount`` (the other front end's).
+    - `who`: ``"user"`` (logged in, the test client's CSRF checks off),
+      ``"anonymous"``, ``"csrf"`` (logged in, CSRF checks on, no token) or
+      ``"csrf-token"`` (logged in, CSRF checks on, with a valid token).
+    - `content` / `content_type`: a raw body (or callable of the names) and its
+      media type, instead of `json` (`content_type` alone changes `json`'s).
+    - `anonymous_policy`: the ``POLICY_FOR_UNAUTHENTICATED`` (policy JSON) while
+      the case runs, if not the test settings'.
+    """
+
+    id: str
+    setup: Callable[[Any], dict]
+    method: str
+    path: str
+    json: Any = None
+    headers: Callable[[dict], dict] | None = None
+    who: str = "user"
+    content: Any = None
+    content_type: str | None = None
+    anonymous_policy: dict | None = None
+    tags: frozenset = field(default_factory=frozenset)
+
+
+# Grants
+
+
+def everywhere(*methods, types=TYPES):
+    """A definition granting `methods` on `types`, items and lists."""
+    return {
+        method: [name for iri in types for name in (iri, f"{iri}/list")]
+        for method in methods
+    }
+
+
+READ = everywhere("http.GET")
+EDIT = everywhere(*METHODS)
+
+
+# The world every case starts from
+
+
+def world(**grants):
+    """
+    A setup: the user's `grants` (context -> definition, or a list of
+    definitions), then the rows of every case:
+
+    - ``role`` (in "A"), ``role_b`` (in "B"), ``missing_role`` (no such pk);
+    - ``ra`` / ``ra_b``: assignments of them to ``other`` (a second user), in
+      "A" / "B", ``missing_ra``;
+    - ``example`` / ``example_b``: worked-example objects named "a" / "b" in "A"
+      / "B", ``missing_example``; ``example_0``: one in ``""`` named "zero";
+    - ``many``: a Role whose pk has two digits or more (for spellings like
+      ``1_0``);
+    - ``<row>_etag`` (quoted) and ``<row>_modified`` (an HTTP date) of each row.
+    """
+
+    def setup(user):
+        for context, definitions in grants.items():
+            if isinstance(definitions, dict):
+                definitions = [definitions]
+            for definition in definitions:
+                grant(user, definition, context)
+        other = get_user_model().objects.create(username="other")
+        role = make_role({"http.GET": ["thing"]}, "A")
+        role_b = make_role({"http.GET": ["thing"]}, "B")
+        ra = assign(other, role, "A")
+        ra_b = assign(other, role_b, "B")
+        example = ExampleAccessControlledModel.objects.create(
+            name="a", rbac_context="A"
+        )
+        example_b = ExampleAccessControlledModel.objects.create(
+            name="b", rbac_context="B"
+        )
+        example_0 = ExampleAccessControlledModel.objects.create(
+            name="zero", rbac_context=""
+        )
+        many = role_b
+        while many.pk < 10:
+            many = make_role({"filler": [str(many.pk)]}, "A")
+        names = {
+            "user": user.pk if user is not None else None,
+            "other": other.pk,
+            "many": many.pk,
+            "missing_role": Role.objects.order_by("-pk").first().pk + 1,
+            "missing_ra": RoleAssignment.objects.order_by("-pk").first().pk + 1,
+            "missing_example": (
+                ExampleAccessControlledModel.objects.order_by("-pk").first().pk + 1
+            ),
+        }
+        for name, row in (
+            ("role", role),
+            ("role_b", role_b),
+            ("ra", ra),
+            ("ra_b", ra_b),
+        ):
+            names[name] = row.pk
+            names[f"{name}_etag"] = quote_etag(row.etag)
+            names[f"{name}_modified"] = http_date(row.modified_at.timestamp())
+        for name, row in (
+            ("example", example),
+            ("example_b", example_b),
+            ("example_0", example_0),
+        ):
+            names[name] = row.pk
+            names[f"{name}_etag"] = quote_etag(example_etag(row))
+            names[f"{name}_modified"] = http_date(example_modified(row).timestamp())
+        return names
+
+    return setup
+
+
+def role_iri(n, pk_name="role", mount="mount"):
+    return f"http://testserver{n[mount]}{ROLES}{n[pk_name]}/"
+
+
+def user_iri(n, name="other"):
+    return f"urn:scoped-rbac:user:{n[name]}"
+
+
+def if_match(row):
+    return lambda n: {"If-Match": n[f"{row}_etag"]}
+
+
+# The resources: their item and list paths, a valid body, a valid PATCH body.
+
+
+@dataclass(frozen=True)
+class Resource:
+    name: str
+    iri: str
+    list_path: str
+    row: str  # the name of its row in "A" (and "<row>_b" in "B")
+    body: Callable[[dict], dict]
+    patch: Callable[[dict], dict]
+
+    def item(self, row=None):
+        return self.list_path + "{" + (row or self.row) + "}/"
+
+
+RESOURCES = [
+    Resource(
+        "role",
+        ROLE,
+        ROLES,
+        "role",
+        lambda n: {"rbac_context": "A", "definition": {"http.GET": ["other"]}},
+        lambda n: {"definition": {"http.GET": ["patched"]}},
+    ),
+    Resource(
+        "ra",
+        RA,
+        RAS,
+        "ra",
+        lambda n: {
+            "rbac_context": "A",
+            "user": user_iri(n),
+            "role": role_iri(n, "role_b"),
+        },
+        lambda n: {"role": role_iri(n, "role_b")},
+    ),
+    Resource(
+        "example",
+        EXAMPLE,
+        EXAMPLES,
+        "example",
+        lambda n: {"rbac_context": "A", "name": "replaced"},
+        lambda n: {"name": "patched"},
+    ),
+]
+
+
+def _body_in(body, context):
+    def build(n):
+        return {**body(n), "rbac_context": context}
+
+    return build
+
+
+def _no_body(_n):
+    return None
+
+
+CASES: list[Case] = []
+
+
+def case(*args, **kwargs):
+    CASES.append(Case(*args, **kwargs))
+
+
+# Item reads, conditional reads, hidden and missing objects
+
+for r in RESOURCES:
+    item, row = r.item(), r.row
+    hidden, missing = r.item(f"{row}_b"), r.item(f"missing_{row}")
+    reader = world(A=READ)
+    for method in ("GET", "HEAD"):
+        m = method.lower()
+        case(f"{r.name}-{m}", reader, method, item)
+        case(f"{r.name}-{m}-hidden", reader, method, hidden)
+        case(f"{r.name}-{m}-missing", reader, method, missing)
+        case(
+            f"{r.name}-{m}-304-etag",
+            reader,
+            method,
+            item,
+            headers=lambda n, row=row: {"If-None-Match": n[f"{row}_etag"]},
+        )
+        case(
+            f"{r.name}-{m}-304-star",
+            reader,
+            method,
+            item,
+            headers=lambda n: {"If-None-Match": "*"},
+        )
+        case(
+            f"{r.name}-{m}-304-date",
+            reader,
+            method,
+            item,
+            headers=lambda n, row=row: {"If-Modified-Since": n[f"{row}_modified"]},
+        )
+        case(
+            f"{r.name}-{m}-200-stale-etag",
+            reader,
+            method,
+            item,
+            headers=lambda n: {"If-None-Match": '"stale"'},
+        )
+        case(
+            f"{r.name}-{m}-200-old-date",
+            reader,
+            method,
+            item,
+            headers=lambda n: {"If-Modified-Since": "Mon, 01 Jan 2001 00:00:00 GMT"},
+        )
+        for kind, path, etag in (
+            ("hidden", hidden, f"{row}_b_etag"),
+            ("missing", missing, f"{row}_b_etag"),
+        ):
+            case(
+                f"{r.name}-{m}-{kind}-if-none-match",
+                reader,
+                method,
+                path,
+                headers=lambda n, etag=etag: {"If-None-Match": n[etag]},
+            )
+            case(
+                f"{r.name}-{m}-{kind}-if-none-match-star",
+                reader,
+                method,
+                path,
+                headers=lambda n: {"If-None-Match": "*"},
+            )
+            case(
+                f"{r.name}-{m}-{kind}-if-modified-since",
+                reader,
+                method,
+                path,
+                headers=lambda n: {
+                    "If-Modified-Since": "Fri, 01 Jan 2100 00:00:00 GMT"
+                },
+            )
+    case(f"{r.name}-get-anonymous", world(), "GET", item, who="anonymous")
+    case(f"{r.name}-get-no-grant", world(A=everywhere("http.PUT")), "GET", item)
+
+
+# Writes: 200/204, preconditions (428, 412, malformed), hidden and missing,
+# visible but not permitted, moves.
+
+for r in RESOURCES:
+    item, row = r.item(), r.row
+    hidden, missing = r.item(f"{row}_b"), r.item(f"missing_{row}")
+    editor = world(A=EDIT)
+    bodies = {"PUT": r.body, "PATCH": r.patch, "DELETE": _no_body}
+    for method, body in bodies.items():
+        m = method.lower()
+        case(f"{r.name}-{m}-ok", editor, method, item, body, if_match(row))
+        case(
+            f"{r.name}-{m}-ok-if-unmodified-since",
+            editor,
+            method,
+            item,
+            body,
+            lambda n, row=row: {"If-Unmodified-Since": n[f"{row}_modified"]},
+        )
+        case(
+            f"{r.name}-{m}-ok-if-match-star",
+            editor,
+            method,
+            item,
+            body,
+            lambda n: {"If-Match": "*"},
+        )
+        case(f"{r.name}-{m}-428", editor, method, item, body)
+        case(
+            f"{r.name}-{m}-412",
+            editor,
+            method,
+            item,
+            body,
+            lambda n: {"If-Match": '"stale"'},
+        )
+        case(
+            f"{r.name}-{m}-412-date",
+            editor,
+            method,
+            item,
+            body,
+            lambda n: {"If-Unmodified-Since": "Mon, 01 Jan 2001 00:00:00 GMT"},
+        )
+        case(
+            f"{r.name}-{m}-400-malformed-if-match",
+            editor,
+            method,
+            item,
+            body,
+            lambda n: {"If-Match": "not-quoted"},
+        )
+        for kind, path in (("hidden", hidden), ("missing", missing)):
+            case(f"{r.name}-{m}-{kind}", editor, method, path, body)
+            case(
+                f"{r.name}-{m}-{kind}-if-match-star",
+                editor,
+                method,
+                path,
+                body,
+                lambda n: {"If-Match": "*"},
+            )
+            case(
+                f"{r.name}-{m}-{kind}-if-match",
+                editor,
+                method,
+                path,
+                body,
+                lambda n, row=row: {"If-Match": n[f"{row}_b_etag"]},
+            )
+        # May read in "A", and use the method only in "B".
+        case(
+            f"{r.name}-{m}-visible-403",
+            world(
+                A=everywhere("http.GET", types=[r.iri]),
+                B=everywhere(f"http.{method}", types=[r.iri]),
+            ),
+            method,
+            item,
+            None if method == "DELETE" else _body_in(body, "A"),
+            if_match(row),
+        )
+        case(
+            f"{r.name}-{m}-anonymous",
+            world(),
+            method,
+            item,
+            body,
+            if_match(row),
+            who="anonymous",
+        )
+        case(f"{r.name}-{m}-no-grant", world(A=READ), method, item, body, if_match(row))
+    for method, body in (("PUT", r.body), ("PATCH", r.patch)):
+        m = method.lower()
+        grants_write_only = world(
+            A=everywhere("http.GET", f"http.{method}", types=[r.iri]),
+            B=everywhere(f"http.{method}", types=[r.iri]),
+        )
+        case(
+            f"{r.name}-{m}-into-write-only-context",
+            grants_write_only,
+            method,
+            item,
+            _body_in(body, "B"),
+            if_match(row),
+        )
+        case(
+            f"{r.name}-{m}-into-forbidden-context",
+            editor,
+            method,
+            item,
+            _body_in(body, "C"),
+            if_match(row),
+        )
+        case(
+            f"{r.name}-{m}-into-reserved-context",
+            world(**{"A": EDIT, "__x": EDIT}),
+            method,
+            item,
+            _body_in(body, "__x"),
+            if_match(row),
+        )
+
+
+# Creates
+
+for r in RESOURCES:
+    editor = world(A=EDIT)
+    case(f"{r.name}-create", editor, "POST", r.list_path, r.body)
+    case(
+        f"{r.name}-create-forbidden-context",
+        editor,
+        "POST",
+        r.list_path,
+        _body_in(r.body, "C"),
+    )
+    case(
+        f"{r.name}-create-reserved-context",
+        world(**{"A": EDIT, "__x": EDIT}),
+        "POST",
+        r.list_path,
+        _body_in(r.body, "__x"),
+    )
+    case(
+        f"{r.name}-create-superuser-reserved-context",
+        world(**{"*": EDIT}),
+        "POST",
+        r.list_path,
+        _body_in(r.body, "__secret"),
+    )
+    case(
+        f"{r.name}-create-anonymous",
+        world(),
+        "POST",
+        r.list_path,
+        r.body,
+        who="anonymous",
+    )
+    case(f"{r.name}-create-no-grant", world(A=READ), "POST", r.list_path, r.body)
+    case(f"{r.name}-create-empty-body", editor, "POST", r.list_path)
+
+
+# Lists: pages, HEAD, bad page parameters
+
+for r in RESOURCES:
+    reader = world(A=READ, B=READ)
+    lst = r.list_path
+    case(f"{r.name}-list", reader, "GET", lst)
+    case(f"{r.name}-list-head", reader, "HEAD", lst)
+    case(f"{r.name}-list-page-1", reader, "GET", lst + "?page_size=1")
+    case(f"{r.name}-list-page-2", reader, "GET", lst + "?page=2&page_size=1")
+    case(f"{r.name}-list-head-page-2", reader, "HEAD", lst + "?page=2&page_size=1")
+    case(f"{r.name}-list-past-last-page", reader, "GET", lst + "?page=99")
+    case(f"{r.name}-list-only-a", world(A=READ), "GET", lst)
+    for query in (
+        "page=0",
+        "page=x",
+        "page=",
+        "page_size=0",
+        "page_size=1001",
+        "page_size=x",
+        "page=0&page_size=0",
+    ):
+        case(f"{r.name}-list-bad-{query}", reader, "GET", f"{lst}?{query}")
+    case(f"{r.name}-list-max-page-size", reader, "GET", lst + "?page_size=1000")
+    case(
+        f"{r.name}-list-if-none-match",
+        reader,
+        "GET",
+        lst,
+        headers=lambda n: {"If-None-Match": "*"},
+    )
+    case(f"{r.name}-list-anonymous", world(), "GET", lst, who="anonymous")
+    case(f"{r.name}-list-no-grant", world(A=everywhere("http.PUT")), "GET", lst)
+
+# A conditional list grant, with pagination (plan 3 review focus 4).
+
+
+def _conditional_list(user):
+    names = world(
+        A={
+            "http.GET": {
+                f"{EXAMPLE}/list": {"condition": "name.startsWith('keep')"},
+                EXAMPLE: {"condition": "name.startsWith('keep')"},
+            }
+        },
+        B={"http.GET": {f"{EXAMPLE}/list": {"condition": "name == 'keep-b'"}}},
+    )(user)
+    for n in range(5):
+        ExampleAccessControlledModel.objects.create(name=f"keep-{n}", rbac_context="A")
+        ExampleAccessControlledModel.objects.create(name=f"drop-{n}", rbac_context="A")
+    ExampleAccessControlledModel.objects.create(name="keep-b", rbac_context="B")
+    ExampleAccessControlledModel.objects.create(name="keep-c", rbac_context="C")
+    return names
+
+
+for page in (1, 2, 3, 4):
+    case(
+        f"conditional-list-page-{page}",
+        _conditional_list,
+        "GET",
+        f"{EXAMPLES}?page={page}&page_size=2",
+    )
+case("conditional-list-all", _conditional_list, "GET", EXAMPLES)
+case(
+    "conditional-list-head-page-2",
+    _conditional_list,
+    "HEAD",
+    f"{EXAMPLES}?page=2&page_size=2",
+)
+
+
+# OPTIONS (anonymous, and a user without grants)
+
+for path in (
+    ROLES,
+    RAS,
+    EXAMPLES,
+    POLICY,
+    ROLES + "{role}/",
+    RAS + "{ra}/",
+    EXAMPLES + "{example}/",
+    ROLES + "{missing_role}/",
+):
+    for who in ("anonymous", "user"):
+        case(f"options-{who}-{path}", world(), "OPTIONS", path, who=who)
+
+
+# 405: a method the path does not serve (before the RBAC gate; for a logged-in
+# session without a CSRF token, the CSRF 403 first).
+
+for method, path in (
+    ("PATCH", ROLES),
+    ("PUT", ROLES),
+    ("DELETE", RAS),
+    ("POST", ROLES + "{role}/"),
+    ("POST", EXAMPLES + "{example}/"),
+    ("PUT", EXAMPLES),
+    ("POST", POLICY),
+    ("DELETE", POLICY),
+    ("TRACE", ROLES),
+):
+    m = method.lower()
+    case(f"405-{m}-{path}", world(A=READ), method, path, {})
+    case(f"405-{m}-anonymous-{path}", world(), method, path, {}, who="anonymous")
+    case(f"405-{m}-csrf-{path}", world(A=READ), method, path, {}, who="csrf")
+    case(
+        f"405-{m}-csrf-token-{path}", world(A=READ), method, path, {}, who="csrf-token"
+    )
+
+
+# The policy endpoint
+
+case("policy-get", world(A=READ, B=everywhere("http.PUT")), "GET", POLICY)
+case("policy-head", world(A=READ), "HEAD", POLICY)
+case("policy-get-anonymous", world(), "GET", POLICY, who="anonymous")
+case(
+    "policy-get-conditional",
+    world(A={"http.GET": {ROLE: {"condition": "rbac_context == 'A'"}}}),
+    "GET",
+    POLICY,
+)
+
+
+# CSRF (P3-12): a logged-in session's unsafe request needs the token.
+
+for r in RESOURCES:
+    editor = world(A=EDIT)
+    for who in ("csrf", "csrf-token"):
+        case(f"{r.name}-create-{who}", editor, "POST", r.list_path, r.body, who=who)
+        case(
+            f"{r.name}-put-{who}",
+            editor,
+            "PUT",
+            r.item(),
+            r.body,
+            if_match(r.row),
+            who=who,
+        )
+        case(
+            f"{r.name}-patch-{who}",
+            editor,
+            "PATCH",
+            r.item(),
+            r.patch,
+            if_match(r.row),
+            who=who,
+        )
+        case(
+            f"{r.name}-delete-{who}",
+            editor,
+            "DELETE",
+            r.item(),
+            None,
+            if_match(r.row),
+            who=who,
+        )
+        case(f"{r.name}-get-{who}", editor, "GET", r.item(), who=who)
+        case(
+            f"{r.name}-delete-hidden-{who}",
+            editor,
+            "DELETE",
+            r.item(f"{r.row}_b"),
+            None,
+            lambda n: {"If-Match": "*"},
+            who=who,
+        )
+case(
+    "example-create-anonymous-csrf-checks",
+    world(),
+    "POST",
+    EXAMPLES,
+    {"name": "x"},
+    who="anonymous",
+)
+
+
+# JSON-only bodies (P3-13, P3-15)
+
+_NOT_JSON = {
+    "text-plain": ("text/plain", '{"rbac_context": "A", "definition": {}}'),
+    "text-plain-charset": ("text/plain; charset=utf-8", '{"rbac_context": "A"}'),
+    "octet-stream": ("application/octet-stream", '{"rbac_context": "A"}'),
+    "form": ("application/x-www-form-urlencoded", "rbac_context=A&definition=x"),
+    "multipart": (
+        MULTIPART_CONTENT,
+        encode_multipart(BOUNDARY, {"rbac_context": "A", "definition": "x"}),
+    ),
+    "merge-patch": ("application/merge-patch+json", '{"rbac_context": "A"}'),
+    "problem-json": ("application/problem+json", '{"rbac_context": "A"}'),
+    "no-type": ("", '{"rbac_context": "A"}'),
+    "garbage-type": ("not a media type", '{"rbac_context": "A"}'),
+}
+
+for r in RESOURCES:
+    editor = world(A=EDIT)
+    for name, (content_type, content) in _NOT_JSON.items():
+        case(
+            f"{r.name}-create-{name}",
+            editor,
+            "POST",
+            r.list_path,
+            content=content,
+            content_type=content_type,
+        )
+        for method in ("PUT", "PATCH"):
+            case(
+                f"{r.name}-{method.lower()}-{name}",
+                editor,
+                method,
+                r.item(),
+                content=content,
+                content_type=content_type,
+                headers=if_match(r.row),
+            )
+    case(
+        f"{r.name}-create-json-charset",
+        editor,
+        "POST",
+        r.list_path,
+        r.body,
+        content_type="application/json; charset=utf-8",
+    )
+    case(
+        f"{r.name}-patch-json-charset",
+        editor,
+        "PATCH",
+        r.item(),
+        r.patch,
+        if_match(r.row),
+        content_type="application/json; charset=utf-8",
+    )
+    for name, content in (
+        ("not-json", "{not json"),
+        ("nan", '{"rbac_context": NaN}'),
+        ("empty-string", ""),
+        ("trailing", '{"rbac_context": "A"} x'),
+    ):
+        case(
+            f"{r.name}-create-parse-{name}",
+            editor,
+            "POST",
+            r.list_path,
+            content=content,
+            content_type="application/json",
+        )
+        case(
+            f"{r.name}-put-parse-{name}",
+            editor,
+            "PUT",
+            r.item(),
+            content=content,
+            content_type="application/json",
+            headers=if_match(r.row),
+        )
+
+
+# The anonymous user: hidden == missing (P3-14), readable but not permitted 401.
+
+_ANONYMOUS_MAY = {
+    "A": {
+        "http.DELETE": list(TYPES),
+        "http.PUT": list(TYPES),
+        "http.PATCH": list(TYPES),
+    },
+    "B": {"http.GET": list(TYPES)},
+}
+
+# (The anonymous cases are built below from explicit rows: an object in "C" is
+# hidden from the anonymous user, one in "B" readable, one in "A" writable.)
+
+
+def _anonymous_world(user):
+    names = world()(user)
+    other = get_user_model().objects.get(pk=names["other"])
+    role_c = make_role({"http.GET": ["thing"]}, "C")
+    names["role_c"] = role_c.pk
+    names["ra_c"] = assign(other, role_c, "C").pk
+    names["example_c"] = ExampleAccessControlledModel.objects.create(
+        name="c", rbac_context="C"
+    ).pk
+    for name, model in (
+        ("missing_role", Role),
+        ("missing_ra", RoleAssignment),
+        ("missing_example", ExampleAccessControlledModel),
+    ):
+        names[name] = model.objects.order_by("-pk").first().pk + 1
+    return names
+
+
+for r in RESOURCES:
+    for method, body in (
+        ("DELETE", _no_body),
+        ("PATCH", r.patch),
+        ("PUT", _body_in(r.body, "A")),
+        ("GET", _no_body),
+    ):
+        m = method.lower()
+        for kind, row in (
+            ("hidden", f"{r.row}_c"),
+            ("missing", f"missing_{r.row}"),
+            ("readable", f"{r.row}_b"),
+            ("permitted", r.row),
+        ):
+            case(
+                f"{r.name}-{m}-anonymous-{kind}",
+                _anonymous_world,
+                method,
+                r.item(row),
+                body,
+                lambda n, method=method: {} if method == "GET" else {"If-Match": "*"},
+                who="anonymous",
+                anonymous_policy=_ANONYMOUS_MAY,
+            )
+
+
+# References (Task 3 / Task 7): role and user IRIs.
+
+
+def _ra_body(role=None, user=None, context="A"):
+    def build(n):
+        body = {"rbac_context": context}
+        body["user"] = user_iri(n) if user is None else user(n)
+        body["role"] = role_iri(n) if role is None else role(n)
+        return body
+
+    return build
+
+
+def _many_spelled(spelling):
+    def build(n):
+        digits = str(n["many"])
+        return f"http://testserver{n['mount']}{ROLES}{spelling(digits)}/"
+
+    return build
+
+
+_ROLE_REFERENCES = {
+    "own-mount": lambda n: role_iri(n),
+    "other-mount": lambda n: role_iri(n, mount="other_mount"),
+    "many-canonical": _many_spelled(lambda d: d),
+    "foreign-host": lambda n: (
+        f"http://elsewhere.example{n['mount']}{ROLES}{n['role']}/"
+    ),
+    "other-scheme": lambda n: f"https://testserver{n['mount']}{ROLES}{n['role']}/",
+    "host-case": lambda n: f"http://TESTSERVER{n['mount']}{ROLES}{n['role']}/",
+    "non-role-url": lambda n: f"http://testserver{n['mount']}{RAS}{n['ra']}/",
+    "example-url": lambda n: f"http://testserver{n['mount']}{EXAMPLES}{n['example']}/",
+    "list-url": lambda n: f"http://testserver{n['mount']}{ROLES}",
+    "missing-role": lambda n: role_iri(n, "missing_role"),
+    "query": lambda n: role_iri(n) + "?x=1",
+    "fragment": lambda n: role_iri(n) + "#x",
+    "relative": lambda n: f"{n['mount']}{ROLES}{n['role']}/",
+    "no-slash": lambda n: role_iri(n)[:-1],
+    "underscore": _many_spelled(lambda d: f"{d[0]}_{d[1:]}"),
+    "plus": _many_spelled(lambda d: f"+{d}"),
+    "leading-zero": _many_spelled(lambda d: f"0{d}"),
+    "spaces": _many_spelled(lambda d: f"%20{d}"),
+    "number": lambda n: n["role"],
+    "null": lambda n: None,
+    "object": lambda n: {"url": role_iri(n)},
+    "empty": lambda n: "",
+    "not-a-url": lambda n: "not a url",
+    "bad-port": lambda n: "http://testserver:99999/x/",
+}
+
+_USER_REFERENCES = {
+    "urn": lambda n: user_iri(n),
+    "missing": lambda n: f"urn:scoped-rbac:user:{n['other'] + 1000}",
+    "leading-zero": lambda n: f"urn:scoped-rbac:user:0{n['other']}",
+    "plus": lambda n: f"urn:scoped-rbac:user:+{n['other']}",
+    "not-a-pk": lambda n: "urn:scoped-rbac:user:x",
+    "empty-pk": lambda n: "urn:scoped-rbac:user:",
+    "url": lambda n: f"http://testserver{n['mount']}users/{n['other']}/",
+    "number": lambda n: n["other"],
+    "null": lambda n: None,
+    "list": lambda n: [user_iri(n)],
+}
+
+_ra_creator = world(A=EDIT)
+for name, reference in _ROLE_REFERENCES.items():
+    case(f"ra-create-role-{name}", _ra_creator, "POST", RAS, _ra_body(role=reference))
+    case(
+        f"ra-patch-role-{name}",
+        _ra_creator,
+        "PATCH",
+        RAS + "{ra}/",
+        lambda n, reference=reference: {"role": reference(n)},
+        if_match("ra"),
+    )
+for name, reference in _USER_REFERENCES.items():
+    case(f"ra-create-user-{name}", _ra_creator, "POST", RAS, _ra_body(user=reference))
+    case(
+        f"ra-put-user-{name}",
+        _ra_creator,
+        "PUT",
+        RAS + "{ra}/",
+        _ra_body(user=reference),
+        if_match("ra"),
+    )
+case(
+    "ra-create-both-bad",
+    _ra_creator,
+    "POST",
+    RAS,
+    _ra_body(role=lambda n: "x", user=lambda n: "y"),
+)
+
+
+# Invalid bodies (P3-8): types, missing fields, non-object bodies.
+
+_ROLE_BODIES = {
+    "definition-list": {"rbac_context": "A", "definition": []},
+    "definition-string": {"rbac_context": "A", "definition": "x"},
+    "definition-null": {"rbac_context": "A", "definition": None},
+    "definition-number": {"rbac_context": "A", "definition": 1},
+    "definition-missing": {"rbac_context": "A"},
+    "definition-empty": {"rbac_context": "A", "definition": {}},
+    "definition-nested": {"rbac_context": "A", "definition": {"a": {"b": [1, None]}}},
+    "context-number": {"rbac_context": 5, "definition": {}},
+    "context-float": {"rbac_context": 1.5, "definition": {}},
+    "context-bool": {"rbac_context": True, "definition": {}},
+    "context-null": {"rbac_context": None, "definition": {}},
+    "context-list": {"rbac_context": ["A"], "definition": {}},
+    "context-object": {"rbac_context": {"a": 1}, "definition": {}},
+    "context-blank": {"rbac_context": "", "definition": {}},
+    "context-spaces": {"rbac_context": "  A  ", "definition": {}},
+    "context-too-long": {"rbac_context": "A" * 2049, "definition": {}},
+    "context-max-length": {"rbac_context": "A" * 2048, "definition": {}},
+    "context-nul": {"rbac_context": "A\x00", "definition": {}},
+    "context-too-long-nul": {"rbac_context": "A" * 2049 + "\x00", "definition": {}},
+    "context-missing": {"definition": {}},
+    "unknown-field": {"rbac_context": "A", "definition": {}, "extra": 1},
+    "url-given": {"rbac_context": "A", "definition": {}, "url": "http://x/"},
+    "everything-wrong": {"rbac_context": None, "definition": "x", "url": 5},
+    "empty-object": {},
+    "list": [],
+    "list-of-object": [{"rbac_context": "A", "definition": {}}],
+    "string": "x",
+    "null": None,
+    "number": 1,
+    "true": True,
+}
+
+_EXAMPLE_BODIES = {
+    "name-missing": {"rbac_context": "A"},
+    "name-blank": {"rbac_context": "A", "name": ""},
+    "name-spaces": {"rbac_context": "A", "name": "   "},
+    "name-null": {"rbac_context": "A", "name": None},
+    "name-number": {"rbac_context": "A", "name": 5},
+    "name-bool": {"rbac_context": "A", "name": False},
+    "name-too-long": {"rbac_context": "A", "name": "n" * 129},
+    "name-list": {"rbac_context": "A", "name": ["n"]},
+    "context-missing": {"name": "n"},
+    "context-number": {"rbac_context": 7, "name": "n"},
+    "list": [],
+    "string": "x",
+    "null": None,
+}
+
+_RA_BODIES = {
+    "empty-object": {},
+    "context-only": {"rbac_context": "A"},
+    "context-null": {"rbac_context": None},
+    "list": [],
+    "null": None,
+}
+
+
+# A JSON `null` body is sent as the text "null" (json=None sends no body).
+def _raw_json(value):
+    import json as jsonlib
+
+    return jsonlib.dumps(value)
+
+
+for resource, bodies in (
+    (RESOURCES[0], _ROLE_BODIES),
+    (RESOURCES[2], _EXAMPLE_BODIES),
+    (RESOURCES[1], _RA_BODIES),
+):
+    editor = world(A=EDIT, **{"": EDIT})
+    for name, value in bodies.items():
+        for method, path, headers in (
+            ("POST", resource.list_path, None),
+            ("PUT", resource.item(), if_match(resource.row)),
+            ("PATCH", resource.item(), if_match(resource.row)),
+        ):
+            case(
+                f"{resource.name}-{method.lower()}-body-{name}",
+                editor,
+                method,
+                path,
+                content=_raw_json(value),
+                content_type="application/json",
+                headers=headers,
+            )
+
+
+# Non-ASCII text (and U+2028, which DRF escapes in JSON)
+
+_UNICODE = "na\u00efve \u2603 \u2028 \U0001f600"
+case(
+    "role-create-unicode",
+    world(**{"\u00c4": EDIT}),
+    "POST",
+    ROLES,
+    {"rbac_context": "\u00c4", "definition": {"http.GET": [_UNICODE]}},
+)
+case(
+    "example-create-unicode",
+    world(A=EDIT),
+    "POST",
+    EXAMPLES,
+    {"rbac_context": "A", "name": _UNICODE},
+)
+case(
+    "example-create-unicode-error",
+    world(A=EDIT),
+    "POST",
+    EXAMPLES,
+    {"rbac_context": "A", "name": _UNICODE * 30},
+)
+
+
+def _unicode_example(user):
+    names = world(A=READ)(user)
+    names["unicode"] = ExampleAccessControlledModel.objects.create(
+        name=_UNICODE, rbac_context="A"
+    ).pk
+    return names
+
+
+case("example-get-unicode", _unicode_example, "GET", EXAMPLES + "{unicode}/")
+case("example-list-unicode", _unicode_example, "GET", EXAMPLES)
+
+
+# A writable primary key (tests/writable_pk_example.py): an update that changes
+# it is a 400, rolled back.
+
+PKS = "example/example-uuid-pk-models/"
+UUID_PK = ExampleUuidPkModel.resource_type.iri
+MINE = "00000000-0000-4000-8000-000000000001"
+VICTIM = "00000000-0000-4000-8000-000000000002"
+FRESH = "00000000-0000-4000-8000-000000000003"
+
+
+def _pk_world(user):
+    grant(user, everywhere(*METHODS, types=[UUID_PK]), "A")
+    ExampleUuidPkModel.objects.create(id=MINE, name="mine", rbac_context="A")
+    ExampleUuidPkModel.objects.create(id=VICTIM, name="victim", rbac_context="B")
+    return {}
+
+
+for method in ("PUT", "PATCH"):
+    m = method.lower()
+    for name, pk in (("victim", VICTIM), ("fresh", FRESH), ("same", MINE)):
+        case(
+            f"pk-{m}-to-{name}",
+            _pk_world,
+            method,
+            f"{PKS}{MINE}/",
+            {"id": pk, "name": "x", "rbac_context": "A"},
+        )
+    case(f"pk-{m}-without-pk", _pk_world, method, f"{PKS}{MINE}/", {"name": "x"})
+    case(f"pk-{m}-hidden", _pk_world, method, f"{PKS}{VICTIM}/", {"name": "x"})
+case("pk-get", _pk_world, "GET", f"{PKS}{MINE}/")
+case("pk-get-hidden", _pk_world, "GET", f"{PKS}{VICTIM}/")
+case("pk-get-malformed", _pk_world, "GET", f"{PKS}not-a-uuid/")
+case("pk-delete", _pk_world, "DELETE", f"{PKS}{MINE}/")
+case("pk-list", _pk_world, "GET", PKS)
+case("pk-create-with-pk", _pk_world, "POST", PKS, {"id": FRESH, "rbac_context": "A"})
+case("pk-create-without-pk", _pk_world, "POST", PKS, {"rbac_context": "A"})
+
+
+# Hidden vs missing pairs: identical within each front end, and across them.
+_IDS = {c.id for c in CASES}
+HIDDEN_PAIRS = [
+    (c.id, c.id.replace("-hidden", "-missing"))
+    for c in CASES
+    if "-hidden" in c.id and c.id.replace("-hidden", "-missing") in _IDS
+]
+
+CASES_BY_ID = {c.id: c for c in CASES}
+assert len(CASES_BY_ID) == len(CASES), "case ids must be unique"
