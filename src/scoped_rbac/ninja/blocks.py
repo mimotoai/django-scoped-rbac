@@ -39,6 +39,7 @@ from django.utils.http import parse_header_parameters
 from django.utils.translation import gettext, ngettext
 from ninja import NinjaAPI
 from ninja import errors as ninja_errors
+from ninja.parser import Parser
 from ninja.renderers import JSONRenderer
 from pydantic_core import PydanticCustomError
 from scrudful.ninja import add_error_links
@@ -67,6 +68,7 @@ __all__ = [
     "field_error",
     "validation_error",
     "DRFStyleJSONRenderer",
+    "RbacBodyParser",
 ]
 
 _RESOLVED_USER_ATTR = "_scoped_rbac_ninja_user"
@@ -709,6 +711,7 @@ def install_error_handlers(api: NinjaAPI) -> None:
             "install_error_handlers(api) must be called before the API's routers "
             "were bound (e.g. by reading api.urls or calling get_openapi_schema())"
         )
+    _install_parser(api)
     _json_as_drf(api)
     _wrap_url_patterns(api)
     _mark_throttle_answers(api)
@@ -958,16 +961,74 @@ _URLS_WRAPPED = "_scoped_rbac_urls"
 _THROTTLE_ANSWER_ATTR = "_scoped_rbac_throttle_answer"
 
 
+#: Set on the ``HttpError`` :class:`RbacBodyParser` raises (see
+#: :func:`_mark_throttle_answers`).
+_BODY_ERROR_ATTR = "_scoped_rbac_body_error"
+
+
+class RbacBodyParser(Parser):
+    """
+    ninja's ``Parser``, whose ``parse_body`` (what an operation's typed body
+    parameters are validated from) reads the body as :func:`request_json` does,
+    so it is the body scoped-rbac authorizes (and DRF's ``request.data``):
+    nothing (``{}``) when ``Content-Length`` is 0 or missing, even where the
+    server read a body (ASGI, a chunked upload); 415 for another media type
+    than JSON; 400 ``parse_error`` for a body DRF cannot read. A JSON body
+    parameter of a multipart form (a part ninja parses as JSON) is a 415, as
+    DRF's front end, which reads only JSON, answers a multipart body. Form and
+    file parameters are read as by ninja's ``Parser``.
+    :func:`install_error_handlers` makes it the API's parser.
+    """
+
+    def parse_body(self, request):
+        try:
+            if "REQUEST_METHOD" not in request.META:
+                # The stand-in request ninja builds for a JSON part of a
+                # multipart form (ninja.params.models._MultiPartBodyModel).
+                raise ninja_errors.HttpError(
+                    415, 'Unsupported media type "multipart/form-data" in request.'
+                )
+            return request_json(request)
+        except ninja_errors.HttpError as exc:
+            # ninja answers what parse_body raises with its own 400: the API's
+            # on_exception answers this error instead.
+            setattr(exc, _BODY_ERROR_ATTR, True)
+            raise
+
+
+def _install_parser(api: NinjaAPI) -> None:
+    """Make `api`'s parser :class:`RbacBodyParser`. A parser of the adopter's
+    own (not ninja's ``Parser``) is refused: it could read a body otherwise than
+    scoped-rbac authorizes it."""
+    parser = api.parser
+    if isinstance(parser, RbacBodyParser):
+        return
+    if type(parser) is not Parser:
+        raise ImproperlyConfigured(
+            f"install_error_handlers(api): the API's parser {parser!r} is not "
+            "ninja's Parser; scoped-rbac sets the parser (RbacBodyParser) so "
+            "that a typed body parameter reads the body it authorized. Subclass "
+            "scoped_rbac.ninja.RbacBodyParser (keeping its parse_body) instead."
+        )
+    api.parser = RbacBodyParser()
+
+
 def _mark_throttle_answers(api: NinjaAPI) -> None:
     """Mark the responses `api` answers ninja's ``Throttled`` with: the 429s of
     its throttles, to which ``Operation._check_throttles`` adds ``Retry-After``
-    once the handler returned (see :func:`_with_drf_headers`)."""
+    once the handler returned (see :func:`_with_drf_headers`). Also answer an
+    error of :class:`RbacBodyParser` itself, not the 400 ninja wraps it in."""
     on_exception = api.on_exception
     if getattr(on_exception, _THROTTLE_ANSWER_ATTR, False):
         return
 
     @functools.wraps(on_exception)
     def on_exception_marking_throttles(request, exc):
+        cause = exc.__cause__
+        if isinstance(exc, ninja_errors.HttpError) and getattr(
+            cause, _BODY_ERROR_ATTR, False
+        ):
+            exc = cause
         response = on_exception(request, exc)
         if isinstance(exc, ninja_errors.Throttled) and response is not None:
             setattr(response, _THROTTLE_ANSWER_ATTR, True)

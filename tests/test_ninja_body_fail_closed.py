@@ -7,13 +7,14 @@ DRF's answer (400 ``parse_error``, 415), never authorized as ``{}``; a body
 whose declared charset reads it otherwise than ninja's parser is refused too.
 """
 
+import io
 import json
 
 import pytest
 from django.http import HttpResponse
 from django.test import Client
 from django.urls import path
-from ninja import Form, NinjaAPI
+from ninja import File, Form, NinjaAPI, UploadedFile
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from scrudful.ninja import ScrudfulRouter, scrudful
@@ -63,6 +64,16 @@ def put_saved(request, pk: str, payload: ExampleIn, obj):
 @scrudful(load=load)
 def put_form(request, pk: str, payload: Form[ExampleIn], obj):
     return _write(obj, payload)
+
+
+@router.post("/upload/")
+def upload(request, file: File[UploadedFile], payload: ExampleIn):
+    return {"name": payload.name}
+
+
+@router.post("/upload-form/")
+def upload_form(request, file: File[UploadedFile], payload: Form[ExampleIn]):
+    return {"name": payload.name, "size": file.size}
 
 
 @router.get("/retry-after/")
@@ -195,3 +206,29 @@ def test_an_explicit_retry_after_0_is_kept(url):
 
     assert response.status_code == 429
     assert response["Retry-After"] == "0"
+
+
+def test_a_json_part_of_a_multipart_body_is_a_415(user):
+    # ninja parses a body parameter of a multipart form as JSON; DRF's front
+    # end reads only JSON bodies (415), and so does the parser scoped-rbac sets.
+    client = Client()
+    client.force_login(user)
+    response = client.post(
+        "/ninja/upload/",
+        {"file": io.BytesIO(b"x"), "payload": json.dumps(INTO_B)},
+    )
+
+    assert response.status_code == 415, response.content
+    assert json.loads(response.content)["code"] == "unsupported_media_type"
+
+
+def test_form_and_file_parameters_are_read_as_by_ninja(user):
+    client = Client()
+    client.force_login(user)
+    response = client.post(
+        "/ninja/upload-form/",
+        {"file": io.BytesIO(b"xyz"), "name": "n", "rbac_context": "B"},
+    )
+
+    assert response.status_code == 200, response.content
+    assert response.json() == {"name": "n", "size": 3}
