@@ -377,3 +377,101 @@ def test_a_missing_or_none_user_is_the_anonymous_user(request_):
     assert not access.may_act_on(
         request_, Permission("http.GET", EXAMPLE), object(), []
     )
+
+
+# The limit on the objects a conditional list grant is evaluated on
+# (SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]).
+
+
+def with_max_rows(monkeypatch, max_rows):
+    from scoped_rbac import conf
+
+    sources = [*conf.scoped_rbac_settings().sources]
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([*sources, {"CONDITIONAL_LIST_MAX_ROWS": max_rows}]),
+    )
+
+
+def test_conditional_list_max_rows_defaults_to_10_000():
+    from scoped_rbac import conf
+
+    assert conf.conditional_list_max_rows() == 10_000
+
+
+LIST = Permission("http.GET", f"{EXAMPLE}/list")
+KEEP = {"http.GET": {f"{EXAMPLE}/list": {"condition": "name.startsWith('keep')"}}}
+
+
+@pytest.mark.parametrize("context", ["A", "*"], ids=["conditional", "anywhere"])
+@pytest.mark.parametrize("candidates, too_many", [(3, False), (4, True)])
+@pytest.mark.django_db
+def test_filter_authorized_evaluates_at_most_max_rows(
+    user, monkeypatch, context, candidates, too_many
+):
+    with_max_rows(monkeypatch, 3)
+    grant(user, KEEP, context)
+    grant(user, {"http.GET": [f"{EXAMPLE}/list"]}, "outright")
+    names = ["keep-1", "drop", "keep-2", "drop-2"][:candidates]
+    for name in names:
+        ExampleAccessControlledModel.objects.create(name=name, rbac_context="A")
+    # Granted outright: not candidates, never counted.
+    for n in range(5):
+        ExampleAccessControlledModel.objects.create(
+            name=f"o{n}", rbac_context="outright"
+        )
+    effective_policy = access.policy_for(request_for(user))
+    evaluated = []
+    should_allow = type(effective_policy).should_allow
+
+    def counting(self, permission, context_id, resource=None):
+        evaluated.append(resource)
+        return should_allow(self, permission, context_id, resource)
+
+    monkeypatch.setattr(type(effective_policy), "should_allow", counting)
+
+    def listed():
+        return access.filter_authorized(
+            ExampleAccessControlledModel.objects.all(), effective_policy, LIST
+        )
+
+    if too_many:
+        with pytest.raises(access.ConditionalListTooLarge) as raised:
+            listed()
+        assert raised.value.code == "conditional_list_too_large"
+    else:
+        assert sorted(o.name for o in listed()) == [
+            "keep-1",
+            "keep-2",
+            *(f"o{n}" for n in range(5)),
+        ]
+    assert len(evaluated) <= 3
+
+
+@pytest.mark.django_db
+def test_an_unconditional_list_has_no_limit(user, monkeypatch):
+    with_max_rows(monkeypatch, 3)
+    grant(user, {"http.GET": [f"{EXAMPLE}/list"]}, "A")
+    for n in range(5):
+        ExampleAccessControlledModel.objects.create(name=f"n{n}", rbac_context="A")
+
+    listed = access.filter_authorized(
+        ExampleAccessControlledModel.objects.all(),
+        access.policy_for(request_for(user)),
+        LIST,
+    )
+
+    assert listed.count() == 5
+
+
+@pytest.mark.parametrize("value", [0, -1, True, "10", 1.5, None])
+def test_conditional_list_max_rows_must_be_a_positive_int(monkeypatch, value):
+    from django.core.exceptions import ImproperlyConfigured
+
+    from scoped_rbac import conf
+
+    with_max_rows(monkeypatch, value)
+
+    with pytest.raises(ImproperlyConfigured, match="CONDITIONAL_LIST_MAX_ROWS"):
+        conf.conditional_list_max_rows()

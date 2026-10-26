@@ -60,6 +60,8 @@ class Case:
       media type, instead of `json` (`content_type` alone changes `json`'s).
     - `anonymous_policy`: the ``POLICY_FOR_UNAUTHENTICATED`` (policy JSON) while
       the case runs, if not the test settings'.
+    - `settings`: ``SCOPED_RBAC`` entries added to the test settings while the
+      case runs (e.g. ``CONDITIONAL_LIST_MAX_ROWS``).
     """
 
     id: str
@@ -72,6 +74,7 @@ class Case:
     content: Any = None
     content_type: str | None = None
     anonymous_policy: dict | None = None
+    settings: dict | None = None
     tags: frozenset = field(default_factory=frozenset)
 
 
@@ -548,6 +551,40 @@ case(
     "HEAD",
     f"{EXAMPLES}?page=2&page_size=2",
 )
+
+
+# The limit on the objects a conditional list grant is evaluated on
+# (SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]): _conditional_list has 13 candidates
+# (the objects in "A" and "B"; "C" is not granted). At the limit the list is as
+# without one; over it, the same 400 problem from both front ends.
+for max_rows, label in ((13, "at-limit"), (12, "over-limit")):
+    case(
+        f"conditional-list-{label}",
+        _conditional_list,
+        "GET",
+        EXAMPLES,
+        settings={"CONDITIONAL_LIST_MAX_ROWS": max_rows},
+    )
+
+
+def _conditional_anywhere_list(user):
+    names = world(
+        **{"*": {"http.GET": {f"{EXAMPLE}/list": {"condition": "name != 'b'"}}}}
+    )(user)
+    for n in range(3):
+        ExampleAccessControlledModel.objects.create(name=f"x-{n}", rbac_context="Z")
+    return names
+
+
+# 6 candidates: "a", "b", "zero" and the three in "Z".
+for max_rows, label in ((6, "at-limit"), (5, "over-limit")):
+    case(
+        f"conditional-anywhere-list-{label}",
+        _conditional_anywhere_list,
+        "GET",
+        EXAMPLES,
+        settings={"CONDITIONAL_LIST_MAX_ROWS": max_rows},
+    )
 
 
 # OPTIONS (anonymous, and a user without grants)

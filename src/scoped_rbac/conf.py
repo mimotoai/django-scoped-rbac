@@ -1,4 +1,5 @@
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
 DEFAULTS = {
@@ -11,6 +12,7 @@ DEFAULTS = {
     "USER_IRI": "scoped_rbac.iris.default_user_iri",
     "USER_FROM_IRI": "scoped_rbac.iris.default_user_from_iri",
     "NINJA_USER": None,
+    "CONDITIONAL_LIST_MAX_ROWS": 10_000,
 }
 
 
@@ -110,6 +112,26 @@ def uniform_errors_enabled(front_end):
     default), ``False`` or a dict ``{"drf": bool, "ninja": bool}`` (a missing key
     is ``True``)."""
     return scoped_rbac_settings().uniform_errors(front_end)
+
+
+def conditional_list_max_rows():
+    """The most objects a list evaluates a conditional grant on, one by one:
+    ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]``, a positive ``int`` (default
+    10 000). A list with more candidates is a 400
+    ``conditional_list_too_large`` (see
+    :class:`scoped_rbac.access.ConditionalListTooLarge`), rather than evaluating
+    them all and passing their keys to the database in one query (past the
+    database's limit on query parameters, a 500). Keep it below that limit
+    (SQLite: 32 766, 999 before 3.32; PostgreSQL with psycopg: 65 535). For
+    example:
+
+    .. code-block:: python
+
+       SCOPED_RBAC = {
+           "CONDITIONAL_LIST_MAX_ROWS": 2_000,
+       }
+    """
+    return scoped_rbac_settings().conditional_list_max_rows()
 
 
 def user_iri_hook():
@@ -214,6 +236,17 @@ class Settings:
                 value = import_string(value)
             self._hooks[key] = value
         return self._hooks[key]
+
+    def conditional_list_max_rows(self):
+        value = DEFAULTS["CONDITIONAL_LIST_MAX_ROWS"]
+        for source in self.sources:
+            value = source.get("CONDITIONAL_LIST_MAX_ROWS", value)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ImproperlyConfigured(
+                'SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"] must be a positive int, '
+                f"not {value!r}"
+            )
+        return value
 
     def uniform_errors(self, front_end):
         value = True

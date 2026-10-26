@@ -88,6 +88,11 @@ def run(case, front_end, user, clock, monkeypatch):
                     "RESOLVED_SETTINGS",
                     conf.Settings([{"POLICY_FOR_UNAUTHENTICATED": policy}]),
                 )
+            if case.settings is not None:
+                sources = conf.scoped_rbac_settings().sources
+                patch.setattr(
+                    conf, "RESOLVED_SETTINGS", conf.Settings([*sources, case.settings])
+                )
             names = case.setup(user)
             names["mount"] = MOUNTS[front_end]
             (names["other_mount"],) = (

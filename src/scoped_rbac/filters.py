@@ -6,11 +6,22 @@ except ImportError as exc:
         "pip install 'django-scoped-rbac[drf]'"
     ) from exc
 
+from rest_framework.exceptions import APIException
 from rest_framework.filters import BaseFilterBackend
 
-from .access import scope_queryset
+from .access import ConditionalListTooLarge, scope_queryset
 from .permissions import http_action_iri_for, policy_for
 from .policy import Permission
+
+
+class ConditionalListTooLargeError(APIException):
+    """DRF's :class:`~scoped_rbac.access.ConditionalListTooLarge`: a 400 with its
+    code and message, the problem (or, with uniform errors off, the
+    ``{"detail": ...}``) the ninja front end answers."""
+
+    status_code = 400
+    default_code = ConditionalListTooLarge.code
+    default_detail = ConditionalListTooLarge.default_message
 
 
 class RbacFilter(BaseFilterBackend):
@@ -34,12 +45,15 @@ class RbacFilter(BaseFilterBackend):
         permission = Permission(
             http_action_iri_for(request), view.resource_type_iri_for(request)
         )
-        return scope_queryset(
-            queryset,
-            policy_for(request),
-            permission,
-            one_object=self.is_detail_request(request, view),
-        )
+        try:
+            return scope_queryset(
+                queryset,
+                policy_for(request),
+                permission,
+                one_object=self.is_detail_request(request, view),
+            )
+        except ConditionalListTooLarge as exc:
+            raise ConditionalListTooLargeError(exc.message, code=exc.code) from exc
 
     @staticmethod
     def is_detail_request(request, view):

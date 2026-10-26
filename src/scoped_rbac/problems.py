@@ -111,6 +111,7 @@ _ACCESS_ERROR_STATUSES = {
     access.ObjectNotFound: 404,
     access.ReservedContext: 400,
     access.PrimaryKeyChanged: 400,
+    access.ConditionalListTooLarge: 400,
 }
 
 

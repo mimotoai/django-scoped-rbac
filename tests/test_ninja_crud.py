@@ -1074,3 +1074,50 @@ def test_a_holder_of_an_invalid_role_keeps_the_valid_grants(user, front_end, cap
         record.levelname in ("WARNING", "ERROR") and str(bad.pk) in record.getMessage()
         for record in caplog.records
     ), caplog.records
+
+
+# The limit on the objects a conditional list grant is evaluated on.
+
+TOO_LARGE = problems.problem(
+    400,
+    code="conditional_list_too_large",
+    detail=(
+        "This list needs a condition checked on more objects than the configured "
+        "limit; narrow it or ask for an unconditional grant."
+    ),
+)
+
+
+@pytest.mark.parametrize("context", ["A", "*"], ids=["conditional", "anywhere"])
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_conditional_list_over_the_limit_is_a_400(
+    user, monkeypatch, front_end, context
+):
+    from scoped_rbac import conf
+
+    sources = conf.scoped_rbac_settings().sources
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([*sources, {"CONDITIONAL_LIST_MAX_ROWS": 3}]),
+    )
+    condition = {"condition": "name.startsWith('keep')"}
+    grant(user, {"http.GET": {f"{EXAMPLE}/list": condition}}, context)
+    for name in ("keep-1", "drop", "keep-2"):
+        ExampleAccessControlledModel.objects.create(name=name, rbac_context="A")
+    path_ = "example/example-access-controlled-models/"
+
+    under = call(front_end, user, "GET", path_)
+
+    assert under.status == 200, under
+    assert [item["content"]["name"] for item in under.body["content"]] == [
+        "keep-1",
+        "keep-2",
+    ]
+
+    ExampleAccessControlledModel.objects.create(name="keep-3", rbac_context="A")
+    over = call(front_end, user, "GET", path_)
+
+    assert over.status == 400, over
+    assert over.headers["Content-Type"] == problems.PROBLEM_JSON
+    assert over.body == TOO_LARGE

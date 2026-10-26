@@ -238,3 +238,28 @@ def test_permission_denied_is_403_natively(mounts, user):
         assert denied.status == 403
         assert not is_problem(denied)
         assert PERMISSION_DENIED in str(denied.body) or front_end == "ninja"
+
+
+def test_uniform_errors_off_conditional_list_too_large(mounts, user, monkeypatch):
+    # Both front ends' native body: {"detail": <scoped-rbac's message>}, 400.
+    mounts(False)
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([{"UNIFORM_ERRORS": False, "CONDITIONAL_LIST_MAX_ROWS": 1}]),
+    )
+    grant(user, {"http.GET": {f"{EXAMPLE}/list": {"condition": "name != ''"}}}, "A")
+    make("a")
+    make("b")
+
+    for front_end in ("drf", "ninja"):
+        exchange = call(front_end, user, "GET", ITEMS)
+
+        assert exchange.status == 400, (front_end, exchange)
+        assert not is_problem(exchange)
+        assert exchange.body == {
+            "detail": (
+                "This list needs a condition checked on more objects than the "
+                "configured limit; narrow it or ask for an unconditional grant."
+            )
+        }

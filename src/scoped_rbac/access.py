@@ -14,7 +14,12 @@ from django.db import models, transaction
 from django.db.models import Q, QuerySet
 
 from . import policy
-from .conf import policy_for_authenticated, policy_for_staff, policy_for_unauthenticated
+from .conf import (
+    conditional_list_max_rows,
+    policy_for_authenticated,
+    policy_for_staff,
+    policy_for_unauthenticated,
+)
 from .models import RoleAssignment
 from .policy import Permission, RootPolicy
 from .rbac_contexts import SOME_CONTEXT
@@ -59,6 +64,18 @@ class PrimaryKeyChanged(AccessError):
 
 
 logger = logging.getLogger(__name__)
+
+
+class ConditionalListTooLarge(AccessError):
+    """A list whose conditional grant would be evaluated on more objects than
+    ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]`` (a 400 in both front ends)."""
+
+    code = "conditional_list_too_large"
+    default_message = (
+        "This list needs a condition checked on more objects than the configured "
+        "limit; narrow it or ask for an unconditional grant."
+    )
+
 
 NOT_ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_FALSE)
 ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_TRUE)
@@ -418,6 +435,11 @@ def filter_authorized(
     grant it by a condition for which the condition holds, evaluated per object
     with the object as the resource (as object checks do). It stays one queryset,
     so pagination and ``count()`` see only the authorized objects.
+
+    At most ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]`` objects are evaluated
+    per object (:func:`scoped_rbac.conf.conditional_list_max_rows`): with more
+    candidates it raises `ConditionalListTooLarge`. The objects granted outright
+    are not candidates and do not count.
     """
     scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
     if scope.unrestricted:
@@ -434,11 +456,16 @@ def filter_authorized(
         candidates = candidates.exclude(rbac_context=SOME_CONTEXT).exclude(
             rbac_context__in=scope.outright
         )
-        allowed_pks = [
-            obj.pk
-            for obj in candidates.iterator(chunk_size=_CANDIDATE_CHUNK_SIZE)
-            if policy.should_allow(permission, obj.rbac_context, obj)
-        ]
+        max_rows = conditional_list_max_rows()
+        # One more than the limit tells a list over it, without reading the rest.
+        bounded = candidates[: max_rows + 1]
+        for count, obj in enumerate(
+            bounded.iterator(chunk_size=_CANDIDATE_CHUNK_SIZE), start=1
+        ):
+            if count > max_rows:
+                raise ConditionalListTooLarge()
+            if policy.should_allow(permission, obj.rbac_context, obj):
+                allowed_pks.append(obj.pk)
     if not scope.outright and not allowed_pks:
         return queryset.none()
     return queryset.filter(Q(rbac_context__in=scope.outright) | Q(pk__in=allowed_pks))
