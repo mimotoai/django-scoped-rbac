@@ -283,8 +283,8 @@ def detail_iri(request, url_name: str, pk: Any) -> str:
 def default_contexts_from(content: Mapping) -> list:
     """The contexts a body is written to, as ``IsAuthorized.contexts_from``
     reads them (:func:`access.body_contexts`): its ``rbac_context`` (default
-    ``""``) and ``rbac_contexts``, every value of a list (or of a repeated form
-    field) checked."""
+    ``""``; each value of a repeated form field, all required). Pass a
+    ``contexts_from`` of your own for a model that writes several contexts."""
     return access.body_contexts(content)
 
 

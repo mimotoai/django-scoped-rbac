@@ -409,6 +409,7 @@ def test_create_whose_save_derives_granted_context_is_allowed(user):
         (["B"], [""], 403),
         (["B"], ["", "B"], 201),
         (["", "B"], [""], 201),  # any one of its contexts suffices
+        ([], [""], 403),  # no contexts: only a superuser may write it
     ],
 )
 def test_create_is_checked_in_the_contexts_it_ends_up_in(

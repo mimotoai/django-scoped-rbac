@@ -275,22 +275,19 @@ def cel_resource(request, resource):
 
 def body_contexts(content) -> list:
     """
-    The contexts a request body names, for the request-level check of a PUT or
-    POST (``IsAuthorized`` and the ninja building blocks), any one of which
-    suffices: its ``rbac_context`` (``""`` when the body has none; each value
-    when it is a list, e.g. a form field given more than once) and each value
-    of its ``rbac_contexts``. A body that is not a mapping names ``""``.
-
-    It is a gate, not the guarantee: the object saved is checked in the
-    contexts it actually ends up in (``SaveCheck``, after a create or an
-    update), where, too, any one of them suffices.
+    The default contexts of the request-level check of a PUT or POST
+    (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``,
+    and the ninja ``default_contexts_from``): the column the body writes, its
+    ``rbac_context`` (``""`` when the body has none), each value of a list
+    (e.g. a form field given more than once), each of which
+    :func:`authorize_request` then requires. A body's ``rbac_contexts`` is
+    not among them: a model that writes several contexts names them in a
+    ``contexts_from`` of its own (any one allowed suffices there). A body that
+    is not a mapping writes ``""``.
     """
     if not isinstance(content, Mapping):
         return [DEFAULT_CONTEXT]
-    contexts = _listed(content.get("rbac_context", DEFAULT_CONTEXT))
-    if "rbac_contexts" in content:
-        contexts.extend(_listed(content["rbac_contexts"]))
-    return contexts
+    return _listed(content.get("rbac_context", DEFAULT_CONTEXT))
 
 
 def _listed(value) -> list:
@@ -386,11 +383,13 @@ def authorize_request(
     request, a request for one object included, is denied by it: a
     conditional-only grantee gets 403 on detail requests.
 
-    A body whose ``rbac_context`` is a list (a form field given more than once,
-    of which a single-valued form parameter reads one value) also needs
-    `permission` in each of its values: the object's one ``rbac_context`` may be
-    any of them, and a write without a post-save check (``rbac_load`` alone,
-    no ``save_checked``) must not land it in a context the user may not write.
+    For a PUT or POST, `contexts` are those the body writes (by default
+    :func:`body_contexts`: its ``rbac_context``), so a write without a
+    post-save check (``rbac_load`` alone, no ``save_checked``) lands only in a
+    context the user may write it in. A body whose ``rbac_context`` is a list
+    (a form field given more than once, of which a single-valued form
+    parameter reads one value) needs `permission` in each of its values: the
+    object's one ``rbac_context`` may be any of them.
     """
     if not may_request(
         request, permission, contexts, resource, allow_undetermined=list_request

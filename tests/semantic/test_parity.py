@@ -286,15 +286,14 @@ def test_role_iri_accepted_across_mounts(user, django_user_model):
 
 
 LISTED_CONTEXT_STATUSES = {
-    # Any one context a body names (rbac_context, "" when absent, and each
-    # rbac_contexts value) passes the request-level check; the object is then
-    # checked where it lands (after a create, its rbac_context; after an update,
-    # its contexts and new rbac_context). A repeated (list) rbac_context needs
-    # each of its values: the object's one rbac_context may be any of them.
+    # The request-level check is in the column a body writes, rbac_context
+    # ("" when absent; each value of a list required); rbac_contexts is not a
+    # way past it. The object is then checked where it lands (any one of its
+    # contexts, and after an update its new rbac_context).
     "listed-contexts-only-post": 403,  # lands in "", no grant there
     "listed-contexts-only-str-post": 403,
     "listed-contexts-only-empty-post": 403,
-    "listed-contexts-only-put": 200,  # stays in A
+    "listed-contexts-only-put": 403,  # writes "" (no rbac_context), no grant there
     "listed-context-a-contexts-b-post": 201,  # lands in A
     "listed-context-a-contexts-b-put": 200,
     "listed-contexts-one-forbidden-post": 201,  # lands in A
@@ -306,6 +305,10 @@ LISTED_CONTEXT_STATUSES = {
     "listed-context-a-contexts-b-allowed-put": 200,
     "listed-contexts-only-allowed-post": 201,
     "listed-contexts-only-allowed-put": 200,
+    "listed-into-b-contexts-list-put": 403,
+    "listed-into-b-contexts-str-put": 403,
+    "listed-into-b-contexts-list-post": 403,
+    "listed-into-b-contexts-str-post": 403,
     # A create conditional on the RoleAssignment's role or user IRI.
     "delegated-ra-create-role": 201,
     "delegated-ra-create-other-role": 403,

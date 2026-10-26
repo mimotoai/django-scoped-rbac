@@ -63,9 +63,10 @@ class IsAuthorized(permissions.BasePermission):
     def contexts_from(self, view, content):
         if hasattr(view.serializer_class, "contexts_from"):
             return view.serializer_class.contexts_from(content)
-        # Not an object (e.g. a JSON list or null), which the serializer then
-        # rejects: the default context, as for an object without one. A list
-        # of contexts has each checked (access.body_contexts).
+        # The written column, rbac_context ("" when absent, and for a body
+        # that is not an object, which the serializer then rejects). A model
+        # writing several contexts names them in its serializer's
+        # contexts_from (access.body_contexts).
         return access.body_contexts(content)
 
     def has_object_permission(self, request, view, obj):

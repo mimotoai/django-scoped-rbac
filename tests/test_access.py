@@ -485,16 +485,16 @@ def test_conditional_list_max_rows_must_be_a_positive_int(monkeypatch, value):
         ({"rbac_context": ["A"]}, ["A"]),
         ({"rbac_context": ["A", "B"]}, ["A", "B"]),
         ({"rbac_context": []}, []),
-        # rbac_contexts never replaces the default rbac_context "".
-        ({"rbac_contexts": ["A", "B"]}, ["", "A", "B"]),
-        ({"rbac_contexts": "A"}, ["", "A"]),
-        ({"rbac_contexts": []}, [""]),
-        ({"rbac_context": "A", "rbac_contexts": ["B"]}, ["A", "B"]),
+        # rbac_contexts is not the written column: a contexts_from of the
+        # model's own names it.
+        ({"rbac_contexts": ["A", "B"]}, [""]),
+        ({"rbac_contexts": "A"}, [""]),
+        ({"rbac_context": "A", "rbac_contexts": ["B"]}, ["A"]),
         ([1, 2], [""]),
         (None, [""]),
     ],
 )
-def test_body_contexts_names_each_context_any_one_of_which_suffices(content, contexts):
+def test_body_contexts_is_the_written_column(content, contexts):
     assert access.body_contexts(content) == contexts
 
 

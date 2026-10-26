@@ -131,6 +131,34 @@ async def post_contexts_form_async(request, payload: Form[ContextsIn]):
     return Status(201, await sync_to_async(_create_in_contexts)(request, payload))
 
 
+class NameIn(Schema):
+    name: str
+    rbac_contexts: list[str] = []
+
+
+def multi_contexts(body):
+    """An adopter's contexts_from for a writable multi-context field: any one
+    of the body's rbac_context ("" when absent) and its rbac_contexts."""
+    contexts = body.get("rbac_contexts", [])
+    return [
+        body.get("rbac_context", ""),
+        *(contexts if isinstance(contexts, list) else [contexts]),
+    ]
+
+
+load_multi = rbac_load(
+    ExampleAccessControlledModel, EXAMPLE, contexts_from=multi_contexts
+)
+
+
+@router.put("/multi/{pk}/", response=ExampleOut)
+@scrudful(load=load_multi)
+def put_multi(request, pk: str, payload: NameIn, obj):
+    return save_checked(
+        request, EXAMPLE, instance=obj, save=_updater(obj, {"name": payload.name})
+    )
+
+
 @router.post("/upload/")
 def upload(request, file: File[UploadedFile], payload: ExampleIn):
     return {"name": payload.name}
@@ -392,3 +420,56 @@ def test_a_condition_sees_a_repeated_field_as_its_list(user, body, status, setti
     response = client.post("/ninja/form/", body, content_type=URLENCODED)
 
     assert response.status_code == status, response.content
+
+
+@pytest.mark.parametrize("route", ["plain", "async"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**INTO_B, "rbac_contexts": [""]},
+        {**INTO_B, "rbac_contexts": ""},
+        {**INTO_B, "rbac_contexts": ["", "B"]},
+    ],
+)
+def test_rbac_contexts_do_not_open_the_default_gate(user, item, route, body):
+    # rbac_load alone (no save_checked) checks the written column, rbac_context:
+    # a body's rbac_contexts (which the schema ignores) is no way past it.
+    response = put(user, route, item, json.dumps(body))
+
+    assert_refused(response, item, 403, "permission_denied")
+
+
+def test_form_rbac_contexts_do_not_open_the_default_gate(user, item, settings):
+    client = form_client(user, settings)
+
+    response = client.generic(
+        "PUT",
+        f"/ninja/form/{item.pk}/",
+        "rbac_context=B&name=x&rbac_contexts=",
+        content_type=URLENCODED,
+    )
+
+    assert_refused(response, item, 403, "permission_denied")
+
+
+@pytest.mark.parametrize(
+    "body, status",
+    [
+        ({"name": "x", "rbac_contexts": ["A"]}, 200),
+        ({"name": "x", "rbac_contexts": ["B", "A"]}, 200),
+        ({"name": "x", "rbac_contexts": ["B"]}, 403),
+        ({"name": "x"}, 403),
+    ],
+)
+def test_a_contexts_from_naming_rbac_contexts_lets_any_one_pass(user, body, status):
+    # A model writing several contexts names them in its own contexts_from:
+    # any one allowed passes the request-level check; save_checked then checks
+    # the object where it lands (here, it stays in A).
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = put(user, "multi", item, json.dumps(body))
+
+    assert response.status_code == status, response.content
+    item.refresh_from_db()
+    assert item.name == ("x" if status == 200 else "a")

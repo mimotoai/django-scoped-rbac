@@ -863,6 +863,29 @@ for label, body in (
     )
 
 
+# A body's rbac_contexts is no way past the written column (rbac_context), the
+# default request-level check: may write only in "", object in "".
+for label, body in (
+    ("list", {"rbac_context": "B", "name": "x", "rbac_contexts": [""]}),
+    ("str", {"rbac_context": "B", "name": "x", "rbac_contexts": ""}),
+):
+    case(
+        f"listed-into-b-contexts-{label}-put",
+        world(**{"": EDIT}),
+        "PUT",
+        EXAMPLES + "{example_0}/",
+        body,
+        if_match("example_0"),
+    )
+    case(
+        f"listed-into-b-contexts-{label}-post",
+        world(**{"": EDIT}),
+        "POST",
+        EXAMPLES,
+        body,
+    )
+
+
 # Both contexts of a body allowed: the write goes through.
 for method, path, headers in (
     ("POST", EXAMPLES, None),
