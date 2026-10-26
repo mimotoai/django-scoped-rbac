@@ -46,6 +46,16 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   decorator for ninja's ``decorate_view`` added earlier on this release's
   branch, which needed ``install_error_handlers`` and is removed.
 
+* ``scoped_rbac.ninja.item_check(iri, *, contexts_from=...)``: the ``before``
+  hook of an item or create operation (``@scrudful(**item_check(...))``,
+  ``@scrudful_create(**item_check(...))``, scrudful 0.7.1), which makes the
+  request-level check where DRF's ``IsAuthorized`` makes it: after
+  authentication (and the CSRF check), before ninja's throttles. A PUT's or
+  POST's body is read for it as DRF reads ``request.data`` (415, 400
+  ``parse_error``). It shares its implementation with ``rbac_load``, which still
+  makes the check (an operation without the hook is checked after its
+  throttles). ``crud_router``'s item and create operations use it.
+
 * The list documents (``"<iri>.list"``) of a resource that registers none are
   derived from the item's: the list envelope's schema when the item has a schema
   (explicit or generated), its JSON-LD context when the item has a context (a
@@ -493,6 +503,18 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   none of a throttle's quota; a throttled request is a 429 before any condition
   is evaluated, however large its list. A ``crud_router`` list works through
   ninja's ``TestClient(router)`` (without ``install_error_handlers``).
+
+* ninja item and create operations ran their throttles before the request-level
+  check: a throttled user without a grant got 429 where DRF answers 401 / 403,
+  and a throttled PUT or POST whose body is not JSON (or of another media
+  type) 429 where DRF answers 400 / 415. ``crud_router``'s operations now answer in DRF's
+  order (see ``item_check``): authentication, the check, the throttles, then
+  the lookup (404, 403), preconditions and validation. A throttled request for
+  a hidden object is a 429 in both, as DRF throttles before its lookup.
+
+* The DRF front end sent ``Allow`` on a 429 answering an OPTIONS request (the
+  ninja front end does not); ``Allow`` is now sent on an OPTIONS description
+  and a 405 only.
 
 * A ninja 429 said ``"Too many requests."``; it now says what DRF's says
   (``"Request was throttled."``, then ``"Expected available in N seconds."``

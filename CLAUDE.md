@@ -51,8 +51,10 @@ A PostToolUse hook ruff-formats Python files after each edit.
   explicit schema) and `E002` (`semantic_urls` not in the URLconf).
 - `ninja/` — `blocks.py` (`rbac_load`, `authorized_list`, `list_check`/`checked_list`
   (a list's `scrudful_list(**list_check(...))`: `before` is the check, before the
-  throttles; `after_throttles` the filter and its cap, after them), `save_checked`,
-  `install_error_handlers`, `resolve_user`/`NINJA_USER`), `crud.py` (`crud_router`),
+  throttles; `after_throttles` the filter and its cap, after them), `item_check`
+  (`before` of `@scrudful`/`@scrudful_create`: the check `rbac_load` shares),
+  `save_checked`, `install_error_handlers`, `resolve_user`/`NINJA_USER`), `crud.py`
+  (`crud_router`),
   `schemas.py` and `api.py` (scoped-rbac's own endpoints). Call
   `install_error_handlers` before the API's routers are bound. A session user's
   unsafe requests are CSRF-checked unless a `NINJA_USER` hook returns the session

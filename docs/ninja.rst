@@ -188,6 +188,43 @@ re-checks the saved object (reserved context, primary key change, a move to a
 forbidden context), rolling back on failure. Handlers must be ``def``, not
 ``async def``.
 
+ninja runs an operation's throttles before its handler, and so before ``rbac_load``
+or ``authorize_write``, while DRF checks the permission first (``IsAuthorized``),
+then throttles. To answer in DRF's order, an item or create operation of your own
+passes ``item_check(iri)`` to ``@scrudful`` or ``@scrudful_create`` (scrudful
+0.7.1; ``crud_router`` does):
+
+.. code-block:: python
+
+   from scoped_rbac.ninja import item_check, rbac_load
+
+   load_project = rbac_load(Project, IRI)
+
+   @router.put("/{pk}/", response=ProjectOut)
+   @scrudful(load=load_project, **item_check(IRI), **validators)
+   def replace_project(request, pk: str, payload: ProjectIn, obj):
+       ...
+
+``item_check`` returns ``{"before": ...}``, and both front ends then answer in this
+order:
+
+1. authentication (and, for a session user's unsafe request, the CSRF check);
+2. ``before``: the request-level check, in ``SOME_CONTEXT``, or for a PUT or POST
+   in the body's contexts with the body as the resource. The body is read as DRF
+   reads ``request.data``: another media type than JSON is a 415, a body that is
+   not JSON a 400 ``parse_error``, and one that is not a JSON object is checked
+   as ``{}`` (the default context; a condition on its fields fails closed). 401
+   for the anonymous user, else 403. A request it refuses uses none of a
+   throttle's quota;
+3. the throttles (429);
+4. the parameters and body, ``load`` (the lookup: 404 for a hidden or missing
+   object, 403 for a visible one the method is not allowed on), the
+   preconditions (304, 412, 428) and the handler.
+
+Pass ``item_check`` the ``contexts_from`` you pass ``rbac_load``: they make the
+same check, one implementation. ``rbac_load`` and ``authorize_write`` still make
+it, so an operation without the hook is checked too, only after its throttles.
+
 ninja validates a list operation's ``page`` and ``page_size`` (``scrudful_list``'s
 query parameters) before the handler runs, and runs its throttles before that, while
 DRF checks the permission, then throttles, then filters the list
