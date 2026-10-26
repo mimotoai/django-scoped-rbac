@@ -44,9 +44,8 @@ drf_patterns = [
 ]
 
 # The ninja mount of the conformance suite. No API-wide auth: the user is
-# Django's (the session's), and a denial of the anonymous user is a 401, as in
-# DRF. (A real API relying on the session cookie would use ninja's django_auth,
-# which checks CSRF.)
+# Django's (the session's), whose unsafe requests the building blocks check for
+# CSRF, and a denial of the anonymous user is a 401, as in DRF.
 ninja_api = NinjaAPI(
     urls_namespace="ninja", default_router=ScrudfulRouter(), docs_url=None
 )

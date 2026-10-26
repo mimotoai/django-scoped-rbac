@@ -38,12 +38,6 @@ class ObjectNotFound(AccessError):
     default_message = "Not found."
 
 
-class ObjectHidden(ObjectNotFound):
-    """An object that exists but that the user may not read: answered exactly as
-    a missing one. Only a front end that answers an anonymous user's denials
-    with 401, as DRF's ``NotAuthenticated`` does, tells it apart."""
-
-
 RESERVED_CONTEXT_PREFIX = "__"
 # The key that matches any context in a policy (scoped_rbac.policy.ANY).
 _ANY_CONTEXT = policy.ANY
@@ -265,12 +259,12 @@ def check_object_access(
     """Return if `permission` is allowed on `obj` in any of `contexts`. Otherwise
     raise `AccessDenied` if the user may read (``http.GET``) `obj` there, else
     `ObjectNotFound`: an object the user cannot read is hidden, whatever the
-    method, rather than revealed by a 403 (`ObjectHidden`, an `ObjectNotFound`)."""
+    method, rather than revealed by a 403."""
     if may_act_on(request, permission, obj, contexts):
         return
     if may_read(request, permission.resource_type, obj, contexts):
         raise AccessDenied()
-    raise ObjectHidden()
+    raise ObjectNotFound()
 
 
 # The order of checks, shared by the front ends: the DRF classes call these

@@ -599,3 +599,58 @@ def test_put_into_write_only_context_returns_200_in_both(front_end, user, role_i
         "Content-Type": "application/json",
     }
     assert exchange.body == role_body(role_in_a)
+
+
+@pytest.fixture
+def anonymous_may(monkeypatch):
+    """Let the anonymous user DELETE Roles in "A" and read them in "B"."""
+    from scoped_rbac import conf
+    from scoped_rbac.policy import policy_from_json
+
+    policy = policy_from_json({"A": {"http.DELETE": [ROLE]}, "B": {"http.GET": [ROLE]}})
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([{"POLICY_FOR_UNAUTHENTICATED": policy}]),
+    )
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_anonymous_hidden_is_404_like_missing(front_end, anonymous_may):
+    # Past the request-level check (DELETE in "A"), an object in "C" the
+    # anonymous user may not read is missing to it, as to anyone (P3-14).
+    hidden_role = make_role({}, "C")
+    hidden = call(
+        front_end,
+        None,
+        "DELETE",
+        f"scoped-rbac/roles/{hidden_role.pk}/",
+        headers={"If-Match": "*"},
+    )
+    missing = call(
+        front_end,
+        None,
+        "DELETE",
+        f"scoped-rbac/roles/{missing_pk()}/",
+        headers={"If-Match": "*"},
+    )
+
+    assert_problem(hidden, 404, "Not Found", "not_found", "Not found.")
+    assert hidden == missing
+    assert Role.objects.filter(pk=hidden_role.pk).exists()
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_anonymous_readable_not_permitted_is_401(front_end, anonymous_may, role_in_b):
+    exchange = call(
+        front_end,
+        None,
+        "DELETE",
+        f"scoped-rbac/roles/{role_in_b.pk}/",
+        headers={"If-Match": "*"},
+    )
+
+    assert_problem(exchange, 401, "Unauthorized", "not_authenticated")
+    assert Role.objects.filter(pk=role_in_b.pk).exists()

@@ -185,10 +185,24 @@ class DenyObjects(BasePermission):
 
 
 @pytest.mark.django_db
-def test_unauthenticated_object_denial_is_not_turned_into_404():
-    # DenyObjects | IsAuthorized lets the anonymous request reach the object;
-    # DRF answers its denial with NotAuthenticated, which is left as it is.
+def test_unauthenticated_denial_of_a_hidden_object_is_404():
+    # DenyObjects | IsAuthorized lets the anonymous request reach the object.
+    # The anonymous user may not read it (it reads only in ""): it is missing to
+    # it, as to anyone (not a 401 NotAuthenticated, which would reveal it).
     target = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+    viewset = with_permissions(NamedModelViewSet, DenyObjects | IsAuthorized)
+
+    response = call_named(viewset, None, "DELETE", target.pk)
+
+    assert response.status_code == 404, response.content
+    assert problem_body(response)["code"] == "not_found"
+
+
+@pytest.mark.django_db
+def test_unauthenticated_denial_of_a_readable_object_is_401():
+    # The anonymous user may read objects in "": the denial asks it to
+    # authenticate, as DRF's NotAuthenticated does.
+    target = ExampleAccessControlledModel.objects.create(name="x", rbac_context="")
     viewset = with_permissions(NamedModelViewSet, DenyObjects | IsAuthorized)
 
     response = call_named(viewset, None, "DELETE", target.pk)

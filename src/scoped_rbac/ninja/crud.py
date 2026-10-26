@@ -12,18 +12,20 @@ import pydantic
 from django.db import models
 from django.db.models import QuerySet
 from ninja import Schema, Status
-from ninja.operation import PathView
+from scrudful._adapter import reason_phrase
 from scrudful.entity import Entity
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from .. import access, problems, semantic
 from .blocks import (
+    DETAIL_MARK,
     authorize_write,
     authorized_list,
     default_contexts_from,
     detail_iri,
     rbac_load,
     request_json,
+    resolve_user,
     save_checked,
     validation_error,
 )
@@ -38,7 +40,6 @@ __all__ = [
 
 _ITEM_PATH = "/{pk}/"
 _LIST_PATH = "/"
-_DETAIL_MARK = "_scoped_rbac_detail_of"
 
 
 class Problem(Schema):
@@ -69,6 +70,7 @@ def partial_schema(schema: type[Schema]) -> type[Schema]:
         optional = copy.copy(field)
         optional.default = None
         optional.default_factory = None
+        optional.json_schema_extra = _without_default(field.json_schema_extra)
         fields[name] = (field.annotation, optional)
     return pydantic.create_model(
         f"{schema.__name__}Patch",
@@ -76,6 +78,20 @@ def partial_schema(schema: type[Schema]) -> type[Schema]:
         __module__=schema.__module__,
         **fields,
     )
+
+
+def _without_default(extra):
+    """`extra` (a field's ``json_schema_extra``), also removing the ``None``
+    default a PATCH field gets: ``null`` is not a value it takes."""
+
+    def json_schema_extra(schema):
+        if callable(extra):
+            extra(schema)
+        elif extra:
+            schema.update(extra)
+        schema.pop("default", None)
+
+    return json_schema_extra
 
 
 def validate_body(request, schema: type[Schema], content: Any) -> dict:
@@ -99,29 +115,33 @@ def validate_body(request, schema: type[Schema], content: Any) -> dict:
 def serves_detail_of(iri: str) -> Callable[[Any], bool]:
     """A predicate on a ``ResolverMatch``: whether its view is the detail route
     of a :func:`crud_router` for `iri` (for
-    :func:`scoped_rbac.iris.register_role_detail_route`)."""
+    :func:`scoped_rbac.iris.register_role_detail_route`), as marked in an API
+    set up with :func:`scoped_rbac.ninja.install_error_handlers`."""
 
     def is_detail(match) -> bool:
-        path_view = _path_view_of(match.func)
-        return path_view is not None and any(
-            getattr(operation.view_func, _DETAIL_MARK, None) == iri
-            for operation in path_view.operations
-        )
+        return getattr(match.func, DETAIL_MARK, None) == iri
 
     return is_detail
 
 
-def _path_view_of(func) -> PathView | None:
-    """The ninja ``PathView`` whose view `func` is (ninja's view closes over it)."""
-    while func is not None:
-        code = getattr(func, "__code__", None)
-        closure = getattr(func, "__closure__", None)
-        if code is not None and closure and "self" in code.co_freevars:
-            view = closure[code.co_freevars.index("self")].cell_contents
-            if isinstance(view, PathView):
-                return view
-        func = getattr(func, "__wrapped__", None)
-    return None
+def _problems(*statuses: int) -> dict:
+    """The OpenAPI ``responses`` of the problem details `statuses`."""
+    content = {
+        problems.PROBLEM_JSON: {"schema": Problem.model_json_schema()},
+    }
+    return {
+        str(status): {"description": reason_phrase(status), "content": content}
+        for status in statuses
+    }
+
+
+def _openapi(schema: type[Schema] | None, *statuses: int) -> dict:
+    """The OpenAPI ``requestBody`` of a body the handler validates itself (with
+    `schema`) and the problem responses `statuses`."""
+    extra = {"responses": _problems(*statuses)}
+    if schema is not None:
+        extra.update(_request_body(schema))
+    return extra
 
 
 def _request_body(schema: type[Schema]) -> dict:
@@ -261,10 +281,10 @@ def crud_router(
     )
 
     def load_body_first(request, **params):
-        # DRF reads a PUT's body for its request-level check: one that is not
-        # JSON is a parse error before anything else.
-        if request.method == "PUT":
-            request_json(request)
+        # DRF reads a PUT's body for its request-level check, after the user
+        # (and CSRF): one that is not JSON is a 415 or 400 before the rest.
+        resolve_user(request)
+        request_json(request)
         return load(request, **params)
 
     def save(request, obj, values):
@@ -285,6 +305,7 @@ def crud_router(
         response=list[schema_out],
         url_name=list_url_name,
         operation_id=f"{operation_id}_list",
+        openapi_extra=_openapi(None, 400, 403, 404),
     )
     @scrudful_list(
         href_func=href,
@@ -304,13 +325,14 @@ def crud_router(
         response={201: schema_out, 400: Problem},
         url_name=list_url_name,
         operation_id=f"{operation_id}_create",
-        openapi_extra=_request_body(schema_in),
+        openapi_extra=_openapi(schema_in, 400, 403, 415),
     )
     # DRF's OPTIONS describes the 400 of a create's validation too.
     @scrudful_create(
         location_func=href, responses={400: error}, **validators, **item_links
     )
     def create_item(request):
+        resolve_user(request)
         content = request_json(request)
         body = content if isinstance(content, dict) else {}
         authorize_write(request, iri, contexts_from(body), body)
@@ -331,6 +353,7 @@ def crud_router(
         response=schema_out,
         url_name=url_name,
         operation_id=f"{operation_id}_retrieve",
+        openapi_extra=_openapi(None, 403, 404),
     )
     @scrudful(load=load, **validators, **item_links, **conditional)
     def retrieve_item(request, pk: str, obj):
@@ -341,7 +364,7 @@ def crud_router(
         response=schema_out,
         url_name=url_name,
         operation_id=f"{operation_id}_replace",
-        openapi_extra=_request_body(schema_in),
+        openapi_extra=_openapi(schema_in, 400, 403, 404, 412, 415, 428),
     )
     @scrudful(
         load=load_body_first, request=item, **validators, **item_links, **conditional
@@ -355,7 +378,7 @@ def crud_router(
         response=schema_out,
         url_name=url_name,
         operation_id=f"{operation_id}_update",
-        openapi_extra=_request_body(schema_patch),
+        openapi_extra=_openapi(schema_patch, 400, 403, 404, 412, 415, 428),
     )
     @scrudful(load=load, request=item, **validators, **item_links, **conditional)
     def update_item(request, pk: str, obj):
@@ -367,6 +390,7 @@ def crud_router(
         response={204: None},
         url_name=url_name,
         operation_id=f"{operation_id}_destroy",
+        openapi_extra=_openapi(None, 403, 404, 412, 428),
     )
     @scrudful(load=load, **validators, **item_links, **conditional)
     def destroy_item(request, pk: str, obj):
@@ -374,8 +398,5 @@ def crud_router(
         return Status(204, None)
 
     for operation in router.path_operations[_ITEM_PATH].operations:
-        try:
-            setattr(operation.view_func, _DETAIL_MARK, iri)
-        except AttributeError:  # pragma: no cover - a view_func without a __dict__
-            pass
+        setattr(operation.view_func, DETAIL_MARK, iri)
     return router

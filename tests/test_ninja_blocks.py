@@ -654,6 +654,7 @@ def test_rbac_load_malformed_lookup_is_not_found(user):
 
 def test_save_checked_create_needs_a_model(user):
     request = RequestFactory().post("/")
+    request._dont_enforce_csrf_checks = True  # as Django's test client
     request.user = user
     with pytest.raises(TypeError):
         save_checked(request, EXAMPLE, instance=None, save=lambda: None)
@@ -672,14 +673,13 @@ def test_request_content_of_a_form_body():
     "exc, status",
     [
         (access.AccessDenied(), 401),
-        (access.ObjectHidden(), 401),
         (access.ObjectNotFound(), 404),
         (access.ReservedContext(), 400),
     ],
 )
 def test_denials_of_the_anonymous_user_are_401(exc, status):
-    # As DRF's NotAuthenticated: an anonymous user denied (or denied an object it
-    # may not read) is asked to authenticate; a missing object stays a 404.
+    # As DRF's NotAuthenticated: a denied anonymous user is asked to
+    # authenticate; a missing (or hidden) object stays a 404.
     request = RequestFactory().get("/blocks/x")
     request.user = AnonymousUser()
 
@@ -694,3 +694,25 @@ def test_json_is_sent_without_charset():
     response = api.create_response(RequestFactory().get("/"), {"a": 1}, status=200)
 
     assert response["Content-Type"] == "application/json"
+
+
+def test_resolve_user_checks_csrf_only_for_the_session_user(user, monkeypatch):
+    # The session's authenticated user, an unsafe method, no token: denied.
+    request = RequestFactory().post("/")
+    request.user = user
+    with pytest.raises(access.AccessDenied, match="^CSRF Failed: "):
+        resolve_user(request)
+
+    # A safe method needs no token.
+    safe = RequestFactory().get("/")
+    safe.user = user
+    resolve_user(safe)
+
+    # A user from the NINJA_USER hook (or request.auth) is not the session's.
+    monkeypatch.setattr(
+        conf, "RESOLVED_SETTINGS", conf.Settings([{"NINJA_USER": lambda r: user}])
+    )
+    hooked = RequestFactory().post("/")
+    hooked.user = AnonymousUser()
+    resolve_user(hooked)
+    assert hooked.user == user

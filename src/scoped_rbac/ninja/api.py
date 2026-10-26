@@ -10,9 +10,19 @@ scoped-rbac's own endpoints in the ninja front end, the counterpart of
 
     api = NinjaAPI(urls_namespace="api", default_router=ScrudfulRouter())
     api.add_router("scoped-rbac/", scoped_rbac_router())
-    install_error_handlers(api)
+    install_error_handlers(api)  # before api.urls is read
 
-    urlpatterns = [path("api/", api.urls), path("semantic/", include(...))]
+    urlpatterns = [
+        path("api/", api.urls),
+        path("semantic/", include("scoped_rbac.semantic_urls")),
+    ]
+
+The user is the session's (Django's ``request.user``) unless a ninja auth class
+authenticates one (``request.auth``) or ``SCOPED_RBAC["NINJA_USER"]`` gives one.
+ninja's views are CSRF-exempt, so for the session's user the building blocks
+check CSRF themselves, as DRF's ``SessionAuthentication`` does: an unsafe request
+of an authenticated session user without a valid CSRF token is a 403. Request
+bodies are JSON only (415 otherwise), as on the DRF front end.
 """
 
 from scrudful.ninja import ScrudfulRouter, scrudful

@@ -110,7 +110,7 @@ def test_simple_role_assignment(superuser, editor_user, not_authorized_user):
 
     # Update the resource
     # check that it failed
-    When.http.put(protected_resource_url, {})
+    When.http.put(protected_resource_url, {}, format="json")
     Then.http.status_code_is(403)
 
     # Delete the resource

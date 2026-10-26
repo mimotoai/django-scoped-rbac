@@ -24,12 +24,15 @@ from typing import Any
 import pydantic
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import ImproperlyConfigured
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, router
 from django.db.models import QuerySet
-from django.http import Http404, HttpResponse, HttpResponseNotAllowed
+from django.http import Http404, HttpRequest, HttpResponse, HttpResponseNotAllowed
 from django.http.request import RawPostDataException
+from django.middleware.csrf import CsrfViewMiddleware
 from django.urls import URLPattern, reverse
+from django.utils.http import parse_header_parameters
 from ninja import NinjaAPI
 from ninja import errors as ninja_errors
 from pydantic_core import PydanticCustomError
@@ -66,7 +69,12 @@ def resolve_user(request) -> None:
       or its dotted path), its result (``None`` is the anonymous user);
     - else ``request.auth`` if a ninja auth class authenticated a user
       (an ``AbstractBaseUser``);
-    - else Django's (the authentication middleware's) ``request.user`` stays.
+    - else Django's (the authentication middleware's) ``request.user`` stays:
+      the session's user. Then, as DRF's ``SessionAuthentication`` does, a
+      request with an unsafe method by an authenticated (active) user must pass
+      Django's CSRF check, else ``AccessDenied`` (403, ``"CSRF Failed: <reason>"``):
+      ninja's views are CSRF-exempt, and a cookie alone must not authorize a
+      write.
 
     The hook is called once per request: the user it gives is kept, so every
     check of the request (including the post-save re-check) sees the same user
@@ -84,8 +92,38 @@ def resolve_user(request) -> None:
         if isinstance(auth, AbstractBaseUser):
             request.user = auth
         else:
+            _enforce_session_csrf(request)
             return
     setattr(request, _RESOLVED_USER_ATTR, request.user)
+
+
+class _CSRFCheck(CsrfViewMiddleware):
+    """DRF's ``CSRFCheck``: the middleware's check, returning the reason of a
+    failure instead of a response."""
+
+    def _reject(self, request, reason):
+        return reason
+
+
+_CSRF_CHECKED_ATTR = "_scoped_rbac_csrf_checked"
+
+
+def _enforce_session_csrf(request) -> None:
+    """DRF's ``SessionAuthentication.enforce_csrf`` for an authenticated, active
+    session user (the check itself skips safe methods)."""
+    if not isinstance(request, HttpRequest) or getattr(
+        request, _CSRF_CHECKED_ATTR, False
+    ):
+        return
+    user = getattr(request, "user", None)
+    if user is None or not user.is_authenticated or not user.is_active:
+        return
+    check = _CSRFCheck(lambda request: None)
+    check.process_request(request)
+    reason = check.process_view(request, None, (), {})
+    if reason:
+        raise access.AccessDenied(f"CSRF Failed: {reason}")
+    setattr(request, _CSRF_CHECKED_ATTR, True)
 
 
 def request_content(request) -> dict:
@@ -117,30 +155,56 @@ def _reject_constant(name):
     raise ValueError(f"{name} is not JSON")
 
 
+def _content_length(request) -> int:
+    meta = request.META
+    try:
+        return int(meta.get("CONTENT_LENGTH", meta.get("HTTP_CONTENT_LENGTH", 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _is_json_media_type(media_type: str) -> bool:
+    """Whether DRF's ``JSONParser`` (``application/json``) takes `media_type`, as
+    DRF's content negotiation matches it."""
+    try:
+        full_type, _ = parse_header_parameters(media_type)
+    except ValueError:
+        return False
+    main_type, _, sub_type = full_type.partition("/")
+    return main_type in ("application", "*") and sub_type in ("json", "*")
+
+
 def request_json(request) -> Any:
     """
-    The request's JSON body, parsed as DRF's ``JSONParser`` parses it (``NaN``
-    and ``Infinity`` are not JSON): any JSON value, ``{}`` for an empty body.
-    Raise ``HttpError(400)``, a ``parse_error`` problem, for a body that is not
-    JSON. A body already read as a form gives the form's fields.
+    The request's JSON body, read as a DRF view whose only parser is
+    ``JSONParser`` reads ``request.data``:
+
+    - an empty body (``Content-Length`` 0) is ``{}``, whatever its type;
+    - a body of another media type than ``application/json`` (a form, text,
+      ``+json`` types included) is ``HttpError(415)``, an
+      ``unsupported_media_type`` problem;
+    - a body that is not JSON (``NaN`` and ``Infinity`` are not) is
+      ``HttpError(400)``, a ``parse_error`` problem;
+    - else any JSON value.
     """
     parsed = getattr(request, _PARSED_BODY_ATTR, _UNPARSED)
     if parsed is not _UNPARSED:
         return parsed
-    try:
-        body = request.body
-    except RawPostDataException:
-        parsed = request.POST.dict()
+    if _content_length(request) == 0:
+        parsed = {}
     else:
-        if not body:
-            parsed = {}
-        else:
-            try:
-                parsed = json.loads(body, parse_constant=_reject_constant)
-            except ValueError:
-                raise ninja_errors.HttpError(
-                    400, f"{_PARSE_ERROR_MESSAGE}: not JSON"
-                ) from None
+        meta = request.META
+        media_type = meta.get("CONTENT_TYPE", meta.get("HTTP_CONTENT_TYPE", ""))
+        if not _is_json_media_type(media_type):
+            raise ninja_errors.HttpError(
+                415, f'Unsupported media type "{media_type}" in request.'
+            )
+        try:
+            parsed = json.loads(request.body, parse_constant=_reject_constant)
+        except ValueError:
+            raise ninja_errors.HttpError(
+                400, f"{_PARSE_ERROR_MESSAGE}: not JSON"
+            ) from None
     setattr(request, _PARSED_BODY_ATTR, parsed)
     return parsed
 
@@ -389,9 +453,9 @@ def install_error_handlers(api: NinjaAPI) -> None:
     Links), while ``SCOPED_RBAC["UNIFORM_ERRORS"]`` is on for ``"ninja"``:
 
     - ``access.AccessError``: :func:`problems.from_access_error` (403, 404 or
-      400), except a denial of the anonymous user (``AccessDenied``, or
-      ``ObjectHidden``: an object it may not read), which is 401
-      ``not_authenticated``, as DRF answers it (``NotAuthenticated``);
+      400), except an ``AccessDenied`` of the anonymous user, which is 401
+      ``not_authenticated``, as DRF answers it (``NotAuthenticated``); an object
+      it may not read is a 404, as for anyone;
     - ``ninja.errors.ValidationError``: 400 :func:`problems.validation_problem`,
       ``errors`` keyed by dotted field path (without the ``body`` / payload name or
       ``query`` / ``path`` prefix) with the canonical codes and wording, not
@@ -399,16 +463,21 @@ def install_error_handlers(api: NinjaAPI) -> None:
     - a body that is not JSON: 400 ``parse_error``;
     - ``AuthenticationError``: 401 ``not_authenticated``;
     - ``HttpError``: 404 ``not_found``, 405 ``method_not_allowed``, 403
-      ``permission_denied``, else its status with code ``"error"``
+      ``permission_denied``, 415 ``unsupported_media_type``, else its status
+      with code ``"error"``
       (:func:`problems.error_problem`);
     - ``Http404``: 404 ``not_found`` (``"Not found."``);
     - ninja's 405 for a method no operation of a path serves (which no exception
       handler sees): 405 ``method_not_allowed``, byte for byte DRF's, with
-      ``Allow`` in DRF's order.
+      ``Allow`` in DRF's order; as in DRF, an authenticated session user's
+      unsafe request must first pass the CSRF check (else 403).
 
     Then :func:`scrudful.ninja.add_error_links` gives ninja's error responses the
     problem entity. Call it after registering any handler of your own for these
-    classes (it replaces them), and before ``api.urls`` is read.
+    classes (it replaces them), and before ``api.urls`` is read
+    (``ImproperlyConfigured`` otherwise: the 405 and the routes'
+    :func:`detail route marks <mark_detail_routes>` are set on the URL
+    patterns).
 
     With uniform errors off it registers only the ``AccessError`` handler, which
     answers ninja's native ``{"detail": message}`` with the same statuses.
@@ -416,7 +485,14 @@ def install_error_handlers(api: NinjaAPI) -> None:
     Either way, `api`'s JSON is then sent as ``application/json`` without
     ninja's ``charset`` parameter (JSON defines none), as DRF sends it.
     """
+    if getattr(api, "_bound_routers_cache", None) is not None and not getattr(
+        api._get_urls, _URLS_WRAPPED, False
+    ):
+        raise ImproperlyConfigured(
+            "install_error_handlers(api) must be called before api.urls is read"
+        )
     _json_without_charset(api)
+    _wrap_url_patterns(api)
     if not problems.uniform_errors("ninja"):
         api.add_exception_handler(access.AccessError, _native_access_error(api))
         return
@@ -448,6 +524,8 @@ def install_error_handlers(api: NinjaAPI) -> None:
             code = "parse_error"
         elif isinstance(exc, ninja_errors.Throttled):
             code = "throttled"
+        elif status == 415:
+            code = "unsupported_media_type"
         return respond(
             request, status, problems.error_problem(status, code=code, detail=str(exc))
         )
@@ -464,7 +542,6 @@ def install_error_handlers(api: NinjaAPI) -> None:
     api.validation_error_from_error_contexts = _with_field_paths(
         api.validation_error_from_error_contexts
     )
-    _answer_405_with_problems(api)
     add_error_links(api, problems.problem_entity())
 
 
@@ -477,7 +554,7 @@ def _json_without_charset(api: NinjaAPI) -> None:
 
 
 def _denies_anonymous(request, exc) -> bool:
-    if not isinstance(exc, (access.AccessDenied, access.ObjectHidden)):
+    if not isinstance(exc, access.AccessDenied):
         return False
     # Without a user (no authentication at all) it is a 403, as DRF's denial
     # without authenticators.
@@ -518,48 +595,101 @@ def _method_not_allowed(allowed: Sequence[str]) -> HttpResponse:
     return response
 
 
-def _as_problem_405(response):
-    if not isinstance(response, HttpResponseNotAllowed):
-        return response
-    return _method_not_allowed(response.get("Allow", "").split(","))
+_URLS_WRAPPED = "_scoped_rbac_urls"
 
 
-def _with_problem_405(callback):
-    if getattr(callback, "_scoped_rbac_405", False):
-        return callback
-    if inspect.iscoroutinefunction(callback):
-
-        @functools.wraps(callback)
-        async def view(request, *args, **kwargs):
-            return _as_problem_405(await callback(request, *args, **kwargs))
-
+def _wrap_view(api, callback, mark):
+    """`callback` (a URL pattern's view), whose ninja 405 is DRF's 405 problem
+    (with uniform errors on), carrying `mark` (see :func:`mark_detail_routes`)."""
+    if getattr(callback, _URLS_WRAPPED, False):
+        view = callback
     else:
 
-        @functools.wraps(callback)
-        def view(request, *args, **kwargs):
-            return _as_problem_405(callback(request, *args, **kwargs))
+        def as_drf(request, response):
+            if not isinstance(response, HttpResponseNotAllowed):
+                return response
+            if not problems.uniform_errors("ninja"):
+                return response
+            if conf.ninja_user_hook() is None:
+                # DRF authenticates (and checks CSRF) before it answers 405.
+                try:
+                    _enforce_session_csrf(request)
+                except access.AccessDenied as exc:
+                    return api.on_exception(request, exc)
+            return _method_not_allowed(response.get("Allow", "").split(","))
 
-    view._scoped_rbac_405 = True
+        if inspect.iscoroutinefunction(callback):
+
+            @functools.wraps(callback)
+            async def view(request, *args, **kwargs):
+                return as_drf(request, await callback(request, *args, **kwargs))
+
+        else:
+
+            @functools.wraps(callback)
+            def view(request, *args, **kwargs):
+                return as_drf(request, callback(request, *args, **kwargs))
+
+        setattr(view, _URLS_WRAPPED, True)
+    if mark is not None:
+        setattr(view, DETAIL_MARK, mark)
     return view
 
 
-def _answer_405_with_problems(api: NinjaAPI) -> None:
-    """Wrap the views of `api`'s URL patterns so that ninja's 405 (an
-    ``HttpResponseNotAllowed`` its path views return before any operation, and
-    so any exception handler, runs) is :func:`_method_not_allowed`."""
+#: The attribute naming the resource type IRI of a detail route: on the
+#: operations' ``view_func`` (set by ``crud_router``) and, once
+#: :func:`install_error_handlers` wrapped them, on the URL patterns' views.
+DETAIL_MARK = "_scoped_rbac_detail_of"
+
+
+def _detail_routes(api: NinjaAPI) -> dict[str, str]:
+    """route -> IRI, for the paths of `api` with an operation marked
+    :data:`DETAIL_MARK` (the routes are computed as ninja computes them)."""
+    from ninja.utils import normalize_path, replace_path_param_notation
+
+    routes = {}
+    for bound_router in api._get_bound_routers():
+        prefix = replace_path_param_notation(bound_router.prefix)
+        for path, path_view in bound_router.path_operations.items():
+            marks = {
+                getattr(operation.view_func, DETAIL_MARK, None)
+                for operation in path_view.operations
+            } - {None}
+            if len(marks) != 1:
+                continue
+            route = "/".join(
+                part for part in (prefix, replace_path_param_notation(path)) if part
+            )
+            routes[normalize_path(route).lstrip("/")] = marks.pop()
+    return routes
+
+
+def mark_detail_routes(api: NinjaAPI, patterns) -> None:
+    """Wrap the views of `patterns` (`api`'s URL patterns), marking those of
+    its detail routes with their resource type IRI."""
+    routes = _detail_routes(api)
+    for pattern in patterns:
+        if isinstance(pattern, URLPattern):
+            mark = routes.get(str(pattern.pattern))
+            pattern.callback = _wrap_view(api, pattern.callback, mark)
+
+
+def _wrap_url_patterns(api: NinjaAPI) -> None:
+    """Wrap ``api._get_urls`` so that the URL patterns' views answer ninja's 405
+    as DRF's 405 problem (it is an ``HttpResponseNotAllowed`` returned before
+    any operation, and so any exception handler, runs) and carry the detail
+    route marks."""
     get_urls = api._get_urls
-    if getattr(get_urls, "_scoped_rbac_405", False):
+    if getattr(get_urls, _URLS_WRAPPED, False):
         return
 
     @functools.wraps(get_urls)
     def _get_urls():
         patterns = get_urls()
-        for pattern in patterns:
-            if isinstance(pattern, URLPattern):
-                pattern.callback = _with_problem_405(pattern.callback)
+        mark_detail_routes(api, patterns)
         return patterns
 
-    _get_urls._scoped_rbac_405 = True
+    setattr(_get_urls, _URLS_WRAPPED, True)
     api._get_urls = _get_urls
 
 

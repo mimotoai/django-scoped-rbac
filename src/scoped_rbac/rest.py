@@ -28,6 +28,7 @@ from rest_framework.exceptions import (
     ValidationError,
 )
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AND, NOT, OR, AllowAny
 from rest_framework.renderers import JSONRenderer
 from rest_framework.request import Request
@@ -462,14 +463,14 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
 
     def check_object_permissions(self, request, obj):
         """
-        DRF's object permission check, except that a denial (`PermissionDenied`) of
-        an object the user cannot read (see `is_readable`) is a 404, for every
-        method: a 403 would reveal that the object exists. `NotAuthenticated` is
-        left as it is.
+        DRF's object permission check, except that a denial of an object the user
+        cannot read (see `is_readable`) is a 404, for every method and every user:
+        a 403 (or, for the anonymous user, a 401 `NotAuthenticated`) would reveal
+        that the object exists. A readable object's denial stays 403 / 401.
         """
         try:
             super().check_object_permissions(request, obj)
-        except PermissionDenied:
+        except (PermissionDenied, NotAuthenticated):
             if not self.is_readable(request, obj):
                 raise Http404 from None
             raise
@@ -501,7 +502,9 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     A model viewset authorized by scoped-rbac and served as Semantic HTTP 0.1
     through scrudful 0.6. Each subclass is decorated with
     :func:`scrudful.rest_framework.scrudful_viewset` when it is created, with a
-    ``Meta`` built by :meth:`scrudful_meta`:
+    ``Meta`` built by :meth:`scrudful_meta`. Request bodies are JSON only
+    (``parser_classes = [JSONParser]``; set ``parser_classes`` to accept more).
+    The ``Meta``:
 
     - ``object_validators``: the validators come from the object ``get_object()``
       returns, after every authorization check, so no validator, 304, 412 or 428
@@ -530,6 +533,8 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     """
 
     pagination_class = RbacPagination
+    # JSON bodies only, as the ninja front end: another media type is a 415.
+    parser_classes = [JSONParser]
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)

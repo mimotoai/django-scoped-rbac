@@ -34,15 +34,22 @@ Unreleased
 
 * ``install_error_handlers(api)`` also answers ninja's 405 (a method no
   operation of the path serves) with the DRF front end's 405 problem, byte for
-  byte, answers a denial of the anonymous user with 401 as DRF does, and sends
-  JSON as ``application/json`` without a ``charset`` parameter, as DRF does.
+  byte, answers an ``AccessDenied`` of the anonymous user with 401 as DRF does,
+  maps a 415 to ``unsupported_media_type``, and sends JSON as
+  ``application/json`` without a ``charset`` parameter, as DRF does. It must be
+  called before ``api.urls`` is read (``ImproperlyConfigured`` otherwise).
+
+* CSRF for the ninja front end: when ``resolve_user`` keeps the session's user
+  (no ``NINJA_USER`` hook, no user in ``request.auth``), an unsafe request of an
+  authenticated user must pass Django's CSRF check, as DRF's
+  ``SessionAuthentication`` enforces it (403 ``"CSRF Failed: <reason>"``).
+  ninja's views are CSRF-exempt, so a session cookie alone authorized writes.
 
 * ``AccessControlledModelViewSet`` registers its serializer's JSON schema
   (``AutoSchema().map_serializer``) as DRF's generated schema of its resource
   type; an explicitly registered schema still wins. ``semantic.shipped_schema(iri)``
   reads a schema scoped-rbac ships. ``iris.register_role_detail_route`` names
-  the routes ``role_from_iri`` accepts; ``access.ObjectHidden`` is the
-  ``ObjectNotFound`` of an object the user may not read.
+  the routes ``role_from_iri`` accepts.
 
 * ``scoped_rbac.ninja``: building blocks for django-ninja operations decorated
   with ``scrudful.ninja``, over the access core, in the DRF front end's order of
@@ -136,6 +143,17 @@ Unreleased
   is its DRF counterpart, through the view's ``IsAuthorized`` permissions.
 
 **Changed:**
+
+* **Breaking:** ``AccessControlledModelViewSet`` accepts JSON request bodies
+  only (``parser_classes = [JSONParser]``): a form, multipart or other body is a
+  415 ``unsupported_media_type``, as on the ninja front end (set
+  ``parser_classes`` to accept more). An empty body of any type is no body.
+
+* **Breaking:** an object the anonymous user may not read is a 404 for every
+  method, as for any user: ``check_object_permissions`` turns a
+  ``NotAuthenticated`` into a 404 like a ``PermissionDenied`` (it was a 401,
+  which told a hidden object from a missing one). A readable object's denial
+  stays 401.
 
 * **Breaking:** DRF is now an optional extra: install
   ``django-scoped-rbac[drf]``. A ``ninja`` extra is added; ``scrudful`` is pinned

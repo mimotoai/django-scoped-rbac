@@ -26,7 +26,8 @@ from .helpers import (
 )
 
 
-@pytest.mark.parametrize("request_format", ["json", "multipart"])
+# JSON only: a multipart body is a 415 (tests/test_ninja_crud.py).
+@pytest.mark.parametrize("request_format", ["json"])
 @pytest.mark.django_db
 def test_patch_moving_role_assignment_to_unauthorized_context_is_forbidden(
     user, ra_patcher_in_a, request_format

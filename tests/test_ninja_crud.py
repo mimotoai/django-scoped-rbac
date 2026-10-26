@@ -725,3 +725,251 @@ def test_every_generated_drf_schema_can_be_served():
     assert generated
     for iri, schema in generated.items():
         assert schema()["type"] == "object", iri
+
+
+# Fix round 1: CSRF (P3-12), JSON-only bodies (P3-13)
+
+CSRF_SECRET = "a" * 32
+
+
+def csrf_client(user, *, token):
+    c = Client(enforce_csrf_checks=True)
+    c.force_login(user)
+    headers = {}
+    if token:
+        c.cookies["csrftoken"] = CSRF_SECRET
+        headers["X-CSRFToken"] = CSRF_SECRET
+    return c, headers
+
+
+def csrf_send(user, method, path, body, *, token, content_type="application/json"):
+    responses = []
+    for front_end in FRONT_ENDS:
+        c, headers = csrf_client(user, token=token)
+        responses.append(
+            c.generic(
+                method,
+                MOUNTS[front_end] + path,
+                data=body,
+                content_type=content_type,
+                headers=headers,
+            )
+        )
+    return responses
+
+
+def assert_same_responses(responses):
+    drf, ninja = responses
+    assert drf.status_code == ninja.status_code, (drf.content, ninja.content)
+    assert json.loads(drf.content) == json.loads(ninja.content)
+    for header in ("Content-Type", "Link", "Allow"):
+        assert drf.headers.get(header) == ninja.headers.get(header), header
+    return drf
+
+
+ALL_GRANTING = json.dumps({"rbac_context": "Z", "definition": {"*": {"*": ["*"]}}})
+
+
+@pytest.mark.parametrize("content_type", ["application/json", "text/plain"])
+def test_a_session_write_without_csrf_token_is_403_in_both(
+    django_user_model, content_type
+):
+    root = django_user_model.objects.create(username="root", is_superuser=True)
+
+    drf = assert_same_responses(
+        csrf_send(
+            root,
+            "POST",
+            "scoped-rbac/roles/",
+            ALL_GRANTING,
+            token=False,
+            content_type=content_type,
+        )
+    )
+
+    assert drf.status_code == 403
+    body = drf.json()
+    assert body["code"] == "permission_denied"
+    assert body["detail"].startswith("CSRF Failed: ")
+    assert not Role.objects.filter(rbac_context="Z").exists()
+
+
+def test_a_session_write_with_csrf_token_passes_in_both(django_user_model):
+    root = django_user_model.objects.create(username="root", is_superuser=True)
+
+    responses = csrf_send(root, "POST", "scoped-rbac/roles/", ALL_GRANTING, token=True)
+
+    assert [r.status_code for r in responses] == [201, 201]
+
+
+def test_csrf_precedes_the_405_in_both(django_user_model):
+    root = django_user_model.objects.create(username="root", is_superuser=True)
+
+    drf = assert_same_responses(
+        csrf_send(root, "PATCH", "scoped-rbac/roles/", "{}", token=False)
+    )
+    assert drf.status_code == 403
+
+    drf = assert_same_responses(
+        csrf_send(root, "PATCH", "scoped-rbac/roles/", "{}", token=True)
+    )
+    assert drf.status_code == 405
+
+
+def test_an_anonymous_write_needs_no_csrf_token_in_both():
+    # As DRF's SessionAuthentication: no authenticated user, no CSRF check; the
+    # unauthenticated policy grants POST on the example in "".
+    responses = []
+    for front_end in FRONT_ENDS:
+        c = Client(enforce_csrf_checks=True)
+        responses.append(
+            c.post(
+                MOUNTS[front_end] + "example/example-access-controlled-models/",
+                data=json.dumps({"name": "x"}),
+                content_type="application/json",
+            )
+        )
+    assert [r.status_code for r in responses] == [201, 201]
+
+
+NOT_JSON = [
+    ("text/plain", ALL_GRANTING),
+    ("application/octet-stream", ALL_GRANTING),
+    ("text/plain; charset=utf-8", ALL_GRANTING),
+    ("application/x-www-form-urlencoded", "rbac_context=Z&definition=x"),
+    ("application/merge-patch+json", ALL_GRANTING),
+]
+
+
+@pytest.mark.parametrize("content_type, body", NOT_JSON)
+def test_a_body_that_is_not_json_is_415_in_both(django_user_model, content_type, body):
+    root = django_user_model.objects.create(username="root", is_superuser=True)
+
+    drf = assert_same_responses(
+        csrf_send(
+            root,
+            "POST",
+            "scoped-rbac/roles/",
+            body,
+            token=True,
+            content_type=content_type,
+        )
+    )
+
+    assert drf.status_code == 415
+    assert drf.json() == {
+        "type": "about:blank",
+        "title": "Unsupported Media Type",
+        "status": 415,
+        "detail": f'Unsupported media type "{content_type}" in request.',
+        "code": "unsupported_media_type",
+    }
+    assert not Role.objects.filter(rbac_context="Z").exists()
+
+
+def test_a_multipart_body_is_415_in_both(django_user_model):
+    root = django_user_model.objects.create(username="root", is_superuser=True)
+    responses = [
+        client(root).post(
+            MOUNTS[front_end] + "scoped-rbac/roles/",
+            {"rbac_context": "Z", "definition": "x"},
+        )
+        for front_end in FRONT_ENDS
+    ]
+
+    drf = assert_same_responses(responses)
+    assert drf.status_code == 415
+    assert drf.json()["code"] == "unsupported_media_type"
+
+
+def test_an_empty_body_of_any_type_is_no_body_in_both(django_user_model):
+    # DRF parses no empty body, whatever its type: the serializer's 400 follows.
+    root = django_user_model.objects.create(username="root", is_superuser=True)
+
+    drf = assert_same_responses(
+        csrf_send(
+            root,
+            "POST",
+            "scoped-rbac/roles/",
+            "",
+            token=True,
+            content_type="text/plain",
+        )
+    )
+
+    assert drf.status_code == 400
+    assert set(drf.json()["errors"]) == {"definition"}
+
+
+def test_415_order_matches_drf(editor):
+    # PUT reads the body for the request-level check: 415 before the lookup.
+    # PATCH reads it in the update: a hidden object is 404 first, a visible one
+    # (with its precondition) 415.
+    hidden = make_role({}, "B")
+    visible = make_role({}, "A")
+    cases = [
+        ("PUT", hidden, 415),
+        ("PATCH", hidden, 404),
+        ("PATCH", visible, 415),
+    ]
+    for method, role, status in cases:
+        responses = []
+        for front_end in FRONT_ENDS:
+            responses.append(
+                client(editor).generic(
+                    method,
+                    f"{MOUNTS[front_end]}scoped-rbac/roles/{role.pk}/",
+                    data=ALL_GRANTING,
+                    content_type="text/plain",
+                    headers={"If-Match": "*"},
+                )
+            )
+        drf = assert_same_responses(responses)
+        assert drf.status_code == status, (method, role.rbac_context)
+
+
+# Fix round 1: OpenAPI and the patch schema (minors 4 and 5)
+
+
+def test_generated_patch_schema_documents_no_null_default():
+    from scoped_rbac.ninja import partial_schema
+
+    from .worked_example import ExampleIn
+
+    properties = partial_schema(ExampleIn).model_json_schema()["properties"]
+
+    assert all("default" not in prop for prop in properties.values())
+
+
+def test_openapi_documents_the_problem_responses():
+    from .urls import ninja_api
+
+    paths = ninja_api.get_openapi_schema()["paths"]
+    item = paths["/ninja/scoped-rbac/roles/{pk}/"]
+    expected = {
+        "get": {"403", "404"},
+        "put": {"400", "403", "404", "412", "415", "428"},
+        "patch": {"400", "403", "404", "412", "415", "428"},
+        "delete": {"403", "404", "412", "428"},
+    }
+    for method, statuses in expected.items():
+        responses = item[method]["responses"]
+        for status in statuses:
+            content = responses[status]["content"]
+            assert "application/problem+json" in content, (method, status)
+    create = paths["/ninja/scoped-rbac/roles/"]["post"]["responses"]
+    for status in ("400", "403", "415"):
+        assert "application/problem+json" in create[status]["content"], status
+
+
+def test_install_error_handlers_after_urls_were_read_raises():
+    from django.core.exceptions import ImproperlyConfigured
+    from ninja import NinjaAPI
+
+    from scoped_rbac.ninja import install_error_handlers
+
+    late = NinjaAPI(urls_namespace="test-ninja-crud-late")
+    late.urls  # noqa: B018
+
+    with pytest.raises(ImproperlyConfigured):
+        install_error_handlers(late)
