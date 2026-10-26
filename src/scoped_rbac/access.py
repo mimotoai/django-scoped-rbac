@@ -255,34 +255,42 @@ _NO_RBAC_CONTEXT = object()
 
 
 def may_act_in(request, permission: Permission, context: str, resource=None) -> bool:
-    return policy_for(request).should_allow(permission, context, resource)
+    return policy_for(request).should_allow(
+        permission, context, cel_resource(request, resource)
+    )
+
+
+def cel_resource(request, resource):
+    """
+    What a condition reads for `resource`: an object's ``cel_resource(request)``
+    when it has one (the fields it gives with request-dependent values, e.g. a
+    RoleAssignment's ``user`` and ``role`` IRIs, as the API's bodies carry
+    them), else `resource` itself (a mapping, or an object whose ``to_cel()``
+    the policy reads).
+    """
+    if request is not None and hasattr(resource, "cel_resource"):
+        return resource.cel_resource(request)
+    return resource
 
 
 def body_contexts(content) -> list:
     """
-    The contexts a request body writes to, for the request-level check of a
-    PUT or POST (``IsAuthorized`` and the ninja building blocks), as one group
-    that :func:`may_request` allows only if each of its contexts is allowed:
+    The contexts a request body names, for the request-level check of a PUT or
+    POST (``IsAuthorized`` and the ninja building blocks), any one of which
+    suffices: its ``rbac_context`` (``""`` when the body has none; each value
+    when it is a list, e.g. a form field given more than once) and each value
+    of its ``rbac_contexts``. A body that is not a mapping names ``""``.
 
-    - the value of ``rbac_context``, the column written: ``""`` when the body
-      has none (the default the object is then given), and each value when it
-      is a list (a JSON list, or a form field given more than once, of which a
-      single-valued form parameter reads one value);
-    - plus every value of ``rbac_contexts`` (a list, or one value), which never
-      replaces ``rbac_context``.
-
-    One context is returned as ``[context]``, several as ``[[c1, c2, ...]]``,
-    none (``"rbac_context": []``) as ``[[]]``, which is never allowed. A body
-    that is not a mapping writes to ``""``.
+    It is a gate, not the guarantee: the object saved is checked in the
+    contexts it actually ends up in (``SaveCheck``, after a create or an
+    update), where, too, any one of them suffices.
     """
     if not isinstance(content, Mapping):
         return [DEFAULT_CONTEXT]
-    values = _listed(content.get("rbac_context", DEFAULT_CONTEXT))
+    contexts = _listed(content.get("rbac_context", DEFAULT_CONTEXT))
     if "rbac_contexts" in content:
-        values.extend(_listed(content["rbac_contexts"]))
-    if len(values) == 1:
-        return values
-    return [values]
+        contexts.extend(_listed(content["rbac_contexts"]))
+    return contexts
 
 
 def _listed(value) -> list:
@@ -298,24 +306,31 @@ def may_request(
     allow_undetermined: bool = False,
 ) -> bool:
     """True if `permission` is allowed in any of `contexts` for `resource`. A
-    context that is a list (a group, see :func:`body_contexts`) is allowed only
-    if each of its contexts is (an empty group never is).
+    context that is a list (e.g. a repeated form field's values, from a
+    ``contexts_from`` of your own) stands for each of its contexts, any one of
+    which suffices too.
 
     With `allow_undetermined`, an ``UNDETERMINED`` decision also passes: only
     ``DENIED`` fails. It is for a gate with no resource (e.g. a GET list) whose
     every later check is per object and fails closed, so that a grant conditional
     on the objects' fields can reach those checks."""
     effective_policy = policy_for(request)
-
-    def allowed(context) -> bool:
-        if isinstance(context, (list, tuple)):
-            return bool(context) and all(allowed(each) for each in context)
+    for context in _flattened(contexts):
         if allow_undetermined:
             decision = effective_policy.evaluate(permission, context, resource)
-            return decision is not policy.Decision.DENIED
-        return effective_policy.should_allow(permission, context, resource)
+            if decision is not policy.Decision.DENIED:
+                return True
+        elif effective_policy.should_allow(permission, context, resource):
+            return True
+    return False
 
-    return any(allowed(context) for context in contexts)
+
+def _flattened(contexts):
+    for context in contexts:
+        if isinstance(context, (list, tuple)):
+            yield from _flattened(context)
+        else:
+            yield context
 
 
 def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) -> bool:
@@ -370,15 +385,32 @@ def authorize_request(
     conditional on the objects' fields reaches that filtering (#5). Any other
     request, a request for one object included, is denied by it: a
     conditional-only grantee gets 403 on detail requests.
+
+    A body whose ``rbac_context`` is a list (a form field given more than once,
+    of which a single-valued form parameter reads one value) also needs
+    `permission` in each of its values: the object's one ``rbac_context`` may be
+    any of them, and a write without a post-save check (``rbac_load`` alone,
+    no ``save_checked``) must not land it in a context the user may not write.
     """
     if not may_request(
         request, permission, contexts, resource, allow_undetermined=list_request
     ):
         raise AccessDenied()
+    column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
+    if isinstance(column, (list, tuple)) and not (
+        column
+        and all(may_request(request, permission, [value], resource) for value in column)
+    ):
+        raise AccessDenied()
 
 
 def scope_queryset(
-    queryset: QuerySet, policy: RootPolicy, permission: Permission, *, one_object: bool
+    queryset: QuerySet,
+    policy: RootPolicy,
+    permission: Permission,
+    *,
+    one_object: bool,
+    request=None,
 ) -> QuerySet:
     """
     `queryset` restricted for a GET or HEAD request: by context only
@@ -387,14 +419,14 @@ def scope_queryset(
     """
     if one_object:
         return scope_by_context(queryset, policy, permission)
-    return filter_authorized(queryset, policy, permission)
+    return filter_authorized(queryset, policy, permission, request=request)
 
 
 def authorized_list(request, queryset: QuerySet, permission: Permission) -> QuerySet:
     """`authorize_request` for a list (`SOME_CONTEXT`, ``list_request=True``),
     then `queryset` filtered per object (`filter_authorized`)."""
     authorize_request(request, permission, [SOME_CONTEXT], list_request=True)
-    return filter_authorized(queryset, policy_for(request), permission)
+    return filter_authorized(queryset, policy_for(request), permission, request=request)
 
 
 def authorized_object(
@@ -471,7 +503,7 @@ required by ``QuerySet.iterator()`` after ``prefetch_related()``."""
 
 
 def filter_authorized(
-    queryset: QuerySet, policy: RootPolicy, permission: Permission
+    queryset: QuerySet, policy: RootPolicy, permission: Permission, *, request=None
 ) -> QuerySet:
     """
     `queryset` restricted to the objects `policy` may grant `permission` on (#5):
@@ -508,7 +540,8 @@ def filter_authorized(
         ):
             if count > max_rows:
                 raise ConditionalListTooLarge()
-            if policy.should_allow(permission, obj.rbac_context, obj):
+            resource = cel_resource(request, obj)
+            if policy.should_allow(permission, obj.rbac_context, resource):
                 allowed_pks.append(obj.pk)
     if not scope.outright and not allowed_pks:
         return queryset.none()

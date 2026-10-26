@@ -53,6 +53,7 @@ class RbacFilter(BaseFilterBackend):
                 policy_for(request),
                 permission,
                 one_object=self.is_detail_request(request, view),
+                request=request,
             )
         except ConditionalListTooLarge as exc:
             raise AccessAPIError(exc) from exc

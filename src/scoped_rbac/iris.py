@@ -64,6 +64,27 @@ def default_user_from_iri(request, iri: str):
     return _lookup(get_user_model(), iri[len(USER_URN_PREFIX) :])
 
 
+def role_iri(request, pk) -> str | None:
+    """
+    The IRI of the Role `pk` as the front end serving `request` writes it (its
+    detail URL there, as a RoleAssignment's ``role``), or ``None`` when that
+    front end has no role detail route.
+    """
+    from django.urls import NoReverseMatch
+
+    try:
+        if hasattr(request, "versioning_scheme"):  # DRF's Request
+            from .serializers import resource_reverse
+
+            return resource_reverse("role-detail", args=[pk], request=request)
+        from .ninja.blocks import detail_iri
+        from .ninja.schemas import ROLE_DETAIL
+
+        return detail_iri(request, ROLE_DETAIL, pk)
+    except (NoReverseMatch, ImportError):
+        return None
+
+
 def role_from_iri(request, iri: str):
     """
     The Role whose detail URL is `iri`, or ``None``.

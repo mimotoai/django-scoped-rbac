@@ -199,8 +199,9 @@ def test_a_repeated_form_field_is_checked_with_every_value(
 @pytest.mark.parametrize(
     "body, grants, status",
     [
+        # The object lands in its default rbac_context "", checked after the
+        # save (save_checked): any one context the form names passes before.
         (b"name=x&rbac_contexts=A&rbac_contexts=B", ["A"], 403),
-        # The default rbac_context "" is written and checked.
         (b"name=x&rbac_contexts=A", ["A"], 403),
         (b"name=x&rbac_contexts=A", ["", "A"], 201),
     ],
@@ -208,7 +209,7 @@ def test_a_repeated_form_field_is_checked_with_every_value(
 @pytest.mark.parametrize(
     "content_length", [None, 0, "length"], ids=["missing", "zero", "length"]
 )
-def test_a_list_form_field_of_contexts_has_every_context_checked(
+def test_contexts_a_form_names_are_checked_where_the_object_lands(
     user, route, body, grants, status, content_length
 ):
     for context in grants:

@@ -886,6 +886,30 @@ for method, path, headers in (
     )
 
 
+# Delegation: "may assign role X" (a create's grant conditional on the body's
+# role and user IRIs) holds alike for the body, before the save, and for the
+# saved RoleAssignment after it (RoleAssignment.cel_resource gives its user
+# and role IRIs as the API's bodies carry them).
+def _delegation(condition):
+    def setup(user):
+        names = world(A=READ)(user)
+        expression = condition(names)
+        grant(user, {"http.POST": {RA: {"condition": expression}}}, "A")
+        return names
+
+    return setup
+
+
+_RA = next(r for r in RESOURCES if r.name == "ra")
+for label, condition in (
+    ("role", lambda n: f"role.endsWith('/roles/{n['role_b']}/')"),
+    ("other-role", lambda n: f"role.endsWith('/roles/{n['role']}/')"),
+    ("user", lambda n: f"user == 'urn:scoped-rbac:user:{n['other']}'"),
+    ("other-user", lambda n: f"user == 'urn:scoped-rbac:user:{n['user']}'"),
+):
+    case(f"delegated-ra-create-{label}", _delegation(condition), "POST", RAS, _RA.body)
+
+
 # Preconditions under the throttles: the 429 comes first.
 for method, headers in (
     ("GET", lambda n: {"If-None-Match": n["example_etag"]}),

@@ -286,28 +286,39 @@ def test_role_iri_accepted_across_mounts(user, django_user_model):
 
 
 LISTED_CONTEXT_STATUSES = {
-    # The written column (rbac_context, "" by default) is always checked, with
-    # every rbac_contexts value: all must be allowed.
-    "listed-contexts-only-post": 403,
+    # Any one context a body names (rbac_context, "" when absent, and each
+    # rbac_contexts value) passes the request-level check; the object is then
+    # checked where it lands (after a create, its rbac_context; after an update,
+    # its contexts and new rbac_context). A repeated (list) rbac_context needs
+    # each of its values: the object's one rbac_context may be any of them.
+    "listed-contexts-only-post": 403,  # lands in "", no grant there
     "listed-contexts-only-str-post": 403,
     "listed-contexts-only-empty-post": 403,
-    "listed-contexts-only-put": 403,
-    "listed-context-a-contexts-b-post": 403,
-    "listed-context-a-contexts-b-put": 403,
-    "listed-contexts-one-forbidden-post": 403,
+    "listed-contexts-only-put": 200,  # stays in A
+    "listed-context-a-contexts-b-post": 201,  # lands in A
+    "listed-context-a-contexts-b-put": 200,
+    "listed-contexts-one-forbidden-post": 201,  # lands in A
     "listed-context-list-one-forbidden-post": 403,
     "listed-context-list-empty-post": 403,
+    "listed-context-list-allowed-post": 400,  # checked, then not a string
     "listed-contexts-allowed-post": 201,
     "listed-context-a-contexts-b-allowed-post": 201,
     "listed-context-a-contexts-b-allowed-put": 200,
     "listed-contexts-only-allowed-post": 201,
     "listed-contexts-only-allowed-put": 200,
+    # A create conditional on the RoleAssignment's role or user IRI.
+    "delegated-ra-create-role": 201,
+    "delegated-ra-create-other-role": 403,
+    "delegated-ra-create-user": 201,
+    "delegated-ra-create-other-user": 403,
 }
 
 
 @pytest.mark.parametrize("name, status", list(LISTED_CONTEXT_STATUSES.items()))
 @pytest.mark.django_db
-def test_every_written_context_is_checked(name, status, user, clock, monkeypatch):
+def test_listed_contexts_are_checked_where_the_object_lands(
+    name, status, user, clock, monkeypatch
+):
     for front_end in FRONT_ENDS:
         exchange = run(CASES_BY_ID[name], front_end, user, clock, monkeypatch)
         assert exchange.status == status, (front_end, exchange)

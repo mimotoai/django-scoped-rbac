@@ -279,13 +279,28 @@ class RoleAssignment(AccessControlledModel):
         super().save(*args, **kwargs)
 
     def to_cel(self):
-        """The fields a CEL condition on a RoleAssignment can read:
-        ``rbac_context``, ``user_id`` and ``role_id``."""
+        """The fields a CEL condition on a RoleAssignment can read without a
+        request: ``rbac_context``, ``user_id`` and ``role_id``."""
         return {
             "rbac_context": self.rbac_context,
             "user_id": self.user_id,
             "role_id": self.role_id,
         }
+
+    def cel_resource(self, request):
+        """What a condition reads for this RoleAssignment when a request checks
+        it (:func:`scoped_rbac.access.cel_resource`): :meth:`to_cel`, plus
+        ``user`` and ``role``, the IRIs the API's bodies carry (the
+        ``USER_IRI`` setting's, and the role's detail URL on the front end
+        serving `request`), so that a grant conditional on them ("may assign
+        role X") holds alike for the request body and for the saved object."""
+        from . import iris
+
+        fields = {**self.to_cel(), "user": iris.user_iri(request, self.user)}
+        role = iris.role_iri(request, self.role_id)
+        if role is not None:
+            fields["role"] = role
+        return fields
 
 
 # TODO Figure out how to support custom User models

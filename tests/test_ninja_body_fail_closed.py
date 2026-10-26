@@ -105,11 +105,17 @@ class ContextsIn(Schema):
 
 
 def _create_in_contexts(request, payload):
-    # A list form field of the contexts written to: each must be allowed.
+    # rbac_contexts names contexts (any one passes the request-level check),
+    # but the model has no such field: the object lands in its default
+    # rbac_context "", which save_checked checks after the save.
     body = request_content(request)
     authorize_write(request, EXAMPLE, default_contexts_from(body), body)
-    return ExampleAccessControlledModel.objects.create(
-        name=payload.name, rbac_context=",".join(payload.rbac_contexts)
+    return save_checked(
+        request,
+        EXAMPLE,
+        instance=None,
+        model=ExampleAccessControlledModel,
+        save=lambda: ExampleAccessControlledModel.objects.create(name=payload.name),
     )
 
 
@@ -348,28 +354,29 @@ def test_a_repeated_form_field_is_checked_with_every_value(
 
 @pytest.mark.parametrize("route", ["contexts-form", "contexts-form-async"])
 @pytest.mark.parametrize(
-    "body, status",
+    "body, grants, status",
     [
-        ("name=x&rbac_contexts=A&rbac_contexts=B", 403),
-        ("name=x&rbac_contexts=B&rbac_contexts=A", 403),
-        ("name=x&rbac_contexts=B", 403),
-        ("name=x&rbac_contexts=A&rbac_contexts=", 201),
-        ("name=x&rbac_contexts=A", 201),
+        # Any one context the body names passes the request-level check; the
+        # object lands in "" (its rbac_context), checked after the save.
+        ("name=x&rbac_contexts=A&rbac_contexts=B", ["A"], 403),
+        ("name=x&rbac_contexts=A", ["A"], 403),
+        ("name=x&rbac_contexts=B", ["A"], 403),
+        ("name=x&rbac_contexts=B", ["", "A"], 201),
+        ("name=x&rbac_contexts=A&rbac_contexts=B", ["", "A"], 201),
     ],
 )
-def test_a_list_form_field_of_contexts_has_every_context_checked(
-    user, route, body, status, settings
+def test_contexts_a_form_names_are_checked_where_the_object_lands(
+    user, route, body, grants, status, settings
 ):
-    # rbac_context (absent: "", the column written) is checked too.
-    grant(user, {"http.POST": [EXAMPLE]}, "")
-    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    for context in grants:
+        grant(user, {"http.POST": [EXAMPLE]}, context)
     client = form_client(user, settings)
 
     response = client.post(f"/ninja/{route}/", body, content_type=URLENCODED)
 
     assert response.status_code == status, response.content
     created = ExampleAccessControlledModel.objects.filter(name="x")
-    assert created.exists() is (status == 201)
+    assert [row.rbac_context for row in created] == ([""] if status == 201 else [])
 
 
 @pytest.mark.parametrize(
@@ -385,18 +392,3 @@ def test_a_condition_sees_a_repeated_field_as_its_list(user, body, status, setti
     response = client.post("/ninja/form/", body, content_type=URLENCODED)
 
     assert response.status_code == status, response.content
-
-
-@pytest.mark.parametrize("route", ["contexts-form", "contexts-form-async"])
-def test_rbac_contexts_never_replace_the_default_context(user, route, settings):
-    # May write only in A: the object's rbac_context ("", absent from the
-    # form) is not allowed.
-    grant(user, {"http.POST": [EXAMPLE]}, "A")
-    client = form_client(user, settings)
-
-    response = client.post(
-        f"/ninja/{route}/", "name=x&rbac_contexts=A", content_type=URLENCODED
-    )
-
-    assert response.status_code == 403, response.content
-    assert not ExampleAccessControlledModel.objects.filter(name="x").exists()
