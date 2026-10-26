@@ -464,15 +464,11 @@ def authorized_object(
     return obj
 
 
-def recheck_created(request, permission: Permission, obj, rbac_context) -> None:
-    """
-    The post-save check of a create (``SaveCheck``'s ``recheck_created``):
-    raise `AccessDenied` unless `permission` is allowed in the created `obj`'s
-    `rbac_context` (the column written, whatever the request body named, e.g.
-    a context its ``save()`` derives), with `obj` as the resource.
-    """
-    if not may_act_in(request, permission, rbac_context, obj):
-        raise AccessDenied()
+def has_contexts(obj) -> bool:
+    """Whether `obj` has RBAC contexts (an ``rbac_context`` or
+    ``rbac_contexts``): a model without them (e.g. a ``User``, #15) is not
+    checked after a create."""
+    return hasattr(obj, "rbac_context") or hasattr(obj, "rbac_contexts")
 
 
 def recheck_saved(
@@ -631,14 +627,10 @@ class SaveCheck:
         queryset: QuerySet | None = None,
         persisted: Callable[[models.Model, str], models.Model] | None = None,
         check_reserved: Callable[[models.Model], None] | None = None,
-        recheck_created: Callable[[models.Model, str], None] | None = None,
     ):
         self.request = request
         self.written_contexts = written_contexts
         self.recheck = recheck
-        # A create's post-save check of the created object's rbac_context (the
-        # column written, whatever the body named, e.g. derived by save()).
-        self.recheck_created = recheck_created
         self.queryset = queryset
         # Hooks for front ends: how the saved copy is read, and how a reserved
         # context is rejected. Defaults: `self.persisted` / `ReservedContext`.
@@ -655,12 +647,10 @@ class SaveCheck:
                 if is_saved_instance(instance):
                     persisted = self._persisted(instance, db)
                     self._check_reserved(persisted)
-                    column = getattr(persisted, "rbac_context", _NO_RBAC_CONTEXT)
-                    if (
-                        self.recheck_created is not None
-                        and column is not _NO_RBAC_CONTEXT
-                    ):
-                        self.recheck_created(persisted, column)
+                    if has_contexts(persisted):
+                        # As an update's: the object as saved, in any one of
+                        # the contexts it ends up in (contexts_for).
+                        self.recheck(persisted, None)
         return result
 
     def update(

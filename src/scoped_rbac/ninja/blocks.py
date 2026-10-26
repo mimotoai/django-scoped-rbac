@@ -573,10 +573,11 @@ def save_checked(
     (:class:`access.SaveCheck`), rolling back on any failure:
 
     - a create (`instance` ``None``; the model is `model`, else `queryset`'s):
-      an object in a reserved context is rejected (``ReservedContext``), then
-      the request's method on `iri` must be allowed in the created object's
-      ``rbac_context``, whatever the body named (``AccessDenied``,
-      :func:`access.recheck_created`);
+      an object in a reserved context is rejected (``ReservedContext``), then,
+      as after an update, the request's method on `iri` must be allowed on the
+      created object in one of ``contexts_for(obj)``, whatever the body named
+      (``AccessDenied``, :func:`access.recheck_saved`); an object without
+      contexts (no ``rbac_context`` or ``rbac_contexts``) is not checked;
     - an update of `instance`: a changed primary key is rejected
       (``PrimaryKeyChanged``), the request's method on `iri` must still be
       allowed on the saved object in ``contexts_for(obj)`` and, if its
@@ -595,9 +596,6 @@ def save_checked(
         written_contexts=written_contexts or _written_contexts(contexts_for),
         recheck=lambda obj, ctx: access.recheck_saved(
             request, permission, obj, contexts_for(obj), ctx
-        ),
-        recheck_created=lambda obj, ctx: access.recheck_created(
-            request, permission, obj, ctx
         ),
         queryset=queryset,
     )

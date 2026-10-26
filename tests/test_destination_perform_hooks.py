@@ -173,7 +173,10 @@ def test_patch_checked_with_queryset_annotation_is_denied(user):
 
 @pytest.mark.django_db
 def test_post_checked_with_queryset_annotation_is_allowed(user):
-    grant(user, {"http.POST": [EXAMPLE]}, "")
+    # The body names no context (""), which the request-level check needs;
+    # after the save, the child is checked in its contexts_for, its parent's
+    # context P read through the view's annotated queryset.
+    grant(user, {"http.POST": [EXAMPLE]}, "", "P")
 
     response = call_view(
         AnnotatedViewSet,
@@ -184,6 +187,21 @@ def test_post_checked_with_queryset_annotation_is_allowed(user):
 
     assert response.status_code == 201, response.content
     assert ExampleAccessControlledModel.objects.filter(name="child").exists()
+
+
+@pytest.mark.django_db
+def test_post_checked_with_queryset_annotation_is_denied(user):
+    # The child's rbac_context ("") is granted, but its contexts_for (its
+    # parent's P, from the annotation) is not: 403, the create rolled back.
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    in_p = parent("P")
+
+    response = call_view(
+        AnnotatedViewSet, user, "post", {"name": "child", "parent_context": in_p.pk}
+    )
+
+    assert_permission_denied(response)
+    assert not ExampleAccessControlledModel.objects.filter(name="child").exists()
 
 
 # An update can take the object out of the view's queryset

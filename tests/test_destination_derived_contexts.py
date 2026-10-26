@@ -33,6 +33,7 @@ from .models import (
     ExampleContextTag,
     ExampleDerivedContextModel,
     ExampleFolder,
+    ExampleTaggedContextsModel,
     ExampleUuidPkModel,
 )
 
@@ -395,3 +396,32 @@ def test_create_whose_save_derives_granted_context_is_allowed(user):
 
     assert response.status_code == 201, response.content
     assert ExampleDerivedContextModel.objects.get().rbac_context == "V"
+
+
+# Creates are checked after the save as updates are: in any one of the
+# contexts the object ends up in (here its tags'), rolled back otherwise.
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "tag_contexts, granted, status",
+    [
+        (["B"], [""], 403),
+        (["B"], ["", "B"], 201),
+        (["", "B"], [""], 201),  # any one of its contexts suffices
+    ],
+)
+def test_create_is_checked_in_the_contexts_it_ends_up_in(
+    user, tag_contexts, granted, status
+):
+    grant(user, {"http.POST": [TAGGED], "http.GET": [TAGGED]}, *granted)
+    tags = [ExampleContextTag.objects.create(ctx=c) for c in tag_contexts]
+
+    response = client_for(user).post(
+        TAGGED_URL.format("").rstrip("/") + "/",
+        {"tags": [tag.pk for tag in tags]},
+        format="json",
+    )
+
+    assert response.status_code == status, response.content
+    assert ExampleTaggedContextsModel.objects.exists() is (status == 201)
