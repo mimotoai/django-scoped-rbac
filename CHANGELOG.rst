@@ -300,7 +300,7 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 * **Breaking:** DRF is now an optional extra: install
   ``django-scoped-rbac[drf]``. A ``ninja`` extra is added; ``scrudful`` is pinned
-  to 0.7 (``>=0.7,<0.8``). The ``ninja`` extra pins ``django-ninja>=1.7,<1.8``:
+  to 0.7.1 (``>=0.7.1,<0.8``). The ``ninja`` extra pins ``django-ninja>=1.7,<1.8``:
   ``install_error_handlers`` relies on ninja internals, and scrudful's
   ``scrudful_list(before=..., after_throttles=...)`` hooks, which
   ``crud_router`` uses, are verified on ninja
@@ -515,6 +515,20 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * The DRF front end sent ``Allow`` on a 429 answering an OPTIONS request (the
   ninja front end does not); ``Allow`` is now sent on an OPTIONS description
   and a 405 only.
+
+* The ninja building blocks (``request_json``, ``request_content``, and so
+  ``item_check``, ``rbac_load`` and ``crud_router``) decoded a JSON body as
+  Python's ``json.loads`` decodes bytes: UTF-16 and UTF-32 detected, a UTF-8
+  byte-order mark skipped, the ``charset`` ignored. They now decode it as DRF's
+  ``JSONParser`` does: with the ``Content-Type``'s ``charset`` (one Python does
+  not know is ignored; a codec that is not a text encoding is a 400), else
+  ``DEFAULT_CHARSET``, then parse the text. So a body with a byte-order mark,
+  or in UTF-16 without that charset, is a 400 ``parse_error`` in both front
+  ends, and ``charset=latin-1`` is honoured in both.
+
+* A ninja 429 whose throttle's ``wait()`` was 0 sent ``Retry-After: 0``; as in
+  DRF, it now sends no ``Retry-After`` (a wait of 0.2 is ``Retry-After: 1`` in
+  both).
 
 * A ninja 429 said ``"Too many requests."``; it now says what DRF's says
   (``"Request was throttled."``, then ``"Expected available in N seconds."``

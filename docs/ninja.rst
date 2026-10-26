@@ -196,14 +196,24 @@ passes ``item_check(iri)`` to ``@scrudful`` or ``@scrudful_create`` (scrudful
 
 .. code-block:: python
 
-   from scoped_rbac.ninja import item_check, rbac_load
+   from scoped_rbac.ninja import (
+       item_check,
+       rbac_load,
+       request_json,
+       save_checked,
+       validate_body,
+   )
 
    load_project = rbac_load(Project, IRI)
 
    @router.put("/{pk}/", response=ProjectOut)
    @scrudful(load=load_project, **item_check(IRI), **validators)
-   def replace_project(request, pk: str, payload: ProjectIn, obj):
-       ...
+   def replace_project(request, pk: str, obj):
+       # The body is validated here, after the lookup and the preconditions.
+       values = validate_body(request, ProjectIn, request_json(request))
+       return save_checked(
+           request, IRI, instance=obj, save=lambda: update(obj, values)
+       )
 
 ``item_check`` returns ``{"before": ...}``, and both front ends then answer in this
 order:
@@ -211,15 +221,25 @@ order:
 1. authentication (and, for a session user's unsafe request, the CSRF check);
 2. ``before``: the request-level check, in ``SOME_CONTEXT``, or for a PUT or POST
    in the body's contexts with the body as the resource. The body is read as DRF
-   reads ``request.data``: another media type than JSON is a 415, a body that is
-   not JSON a 400 ``parse_error``, and one that is not a JSON object is checked
-   as ``{}`` (the default context; a condition on its fields fails closed). 401
-   for the anonymous user, else 403. A request it refuses uses none of a
-   throttle's quota;
+   reads ``request.data``: another media type than JSON is a 415; it is decoded
+   with the ``Content-Type``'s ``charset`` (one Python does not know is ignored)
+   or else UTF-8, and a body that does not decode, starts with a byte-order mark
+   or is not JSON is a 400 ``parse_error``; one that is not a JSON object is
+   checked as ``{}`` (the default context; a condition on its fields fails
+   closed). 401 for the anonymous user, else 403. A request it refuses uses none
+   of a throttle's quota;
 3. the throttles (429);
-4. the parameters and body, ``load`` (the lookup: 404 for a hidden or missing
-   object, 403 for a visible one the method is not allowed on), the
-   preconditions (304, 412, 428) and the handler.
+4. the path parameters, ``load`` (the lookup: 404 for a hidden or missing object,
+   403 for a visible one the method is not allowed on) and the preconditions
+   (304, 412, 428);
+5. the handler, which validates the body (400) and saves it.
+
+Do not declare the body as a typed parameter of the operation (``payload:
+ProjectIn``): ninja validates its parameters before ``load``, so a body with a
+missing or invalid field would be a 400 where DRF answers the 404 of a hidden
+object or the 403 of a visible one, and the front ends would differ. Read it with
+``request_json(request)`` and validate it with ``validate_body`` in the handler, as
+``crud_router`` does.
 
 Pass ``item_check`` the ``contexts_from`` you pass ``rbac_load``: they make the
 same check, one implementation. ``rbac_load`` and ``authorize_write`` still make

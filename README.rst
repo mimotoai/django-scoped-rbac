@@ -109,14 +109,15 @@ Upgrading from 0.10
 0.11 is a breaking release. Check each item (``CHANGELOG.rst`` has the details):
 
 * Install the DRF extra: ``django-scoped-rbac[drf]`` (DRF is optional now). The
-  ``[ninja]`` extra needs django-ninja 1.7.x; both need scrudful 0.7.
+  ``[ninja]`` extra needs django-ninja 1.7.x; both need scrudful 0.7.1.
 * ninja: a list operation of your own passes ``scrudful_list(**list_check(iri,
   queryset))`` and returns ``checked_list(request)``, so it checks before the
   throttles and filters after them, before its ``page`` / ``page_size``, as DRF
   does (``crud_router`` does this for you).
 * ninja: an item or create operation of your own passes ``**item_check(iri)`` to
   ``@scrudful`` / ``@scrudful_create``, so its request-level check comes before
-  the throttles, as in DRF (``crud_router`` does this for you).
+  the throttles, as in DRF, and validates its body in the handler, not as a typed
+  parameter (``crud_router`` does this for you).
 * Include ``scoped_rbac.semantic_urls`` once in the URLconf. Without it the system
   check ``scoped_rbac.E002`` fails, which stops ``manage.py`` commands.
 * Set ``REST_FRAMEWORK["EXCEPTION_HANDLER"] = "scoped_rbac.rest.exception_handler"``
