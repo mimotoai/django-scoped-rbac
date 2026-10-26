@@ -1,0 +1,250 @@
+.. index:: django-ninja
+
+.. _Ninja Front End:
+
+*************************
+django-ninja front end
+*************************
+
+The ninja front end is building blocks (``scoped_rbac.ninja``) over the
+framework-neutral authorization core (``scoped_rbac.access``), and ``crud_router``, a
+``ScrudfulRouter`` serving a model like ``AccessControlledModelViewSet`` does, with
+the same responses. It follows the DRF classes' order of checks, so both answer the
+same request the same way (see :ref:`Semantic HTTP`). It does not need Django REST
+framework.
+
+.. code-block:: shell
+
+   uv add 'django-scoped-rbac[ninja]'
+
+Setup
+=====
+
+.. code-block:: python
+
+   from django.urls import include, path
+   from ninja import NinjaAPI
+   from scrudful.ninja import ScrudfulRouter
+
+   import scoped_rbac.ninja.api
+   from scoped_rbac.ninja import install_error_handlers
+
+   api = NinjaAPI(urls_namespace="ninja", default_router=ScrudfulRouter())
+   api.add_router("scoped-rbac/", scoped_rbac.ninja.api.router())   # roles etc.
+   api.add_router("projects/", project_router())
+   # After every router is added, before api.urls is read.
+   install_error_handlers(api)
+
+   urlpatterns = [
+       path("ninja/", api.urls),
+       path("ninja/semantic/", include("scoped_rbac.semantic_urls")),
+   ]
+
+``install_error_handlers(api)`` must be called **before the API's routers are bound**
+(before ``api.urls`` is read; ``ImproperlyConfigured`` otherwise: it marks the detail
+routes and sets the 405 on the URL patterns), and after registering any exception
+handler of your own for the classes it handles, which it replaces. It also installs
+``DRFStyleJSONRenderer`` for the **whole NinjaAPI**, not only scoped-rbac's routes
+(when the API uses ninja's own ``JSONRenderer`` without ``json_dumps_params``), so
+that the JSON is the bytes DRF sends: compact, UTF-8, ``application/json`` without a
+``charset``. It does not copy DRF's encoder: datetimes, ``Decimal`` and ``UUID`` must
+be resolved to JSON types by your schemas, and ``allow_nan=False`` turns a ``NaN`` or
+infinity into a 500, like DRF's ``STRICT_JSON``.
+
+The system check ``scoped_rbac.E002`` fails if ``scoped_rbac.semantic_urls`` is not in
+the URLconf.
+
+``scoped_rbac.ninja.api.router()`` serves scoped-rbac's own endpoints (``roles/``,
+``role-assignments/``, ``user-rbac-policy/``) with the shipped schemas, and
+``scoped_rbac.ninja.schemas`` has their pydantic schemas (``RoleIn``, ``RolePatch``,
+``RoleOut``, ``RoleAssignmentIn``, ...): the field types ``CharField`` and
+``IRIReference`` accept and reject what the DRF serializers do, with the same
+errors at the same paths.
+
+Worked example: ``Project``
+===========================
+
+The same model as in the :ref:`DRF guide <DRF Front End>`:
+
+.. code-block:: python
+
+   # api.py
+   from typing import Annotated
+
+   from ninja import Schema
+   from scoped_rbac import semantic
+   from scoped_rbac.ninja import crud_router, detail_iri
+   from scoped_rbac.ninja.schemas import CharField, RbacContext
+
+   from .models import Project
+
+   IRI = Project.resource_type.iri
+   DETAIL = "project-detail"
+
+   # Registered once for the resource; shared with the DRF front end. The list's
+   # documents are registered under "<IRI>.list".
+   SCHEMA = {
+       "$schema": "https://json-schema.org/draft/2020-12/schema",
+       "title": "Project",
+       "type": "object",
+       "properties": {
+           "url": {"type": "string", "format": "uri", "readOnly": True},
+           "rbac_context": {"type": "string", "maxLength": 2048},
+           "name": {"type": "string", "minLength": 1, "maxLength": 128},
+       },
+       "required": ["name"],
+   }
+   semantic.register_schema(IRI, SCHEMA)
+   semantic.register_context(IRI, {
+       "@context": {"@version": 1.1, "@vocab": "https://example.org/vocab#", "url": "@id"}
+   })
+
+
+   class ProjectIn(Schema):
+       rbac_context: RbacContext = ""
+       name: Annotated[str, CharField(max_length=128)]
+
+
+   class ProjectOut(Schema):
+       url: str
+       rbac_context: str
+       name: str
+
+       @staticmethod
+       def resolve_url(obj, context):
+           return detail_iri(context["request"], DETAIL, obj.pk)
+
+
+   def etag(project):
+       return f"{project.pk}.{project.updated_at:%Y%m%d%H%M%S%f}"
+
+
+   def project_router():
+       return crud_router(
+           model=Project,
+           iri=IRI,
+           schema_in=ProjectIn,
+           schema_out=ProjectOut,
+           queryset=Project.objects.order_by("pk"),
+           url_name=DETAIL,
+           etag_func=etag,
+           last_modified_func=lambda project: project.updated_at,
+           schema=SCHEMA,
+       )
+
+``crud_router`` serves, for ``/projects/``: the list (``GET``/``HEAD``), ``POST``, and
+for ``/projects/{pk}/`` ``GET``, ``HEAD``, ``PUT``, ``PATCH``, ``DELETE``, and OPTIONS
+everywhere. **Authorization comes before validation**, as in DRF: the handlers read
+the JSON body themselves, check the raw body against the policy, and only then
+validate it with the pydantic schema, so a body that fails both is a 403 in both front
+ends. OpenAPI still documents the typed body. A validation error is a 400 problem, not
+ninja's 422.
+
+The hooks
+=========
+
+Resource type IRI
+   ``iri=`` of ``crud_router`` (required); lists are authorized as ``"<iri>/list"``.
+
+JSON-LD context, JSON Schema
+   ``semantic.register_context`` and ``semantic.register_schema``. ``schema=`` of
+   ``crud_router`` registers an explicit schema (a mapping or a callable); without it
+   the output schema's JSON schema is ninja's generated one. A resource served by both
+   front ends needs an explicit one (``scoped_rbac.E001``), exactly one per IRI.
+
+Validators
+   ``etag_func`` and ``last_modified_func``, with the object; they default to the
+   model's ``etag`` and ``modified_at``. PUT, PATCH and DELETE need a precondition
+   (428 without) when there are validators.
+
+``contexts_from``, ``contexts_for``
+   ``contexts_from=`` takes the raw body (default: its ``rbac_context``, else ``""``)
+   and gives the contexts written to; ``contexts_for=`` takes an object and gives its
+   contexts (default ``access.object_contexts``).
+
+Error entity
+   Problem details (``problems.problem_entity()``) are installed by
+   ``install_error_handlers``.
+
+User resolver
+   ``SCOPED_RBAC["NINJA_USER"]``, below.
+
+``UNIFORM_ERRORS``
+   ``SCOPED_RBAC["UNIFORM_ERRORS"]``, below.
+
+For handlers you write yourself, the building blocks compose in the same order:
+``rbac_load(model, iri, ...)`` is the ``load`` of an item operation (request-level
+check, lookup scoped by context, object check: 403 or 404 as in DRF);
+``authorized_list(request, queryset, iri)`` is a list handler's queryset;
+``authorize_write(request, iri, contexts, resource)`` authorizes a body's contexts;
+``save_checked(request, iri, instance=..., save=...)`` saves in a transaction and
+re-checks the saved object (reserved context, primary key change, a move to a
+forbidden context), rolling back on failure. Handlers must be ``def``, not
+``async def``.
+
+Resolving the user
+==================
+
+``scoped_rbac.ninja.resolve_user(request)`` sets ``request.user``, the user that is
+authorized:
+
+* With ``SCOPED_RBAC["NINJA_USER"]`` set (a callable ``(request) -> User``, or its
+  dotted path), its result; ``None`` is the anonymous user. Use it to take the user
+  from ``request.auth``, e.g. ``lambda request: request.auth.owner``.
+* Otherwise ``request.auth`` if a ninja auth class authenticated a user.
+* Otherwise Django's ``request.user``: the session's user.
+
+Consequences:
+
+* **Session-cookie APIs**: ninja's views are CSRF-exempt, so a cookie alone would
+  authorize a write. When the user is the session's, an unsafe request by an
+  authenticated user must pass Django's CSRF check, as DRF's ``SessionAuthentication``
+  enforces it: 403 ``"CSRF Failed: <reason>"``.
+* A ``NINJA_USER`` hook that returns the session's user (``lambda r: r.user``)
+  **bypasses that CSRF check**. Don't.
+* **API-key auth** (a ninja auth class whose ``request.auth`` is not a user) without a
+  ``NINJA_USER`` hook authorizes as the anonymous user: set the hook to map the key to
+  a user.
+* ninja's ``django_auth`` has its own CSRF check, whose failure detail differs
+  ("CSRF check Failed"): use it on a route, and its message is the one sent.
+
+Unauthenticated denials are 401 ``not_authenticated``, as on DRF. ``WWW-Authenticate``
+is sent only when the authentication class supplies one: with Django session
+authentication there is none, and the response is a 401 without a challenge.
+
+Errors
+======
+
+``install_error_handlers`` answers as DRF: access errors (403, 404, 400 reserved
+context and primary key change, 401 for the anonymous), ninja's validation errors as
+400 problems keyed by dotted field path (without ``body``/``query``/``path``
+prefixes), a body that is not JSON as 400 ``parse_error``, a body of another media
+type (including ``+json`` types) as 415 ``unsupported_media_type``, and ninja's 405
+for a method no operation of a path serves as DRF's 405, ``Allow`` included.
+
+``UNIFORM_ERRORS``
+------------------
+
+``SCOPED_RBAC = {"UNIFORM_ERRORS": {"ninja": False}}`` keeps only the access errors,
+as ninja's native ``{"detail": ...}`` with the same statuses; validation is ninja's
+422. **ninja reads the setting when ``install_error_handlers`` runs and
+``crud_router`` is built**, so restart after changing it (DRF reads it per request).
+
+Known difference
+================
+
+The ninja OPTIONS bodies and the 412, 428 and 400 precondition bodies are written by
+scrudful's ninja adapter: the same JSON as DRF's but with other whitespace, and so
+another ``Content-Length``, until scrudful is patched. Everything else is byte for
+byte the DRF front end's. Format-suffix URLs (``projects/1.json``) are DRF's, not
+served.
+
+Hidden objects and conditional lists
+====================================
+
+As in DRF: an object the user may not read is a 404 for everyone (including the
+anonymous user) and for every method, a readable object whose method is not allowed is
+a 403 (401 for the anonymous), and conditional requests are decided after both checks.
+The list handler passes a user whose only list grant is conditional (undetermined at the
+request level) and filters per object: one CEL evaluation per candidate, so models used
+in field conditions need ``to_cel()``.

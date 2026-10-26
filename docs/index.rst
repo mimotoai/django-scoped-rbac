@@ -12,14 +12,17 @@ Welcome to Django Scoped RBAC's documentation!
 
    intro
    policies
+   semantic_http
+   drf
+   ninja
    context
    contexts_collection
    role
    roles_collection
    role_assignment
    role_assignments_collection
-   resource_envelope.rst
-   paging.rst
+   resource_envelope
+   paging
    
 .. todo:: Figure out how to add api doc...
 

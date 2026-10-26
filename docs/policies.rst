@@ -318,6 +318,26 @@ Merging policies (``sum_with``) is a logical OR and never changes the policies
 merged.
 
 
+Conditional grants in lists and on the front ends
+-------------------------------------------------
+
+A list request has no resource when it is checked, so a user whose only list grant is
+conditional has an ``UNDETERMINED`` decision at the request level. That passes only
+for a list that is then filtered per object (a view for which
+``AccessControlledAPIView.defers_to_object_checks`` is true: ``list`` with
+``RbacFilter`` on ``AccessControlledModelViewSet``, and the ``crud_router`` list of
+the ninja front end); every other request with a conditional-only grant is 403. The
+list is the objects in the contexts granting the permission outright, plus each
+object for which a condition grants it: one query for the candidates and **one CEL
+evaluation per candidate**, so a conditional list grant costs time per object. A
+model used under a field condition must define ``to_cel()``, returning the fields the
+conditions read (a list over one without it raises ``TypeError``). A ``get_queryset``
+that calls ``filter_queryset`` inside ``get_object`` gets the context-only scope
+there, since the object's condition is decided once by the object check. Hidden
+objects, 401/403/404 and conditional requests on the two front ends are described in
+:ref:`Semantic HTTP`.
+
+
 Wire format
 ===========
 

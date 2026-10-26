@@ -10,3 +10,4 @@ class ScopedRbacConfig(AppConfig):
         from . import checks as scoped_rbac_checks
 
         checks.register(scoped_rbac_checks.check_schemas_registered)
+        checks.register(scoped_rbac_checks.check_semantic_urls_mounted)

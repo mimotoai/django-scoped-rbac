@@ -1,0 +1,288 @@
+.. index:: Django REST framework
+
+.. _DRF Front End:
+
+*********************************
+Django REST framework front end
+*********************************
+
+The DRF front end is ``AccessControlledModelViewSet`` with the ``IsAuthorized``
+permission class, ``RbacFilter`` and ``scoped_rbac.rest.exception_handler``. It serves
+:ref:`Semantic HTTP` 0.1 through scrudful. The :ref:`ninja guide <Ninja Front End>`
+describes the parallel setup; a project may mount both.
+
+.. code-block:: shell
+
+   uv add 'django-scoped-rbac[drf]'
+
+Settings
+========
+
+.. code-block:: python
+
+   INSTALLED_APPS = [..., "rest_framework", "scoped_rbac"]
+
+   REST_FRAMEWORK = {
+       "DEFAULT_PERMISSION_CLASSES": ["scoped_rbac.permissions.IsAuthorized"],
+       # RFC 9457 problem details for every error, with their Links.
+       "EXCEPTION_HANDLER": "scoped_rbac.rest.exception_handler",
+   }
+
+   SCOPED_RBAC = {
+       "POLICY_FOR_AUTHENTICATED": "myapp.policies.authenticated",
+       # "UNIFORM_ERRORS": {"drf": False},   # see Opting out of uniform errors
+   }
+
+``IsAuthorized`` denies, and logs an error for, a view that cannot be authorized (one
+with no ``resource_type_iri_for``). Under it as the default, every non-RBAC view,
+DRF's schema view included, must say ``permission_classes = [AllowAny]``, and the API
+root is ``scoped_rbac.urls.OpenRouter``'s (it is open).
+
+URLs
+====
+
+.. code-block:: python
+
+   from django.urls import include, path
+   from scoped_rbac.urls import OpenRouter
+   import scoped_rbac.urls
+
+   router = OpenRouter()
+   router.registry.extend(scoped_rbac.urls.router.registry)  # roles, role-assignments
+   router.register("projects", ProjectViewSet)
+
+   urlpatterns = [
+       path("api/", include(router.urls)),
+       # The schemas and JSON-LD contexts every response links to.
+       path("api/semantic/", include("scoped_rbac.semantic_urls")),
+   ]
+
+Without ``semantic_urls`` in the URLconf the system check ``scoped_rbac.E002`` fails
+and every response would fail to build its Links.
+
+Worked example: ``Project``
+===========================
+
+.. code-block:: python
+
+   # models.py
+   from django.db import models
+   from scoped_rbac.models import AccessControlledModel
+   from scoped_rbac.registry import ResourceType
+
+
+   class Project(AccessControlledModel):
+       # The resource type IRI: what grants name, and what the schema, context
+       # and Links are registered under. It must not contain "/".
+       resource_type = ResourceType("app.Project", "Project", "A project.")
+
+       name = models.CharField(max_length=128)
+       updated_at = models.DateTimeField(auto_now=True)
+
+       def to_cel(self):
+           """The fields conditions read, e.g. ``name == "Apollo"``. Required when
+           a grant is conditional on the object's fields."""
+           return {"name": self.name}
+
+.. code-block:: python
+
+   # api.py
+   from rest_framework import serializers
+   from scoped_rbac import semantic
+   from scoped_rbac.rest import AccessControlledModelViewSet
+   from scoped_rbac.serializers import DetailIRIField
+
+   from .models import Project
+
+   IRI = Project.resource_type.iri
+
+   # The JSON Schema and JSON-LD context of the resource (the hooks below).
+   semantic.register_schema(IRI, {
+       "$schema": "https://json-schema.org/draft/2020-12/schema",
+       "title": "Project",
+       "type": "object",
+       "properties": {
+           "url": {"type": "string", "format": "uri", "readOnly": True},
+           "rbac_context": {"type": "string", "maxLength": 2048},
+           "name": {"type": "string", "minLength": 1, "maxLength": 128},
+       },
+       "required": ["name"],
+   })
+   semantic.register_context(IRI, {
+       "@context": {
+           "@version": 1.1,
+           "@vocab": "https://example.org/vocab#",
+           "url": "@id",
+       }
+   })
+   # The list's documents are registered under "<IRI>.list"; scrudful's
+   # collection_schema and collection_context build them.
+
+
+   class ProjectSerializer(serializers.ModelSerializer):
+       url = DetailIRIField("project-detail")   # the router's detail route name
+
+       class Meta:
+           model = Project
+           fields = ["url", "rbac_context", "name"]
+
+       @classmethod
+       def contexts_from(cls, content):
+           """The contexts a body writes to (default: its ``rbac_context``)."""
+           return [content.get("rbac_context", "")]
+
+
+   def etag(project):
+       return f"{project.pk}.{project.updated_at:%Y%m%d%H%M%S%f}"
+
+
+   class ProjectViewSet(AccessControlledModelViewSet):
+       queryset = Project.objects.order_by("pk")
+       serializer_class = ProjectSerializer
+       resource_type_iri = IRI
+
+       class Meta:
+           # Validators take the object, which authorization has already approved.
+           etag_func = etag
+           last_modified_func = lambda project: project.updated_at
+
+A user with ``{"http.GET": {"app.Project": true, "app.Project/list": true}}`` in
+context ``project-a`` now lists and reads the projects of ``project-a``, and gets the
+envelope, ``ETag``, ``Link`` and problem details of :ref:`Semantic HTTP`.
+
+The hooks
+=========
+
+Resource type IRI
+   ``resource_type_iri`` on the view (required). A list is authorized as
+   ``"<iri>/list"``; override ``list_type_iri`` to change it.
+
+JSON-LD context
+   ``semantic.register_context(iri, context)``: a mapping, a callable, or the URL of a
+   context you host. Its list variant is ``"<iri>.list"``.
+
+JSON Schema
+   ``semantic.register_schema(iri, schema)``. Without one, the serializer's schema
+   (``AutoSchema().map_serializer``) is registered as DRF's generated one; an explicit
+   schema always wins. A resource served by both front ends needs an explicit one.
+
+Validators
+   ``Meta.etag_func`` and ``Meta.last_modified_func``, called with the object
+   ``get_object()`` returned after every authorization check. They default to the
+   model's ``etag`` and ``modified_at`` where it has them; with neither there are no
+   validators and no preconditions. ``Meta.object_validators = False`` keeps scrudful's
+   ``(view, request, **kwargs)`` form, which runs before authorization.
+
+``contexts_from``
+   A classmethod of the serializer class, taking the request body: the contexts
+   written to, for the request-level check of POST and PUT.
+
+``contexts_for``
+   A method of the permission class, taking the object (default
+   ``access.object_contexts``: the model's ``rbac_contexts``, else ``[rbac_context]``).
+   Subclass ``IsAuthorized`` and set it in ``permission_classes``.
+
+Error entity
+   ``Meta.error`` / ``Meta.list_error`` and ``Meta.error_body_func`` /
+   ``Meta.list_error_body_func``: the problem details entity (default
+   ``problems.problem_entity()``) and the body of scrudful's 400, 412 and 428
+   (``problems.conditional_problem``).
+
+``Meta`` overrides
+   A ``Meta`` on your viewset updates the defaults of
+   ``AccessControlledModelViewSet.scrudful_meta()`` (``href_func``, ``location_func``,
+   ``error``, the Links, the validators); its callables are plain functions. Overrides
+   of ``get_object``, ``perform_create`` and ``perform_update`` must call ``super()``.
+
+User resolution
+   DRF's own authentication classes (``DEFAULT_AUTHENTICATION_CLASSES``) give
+   ``request.user``; ``policy_for(request)`` builds that user's policy. The
+   ``NINJA_USER`` hook is for ninja only.
+
+Authentication and 401
+======================
+
+An unauthenticated request that is denied is a 401 ``not_authenticated``. DRF itself
+answers 403 when the first authentication class sends no challenge: with
+``SessionAuthentication`` alone, this front end answers **401, without a
+``WWW-Authenticate`` header** (session authentication has no scheme to challenge
+with), not DRF's native 403. A token API (``TokenAuthentication``, or
+any class with an ``authenticate_header``) sends its scheme's ``WWW-Authenticate`` as
+DRF does.
+Unsafe requests of a session user are CSRF-checked by ``SessionAuthentication``.
+
+JSON-only bodies
+================
+
+``AccessControlledModelViewSet.parser_classes`` is ``[JSONParser]``, as the ninja
+front end is JSON only: a form, multipart or other body, including ``+json`` media
+types, is 415 ``unsupported_media_type``. An adopter whose clients post forms must
+override ``parser_classes`` on the viewset.
+
+Errors
+======
+
+Errors are problem details while ``UNIFORM_ERRORS`` is on for ``"drf"``. Your own
+DRF ``ValidationError`` messages are replaced by scoped-rbac's canonical wording for
+their code (``required``, ``invalid``, ...), unless you raise them with the code
+``scoped_rbac_invalid``, which keeps the message and reports code ``invalid``:
+
+.. code-block:: python
+
+   raise serializers.ValidationError("Not a project of ours.", code="scoped_rbac_invalid")
+
+Opting out of uniform errors
+----------------------------
+
+``SCOPED_RBAC = {"UNIFORM_ERRORS": {"drf": False}}`` (or ``False`` for both front
+ends) returns DRF's native errors: ``{"detail": ...}``, DRF's field-error dict, and
+scrudful's ``{"detail": ...}`` for 400, 412 and 428. The statuses stay as decided
+(403/404, 401 for the anonymous), and Links, validators and OPTIONS are kept. The
+setting is read **per request** on DRF (the ninja front end reads it when it is
+built).
+
+Mounting DRF twice
+==================
+
+When the same viewsets are mounted at two prefixes (or beside ninja's copy), give each
+mount a URL namespace and use ``NamespaceVersioning``, so that the detail URLs a
+request produces (``Location``, ``href``, ``url``) are reversed under the mount it
+came through:
+
+.. code-block:: python
+
+   urlpatterns = [
+       path("v1/", include((router.urls, "v1"), namespace="v1")),
+       path("beta/", include((router.urls, "beta"), namespace="beta")),
+   ]
+   REST_FRAMEWORK["DEFAULT_VERSIONING_CLASS"] = (
+       "rest_framework.versioning.NamespaceVersioning"
+   )
+
+If a reverse fails the ``Location`` header is silently dropped, but ``href_func`` (a
+list's entries) fails with a 500: the configuration must be right.
+
+Hidden objects, conditional requests
+====================================
+
+An object the user may not read is a 404, for everyone including the anonymous user
+and for every method; a readable object whose method is not permitted is a 403 (401
+for the anonymous user). A 304, 412 or 428 is decided after both checks, so it never
+distinguishes a hidden object from a missing one (see :ref:`Semantic HTTP`).
+
+Lists
+=====
+
+Conditional list grants: a list is gated by a relaxed request-level check only for a
+view whose ``defers_to_object_checks`` is true (``list`` with ``RbacFilter``,
+the default on ``AccessControlledModelViewSet``), then filtered per object with one
+CEL evaluation per candidate. Each model used under a field condition needs
+``to_cel()``. A ``get_queryset`` calling ``filter_queryset`` inside ``get_object``
+gets the context-only scope.
+
+Not in the contract
+===================
+
+Format-suffix URLs (``roles/1.json``) are DRF's, and out of the Semantic HTTP
+contract. A site-wide problem+json 404/500 is not installed: see :ref:`Semantic HTTP`
+for ``handler404`` / ``handler500`` limited to your API prefix.

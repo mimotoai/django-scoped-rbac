@@ -4,10 +4,30 @@ scoped_rbac Change Log
 
 .. current developments
 
-Unreleased
+v0.11.1
 ====================
 
+Semantic HTTP release. The branch carries version 0.11.0; CI's publish job bumps
+the patch version, so 0.11.1 is the first release published with these changes.
+scoped-rbac now serves Semantic HTTP 0.1 through scrudful 0.6 from two first-class
+front ends, Django REST framework and django-ninja, which answer the same request the
+same way; see the design document
+``docs/superpowers/specs/2026-10-25-semantic-http-drf-ninja-design.md`` and the new
+*Semantic HTTP*, *Django REST framework front end* and *django-ninja front end*
+documentation pages. It is a breaking release: read **Changed** before upgrading.
+
 **Added:**
+
+* System check ``scoped_rbac.E002``: when a front end serves a resource,
+  ``scoped_rbac.semantic_urls`` must be in the URLconf (every response links to its
+  views), else the check fails with "scoped_rbac.semantic_urls is not in the URLconf;
+  every Semantic HTTP response would fail".
+
+* Documentation: the guides *Semantic HTTP* (the shared contract), *Django REST
+  framework front end* and *django-ninja front end* (each with a worked ``Project``
+  example and every hook), and the pages for the resource envelope, paging, roles,
+  role assignments and their collections rewritten for the 0.1 shapes. The example
+  project mounts both front ends.
 
 * ``scoped_rbac.ninja.crud_router(*, model, iri, schema_in, schema_out, ...)``: the
   ninja counterpart of ``AccessControlledModelViewSet``, a ``ScrudfulRouter``

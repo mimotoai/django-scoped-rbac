@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import jsonschema
@@ -220,6 +221,50 @@ def test_check_e001_ignores_single_front_end(clean_registry):
     assert scoped_rbac_errors() == []
 
 
+def e002_errors():
+    return [e for e in checks.run_checks(tags=None) if e.id == "scoped_rbac.E002"]
+
+
+def test_check_e002_when_semantic_urls_are_not_mounted(
+    clean_registry, settings, monkeypatch
+):
+    import sys
+    import types
+
+    from django.urls import path
+
+    module = types.ModuleType("tests.urls_without_semantic")
+    module.urlpatterns = [path("x/", lambda request: None)]
+    monkeypatch.setitem(sys.modules, "tests.urls_without_semantic", module)
+    settings.ROOT_URLCONF = "tests.urls_without_semantic"
+    try:
+        # Nothing served: nothing to link.
+        assert e002_errors() == []
+        semantic.served_by["app.Thing"] = {"drf"}
+        (error,) = e002_errors()
+        assert "scoped_rbac.semantic_urls is not in the URLconf" in error.msg
+    finally:
+        clear_url_caches()
+
+
+def test_check_e002_passes_when_mounted(clean_registry):
+    semantic.served_by["app.Thing"] = {"drf"}
+    assert e002_errors() == []
+
+
+def test_check_e002_survives_a_broken_urlconf(clean_registry, settings):
+    from scoped_rbac.checks import check_semantic_urls_mounted
+
+    semantic.served_by["app.Thing"] = {"drf"}
+    settings.ROOT_URLCONF = "tests.no_such_urls"
+    try:
+        assert check_semantic_urls_mounted(None) == []
+        del settings.ROOT_URLCONF
+        assert check_semantic_urls_mounted(None) == []
+    finally:
+        clear_url_caches()
+
+
 def test_registered_context_url_is_linked_not_served(clean_registry):
     semantic.register_context("app.Thing", "https://example.com/ctx/thing.jsonld")
     request = RequestFactory().get("/x")
@@ -281,6 +326,11 @@ def test_contexts_use_the_vocabulary_constant(iri, monkeypatch):
     assert b"w3id.org" not in response.content
 
 
+@pytest.mark.skipif(
+    not os.environ.get("SCOPED_RBAC_BUILD_TESTS"),
+    reason="runs a real `uv build` (slow, may need the network): "
+    "set SCOPED_RBAC_BUILD_TESTS=1",
+)
 def test_wheel_ships_the_data_files(tmp_path):
     import shutil
     import subprocess
@@ -288,15 +338,18 @@ def test_wheel_ships_the_data_files(tmp_path):
 
     uv = shutil.which("uv")
     if uv is None:
-        pytest.skip("uv is not available to build the wheel")
+        pytest.fail("uv is not available to build the wheel")
     root = Path(__file__).parent.parent
-    subprocess.run(
+    build = subprocess.run(
         [uv, "build", "--wheel", "-q", "--out-dir", str(tmp_path)],
         cwd=root,
-        check=True,
         capture_output=True,
+        text=True,
     )
+    assert build.returncode == 0, build.stderr
     (wheel,) = tmp_path.glob("*.whl")
     names = set(zipfile.ZipFile(wheel).namelist())
     for path in DATA.iterdir():
         assert f"scoped_rbac/semantic_data/{path.name}" in names
+    assert "scoped_rbac/ninja/__init__.py" in names
+    assert "scoped_rbac/ninja/crud.py" in names
