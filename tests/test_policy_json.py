@@ -173,11 +173,22 @@ def test_a_resource_condition_in_a_list_two_levels_down_grants_per_condition():
     assert not allows("app.Nothing", {"owner": "me"})
 
 
-def test_a_list_item_two_levels_down_that_is_no_object_still_raises():
-    """As in 0.9.2 (issue #17): when the policy is read, not when evaluated."""
-    for item in (5, None, [1]):
+def test_a_list_item_two_levels_down_that_is_no_resource_condition_still_raises():
+    """As in 0.9.2 (issue #17): when the policy is read, not when evaluated. A
+    condition object there is not a ResourceCondition (whose keys would name
+    resource types "condition" and "message")."""
+    for item in (
+        5,
+        None,
+        [1],
+        {"condition": "a == 1"},
+        {"condition": "a == 1", "message": "m"},
+        {"condition": {"operator": "istrue"}},
+    ):
         with pytest.raises(NotImplementedError):
             policy_from_json({"G": {"T": [item]}})
+        with pytest.raises(ValueError):
+            policy_from_json({"ctx": {"G": ["a", item]}})
 
 
 def test_the_wire_format_reads_a_tuple_in_a_condition_as_a_list():

@@ -437,7 +437,10 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   be parsed: ``_policy_from_resource_condition`` tested for a ``str`` and then
   called ``.items()``, and an object without ``"operator"`` raised. It now grants
   per the condition (a CEL string, a condition object or an operator
-  configuration); keys are checked as everywhere else.
+  configuration); keys are checked as everywhere else. A condition object in
+  that list (an object with ``"condition"``) is still an error (a 400 on write),
+  not grants on resource types named ``"condition"`` and ``"message"``. The
+  grammar docstrings of ``scoped_rbac.policy`` describe what the parser reads.
 
 * A list with a grant conditional in every context (or in many objects'
   contexts) evaluated every candidate row and passed every allowed primary key

@@ -1019,6 +1019,7 @@ NOT_A_POLICY = [
     {"http.GET": 5},
     {"http.GET": [5]},
     {"http.GET": {ROLE: [5]}},
+    {"http.GET": {ROLE: [{"condition": "rbac_context == 'A'"}]}},
     {"http.GET": {ROLE: None}},
     {"a": {"b": [1, None]}},
     # Conditions that cannot be evaluated: CEL that does not compile, a CEL

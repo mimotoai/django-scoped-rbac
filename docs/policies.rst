@@ -47,8 +47,8 @@ different things at different levels, and a role definition and a settings defau
 (which has one more level above) differ. In particular, a condition object is read
 as one only at the top, as a list item's value, and two levels below the top.
 Anywhere else it is read as something else, without an error, except in a list two
-levels down, where an item that is neither a string nor an object raises an error
-when the policy is read (see below the table):
+levels down, where a condition object, or an item that is neither a string nor an
+object, raises an error when the policy is read (see below the table):
 
 .. list-table::
    :widths: 22 39 39
@@ -71,30 +71,36 @@ when the policy is read (see below the table):
    * - Two levels down
      - The resource type's grant: ``true``, ``false``, a condition object, or a
        list of operator configurations as they are (each a condition), e.g.
-       ``{"http.GET": {"app.Thing": [{"operator": ...}]}}``. A string in the list,
-       or a string or other object instead of the list, names keys below the
-       resource type, which no request reaches, so it grants nothing.
+       ``{"http.GET": {"app.Thing": [{"operator": ...}]}}``. A string or an object
+       mapping keys to conditions in the list, or a string or other object instead
+       of the list, names keys below the resource type, which no request reaches,
+       so it grants nothing. A condition object in the list is an error.
      - The action's grant: ``true``, ``false``, a resource type name (e.g.
        ``{"ctx": {"http.GET": "app.Thing"}}`` allows ``app.Thing``), a condition
        object (a condition on the action, for every resource type), an object
        mapping resource types to their grant (three levels down), or a list of
-       resource type names and operator configurations as they are (each a
+       resource type names, operator configurations as they are (each a
        condition on the action, for every resource type), e.g.
-       ``{"ctx": {"http.GET": [{"operator": ...}]}}``.
+       ``{"ctx": {"http.GET": [{"operator": ...}]}}``, and objects mapping
+       resource types to their condition (below). A condition object in the list
+       is an error.
    * - Three levels down
      - Not reached by requests.
      - The resource type's grant: ``true``, ``false`` or a CEL string, which is a
        condition. A condition object, or any other value, is an invalid
        condition: evaluating it raises an error.
 
-Two levels down, a list item that is an object without ``"operator"`` maps keys to
-their condition (a CEL string, a condition object or an operator configuration):
-in a settings default, resource types, e.g.
+Two levels down, a list item that is an object with neither ``"operator"`` nor
+``"condition"`` maps keys to their condition (a CEL string, a condition object or
+an operator configuration): in a settings default, resource types, e.g.
 ``{"ctx": {"http.GET": ["app.Doc", {"app.Thing": "owner == 'me'"}]}}`` allows
 ``app.Doc`` and, when ``owner == 'me'``, ``app.Thing``. In a role definition those
 keys are below the resource type, which no request reaches. (Before 0.11.1 such an
 item raised an error when the policy was read.) A list item two levels down that is
-neither a string nor an object raises an error when the policy is read.
+a condition object (an object with ``"condition"``, e.g. the role
+``{"http.GET": {"app.Thing": [{"condition": "a == 3"}]}}``), or neither a string
+nor an object, raises an error when the policy is read: a role definition with one
+is a 400.
 
 For example, the same grant, a condition on ``http.PUT`` of ``app.Thing``:
 

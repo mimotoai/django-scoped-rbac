@@ -963,9 +963,9 @@ def _parsed_list(items, parse):
 
 
 def _policy_from_json(json_policy):
-    """Build a complete policy for a RBAC context. Raises ``TypeError`` for a key
-    that is not a str, and ``ValueError`` for one with a lone surrogate, naming its
-    place."""
+    """Build a complete policy for a RBAC context (``Policy`` in the grammar of
+    :func:`_action_policy_from_json`). Raises ``TypeError`` for a key that is not
+    a str, and ``ValueError`` for one with a lone surrogate, naming its place."""
     if isinstance(json_policy, bool):
         return policy_from_bool(json_policy)
     elif isinstance(json_policy, str):
@@ -981,18 +981,29 @@ def _policy_from_json(json_policy):
 
 
 def _action_policy_from_json(json_policy):
-    """The structure of an RBAC action policy in something like BNF:
+    """The structure of policy JSON in something like BNF, as the parser reads
+    it (the names are those of a settings default, whose top keys are contexts;
+    a role definition's are actions, one level up):
     ```
-    ActionPolicy: Bool | Condition | String::ActionName | ActionPolicyList | ActionPolicyDict
-    ActionPolicyList: [ (String::ActionName | ActionCondition)+ ]
-    ActionPolicyDict: { (String::ActionName: (Bool | Condition | String::ResourceName | ResourcePolicyList | ResourcePolicyDict))+ }
-    ActionCondition: { String::ActionName: String::Expr | Condition }
-    ResourcePolicyList: [ (String::ResourceName | ResourceCondition)+ ]
-    ResourcePolicyDict: { (String::ResourceName: (Bool | String::Expr))+ }
-    ResourceCondition: { String::ResourceName: String::Expr | OperatorConfig }
-    Condition: { 'condition': String::Expr | OperatorConfig, ['message': String] }
+    Policy: Bool | Condition | String::Key | ActionPolicyList | { (String::Key: ActionPolicy)* }
+    ActionPolicy: Bool | String::ActionName | ActionPolicyList | ActionPolicyDict
+    ActionPolicyList: [ (String::ActionName | ActionCondition)* ]
+    ActionCondition: { (String::ActionName: ConditionObject | Expr)* }
+    ActionPolicyDict: { (String::ActionName: (Bool | Condition | String::ResourceName | ResourcePolicyList | ResourcePolicyDict))* }
+    ResourcePolicyList: [ (String::ResourceName | ResourceCondition)* ]
+    ResourcePolicyDict: { (String::ResourceName: (Bool | Expr))* }
+    ResourceCondition: OperatorConfig | { (String::ResourceName: ConditionObject | OperatorConfig | Expr)* }, without a 'condition' key
+    Condition: { 'condition': Expr | OperatorConfig, ['message': String], ... }
+    ConditionObject: { 'condition': Expr | OperatorConfig, ['message': String] }
     OperatorConfig: { 'operator': String::OperatorName, additionalProperties... }
+    Expr: String::CEL
     ```
+    A ``Policy``, ``ActionPolicyDict`` or ``Condition`` object with a
+    ``'condition'`` key is a ``Condition`` (whatever its other keys); an
+    ``ActionPolicy`` object is an ``ActionPolicyDict`` even with one (its key
+    ``'condition'`` names an action). Where the grammar wants an ``Expr``,
+    another JSON value is kept as an invalid condition, which raises when it is
+    evaluated (issue #17); so is a ``'condition'`` value that is neither.
     """
     if isinstance(json_policy, bool):
         return policy_from_bool(json_policy)
@@ -1009,7 +1020,7 @@ def _action_policy_from_json(json_policy):
 def _policy_from_action_policy_list(policy_list):
     """
     ```
-    ActionPolicyList: [ (String::ActionName | ActionCondition)+ ]
+    ActionPolicyList: [ (String::ActionName | ActionCondition)* ]
     ```
     """
 
@@ -1025,7 +1036,7 @@ def _policy_from_action_policy_list(policy_list):
 def _policy_from_action_policy_dict(policy_dict):
     """
     ```
-    ActionPolicyDict: { (String::ActionName: (Bool | Condition | String::ResourceName | ResourcePolicyList | ResourcePolicyDict))+ }
+    ActionPolicyDict: { (String::ActionName: (Bool | Condition | String::ResourceName | ResourcePolicyList | ResourcePolicyDict))* }
     ```
     """
 
@@ -1049,7 +1060,7 @@ def _policy_from_action_policy_dict(policy_dict):
 def _policy_from_action_condition(action_condition):
     """
     ```
-    ActionCondition: { String::ActionName: String::Expr | Condition }
+    ActionCondition: { (String::ActionName: ConditionObject | Expr)* }
     ```
     """
 
@@ -1069,7 +1080,7 @@ def _policy_from_action_condition(action_condition):
 def _policy_from_resource_policy_list(policy_list):
     """
     ```
-    ResourcePolicyList: [ (String::ResourceName | ResourceCondition)+ ]
+    ResourcePolicyList: [ (String::ResourceName | ResourceCondition)* ]
     ```
     """
 
@@ -1085,7 +1096,7 @@ def _policy_from_resource_policy_list(policy_list):
 def _policy_from_resource_policy_dict(policy_dict):
     """
     ```
-    ResourcePolicyDict: { (String::ResourceName: (Bool | String::Expr))+ }
+    ResourcePolicyDict: { (String::ResourceName: (Bool | Expr))* }
     ```
     """
 
@@ -1101,14 +1112,16 @@ def _policy_from_resource_policy_dict(policy_dict):
 def _policy_from_resource_condition(resource_condition):
     """
     ```
-    ResourceCondition: OperatorConfig | { String::ResourceName: String::Expr | Condition | OperatorConfig }
+    ResourceCondition: OperatorConfig | { (String::ResourceName: ConditionObject | OperatorConfig | Expr)* }, without a 'condition' key
     ```
     An object with ``"operator"`` is an operator configuration (a condition);
-    any other object maps resource names (checked as every key is) to their
-    condition: a condition object, an operator configuration, or else an
-    expression (a CEL string; another value is an invalid condition, issue #17).
-    Anything else raises a ``PolicyJSONError`` that is also a
-    ``NotImplementedError``, as in 0.9.2.
+    an object with ``"condition"`` (a condition object, whose keys would
+    otherwise name resource types ``"condition"`` and ``"message"``) is not a
+    ``ResourceCondition``; any other object maps resource names (checked as
+    every key is) to their condition: a condition object, an operator
+    configuration, or else an expression (a CEL string; another value is an
+    invalid condition, issue #17). What is not a ``ResourceCondition`` raises a
+    ``PolicyJSONError`` that is also a ``NotImplementedError``, as in 0.9.2.
     """
 
     def as_condition(value):
@@ -1120,19 +1133,19 @@ def _policy_from_resource_condition(resource_condition):
 
     if isinstance(resource_condition, dict) and "operator" in resource_condition:
         return Operator(resource_condition)
-    if isinstance(resource_condition, dict):
+    if isinstance(resource_condition, dict) and "condition" not in resource_condition:
         return _dict(_parsed(resource_condition.items(), as_condition))
     raise _NotAResourceCondition(
         "A resource list item must be a resource name, an object mapping resource "
-        f"names to conditions or an operator configuration, not "
-        f"{_short(resource_condition)}"
+        "names to conditions (without a 'condition' key) or an operator "
+        f"configuration, not {_short(resource_condition)}"
     )
 
 
 def _policy_from_condition(condition):
     """
     ```
-    Condition: { 'condition': String::Expr | OperatorConfig, ['message': String] }
+    Condition: { 'condition': Expr | OperatorConfig, ['message': String], ... }
     ```
     A value that is neither (which the grammar does not allow, issue #17) is kept
     as an Expression, which fails when it is evaluated.

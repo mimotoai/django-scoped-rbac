@@ -40,6 +40,11 @@ SHAPE_ERRORS = [
     {"G": {"T": [5]}},
     {"G": {"T": [None]}},
     {"a": {"b": [1, None]}},
+    # A condition object in a list two levels down (not a ResourceCondition).
+    {"G": {"T": [{"condition": "a == 1"}]}},
+    {"http.GET": {"app.Thing": [{"condition": "a == 3"}]}},
+    {"ctx": {"http.GET": [{"condition": "a == 3", "message": "m"}]}},
+    {"G": {"T": ["a", {"condition": "a == 1", "x": "y"}]}},
     5,
     None,
 ]

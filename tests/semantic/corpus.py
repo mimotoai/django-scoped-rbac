@@ -1087,6 +1087,10 @@ _ROLE_BODIES = {
         "rbac_context": "A",
         "definition": {"http.GET": {"thing": {"condition": 5}}},
     },
+    "definition-condition-in-resource-list": {
+        "rbac_context": "A",
+        "definition": {"http.GET": {"thing": [{"condition": "name == 'a'"}]}},
+    },
     "definition-unknown-operator": {
         "rbac_context": "A",
         "definition": {"http.GET": {"thing": {"condition": {"operator": "nope"}}}},
