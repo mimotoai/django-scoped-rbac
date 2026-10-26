@@ -486,3 +486,101 @@ def test_a_ninja_adopter_list_documents_are_served(clean_registry):
     assert json.loads(context.content) == collection_context(
         "app.Thing.jsonld", vocabulary=semantic.VOCABULARY
     )
+
+
+# The documents are computed once, and a caller cannot change what is served next.
+
+
+@pytest.fixture
+def data_reads(monkeypatch):
+    """The shipped data files read, from now on."""
+    reads = []
+    read_text = Path.read_text
+
+    def counting(self, *args, **kwargs):
+        if self.parent == DATA:
+            reads.append(self.name)
+        return read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", counting)
+    return reads
+
+
+@pytest.mark.parametrize("iri", ALL_IRIS)
+def test_shipped_documents_are_read_once(iri, data_reads):
+    semantic.schema_for(iri), semantic.context_for(iri)
+    data_reads.clear()
+
+    for _ in range(3):
+        semantic.schema_for(iri), semantic.context_for(iri)
+
+    assert data_reads == []
+
+
+@pytest.mark.parametrize("lookup", [semantic.schema_for, semantic.context_for])
+@pytest.mark.parametrize("iri", ["rbac.Role", "rbac.Role.list"])
+def test_a_caller_cannot_change_the_next_document(lookup, iri):
+    first = lookup(iri)
+    expected = json.loads(json.dumps(first))
+    first["@context" if "@context" in first else "properties"]["x"] = "changed"
+    first["changed"] = True
+
+    assert lookup(iri) == expected
+
+
+def test_drf_generated_schema_is_computed_once(monkeypatch):
+    from rest_framework.schemas.openapi import AutoSchema
+
+    from . import rest  # noqa: F401  (registers the viewset's generated schema)
+    from .models import ExampleDerivedContextModel
+
+    iri = ExampleDerivedContextModel.resource_type.iri
+    assert not semantic.has_explicit_schema(iri)
+    first = semantic.schema_for(iri)
+    calls = []
+    map_serializer = AutoSchema.map_serializer
+
+    def counting(self, serializer):
+        calls.append(serializer)
+        return map_serializer(self, serializer)
+
+    monkeypatch.setattr(AutoSchema, "map_serializer", counting)
+    first["properties"]["changed"] = True
+
+    again = semantic.schema_for(iri)
+
+    assert calls == []
+    assert "changed" not in again["properties"]
+
+
+def test_ninja_generated_schema_is_computed_once(clean_registry, monkeypatch):
+    from scoped_rbac.ninja import crud_router
+    from scoped_rbac.ninja.schemas import RoleIn, RoleOut
+
+    from .models import ExampleAccessControlledModel
+
+    crud_router(
+        model=ExampleAccessControlledModel,
+        iri="app.Thing",
+        schema_in=RoleIn,
+        schema_out=RoleOut,
+        url_name="thing-detail",
+    )
+    from pydantic.json_schema import GenerateJsonSchema
+
+    first = semantic.schema_for("app.Thing")
+    expected = RoleOut.model_json_schema()
+    calls = []
+    generate = GenerateJsonSchema.generate
+
+    def counting(self, *args, **kwargs):
+        calls.append(self)
+        return generate(self, *args, **kwargs)
+
+    monkeypatch.setattr(GenerateJsonSchema, "generate", counting)
+    first["properties"]["changed"] = True
+
+    again = semantic.schema_for("app.Thing")
+
+    assert calls == []
+    assert again == expected

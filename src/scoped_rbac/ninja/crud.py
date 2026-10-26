@@ -268,7 +268,9 @@ def crud_router(
         if func is not None
     }
     if schema is None:
-        semantic.register_schema(iri, schema_out.model_json_schema, front_end="ninja")
+        semantic.register_schema(
+            iri, semantic.cached_schema(schema_out.model_json_schema), front_end="ninja"
+        )
     else:
         semantic.register_schema(iri, schema)
     item_links = semantic.link_options(iri, front_end="ninja")

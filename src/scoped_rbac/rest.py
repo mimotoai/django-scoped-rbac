@@ -438,19 +438,26 @@ def _serializer_schema(serializer_class):
     return AutoSchema().map_serializer(serializer_class())
 
 
+@functools.cache
+def _cached_serializer_schema(serializer_class):
+    """DRF's generated schema of `serializer_class`, computed once (when first
+    served)."""
+    return semantic.cached_schema(
+        functools.partial(_serializer_schema, serializer_class)
+    )
+
+
 def _register_generated_schema(cls):
     """Register DRF's JSON schema of `cls`'s serializer (OpenAPI's
-    ``AutoSchema.map_serializer``, computed when first served) as the generated
-    schema of its resource type IRI, when both are known now. An explicitly
-    registered schema still wins."""
+    ``AutoSchema.map_serializer``, computed once, when first served) as the
+    generated schema of its resource type IRI, when both are known now. An
+    explicitly registered schema still wins."""
     iri = _class_iri(cls)
     serializer_class = getattr(cls, "serializer_class", None)
     if iri is None or "/" in iri or serializer_class is None:
         return
     semantic.register_schema(
-        iri,
-        functools.partial(_serializer_schema, serializer_class),
-        front_end="drf",
+        iri, _cached_serializer_schema(serializer_class), front_end="drf"
     )
 
 

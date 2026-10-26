@@ -15,6 +15,8 @@ django-ninja.
 
 from __future__ import annotations
 
+import copy
+import functools
 import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -84,7 +86,9 @@ def register_context(iri: str, context: Mapping | str | Callable[[], Mapping]) -
 
 
 def _resolve(value):
-    return value() if callable(value) else value
+    """A registered document (or a callable's result) as a copy: a caller that
+    changes it does not change what is served next."""
+    return copy.deepcopy(value() if callable(value) else value)
 
 
 LIST_SUFFIX = ".list"
@@ -116,8 +120,9 @@ def _has_registered_schema(iri: str) -> bool:
 
 
 def schema_for(iri: str) -> Mapping:
-    """The schema of `iri`: the explicit one, else a generated one (the first
-    front end's, in ``drf``, ``ninja`` order). For a list ``"<item>.list"`` with
+    """The schema of `iri` (a copy, which the caller may change): the explicit
+    one, else a generated one (the first front end's, in ``drf``, ``ninja``
+    order). For a list ``"<item>.list"`` with
     neither, the list envelope's schema derived from the item's when `item` has
     a schema (``scrudful.collection.collection_schema``, each entry's content a
     ``$ref`` to ``"<item>.json"``, titled ``"<item> list"``: the shape of the
@@ -144,8 +149,8 @@ def has_explicit_schema(iri: str) -> bool:
 
 
 def context_for(iri: str) -> Mapping | str:
-    """The context of `iri`: a mapping, or the URL ``str`` it was registered as.
-    For a list ``"<item>.list"`` without one, the list envelope's context
+    """The context of `iri`: a mapping (a copy), or the URL ``str`` it was
+    registered as. For a list ``"<item>.list"`` without one, the list envelope's context
     derived from the item's when `item` has a context
     (``scrudful.collection.collection_context`` with :data:`VOCABULARY`, each
     entry's content read with ``"<item>.jsonld"``, or with the URL the item's
@@ -216,14 +221,25 @@ def link_options(iri: str, *, front_end: str) -> dict:
     return {"schema_link_or_func": schema, "context_link_or_func": context}
 
 
+@functools.cache
+def _parsed(path: Path, vocabulary: str | None):
+    """The JSON of the data file `path`, read and parsed once (per `vocabulary`,
+    which replaces ``{VOCAB}`` unless ``None``). Shared: never mutate it."""
+    text = path.read_text()
+    if vocabulary is not None:
+        text = text.replace("{VOCAB}", vocabulary)
+    return json.loads(text)
+
+
 def _load(path: Path):
-    return json.loads(path.read_text())
+    """A shipped document: a copy, which the caller may change."""
+    return copy.deepcopy(_parsed(path, None))
 
 
-def _load_context(path: Path):
-    """A shipped context, with ``{VOCAB}`` replaced by the current
-    :data:`VOCABULARY`."""
-    return json.loads(path.read_text().replace("{VOCAB}", VOCABULARY))
+def cached_schema(compute: Callable[[], Mapping]) -> Callable[[], Mapping]:
+    """`compute` (a callable returning a schema, e.g. a generated one) computed
+    once, on the first call, and shared: :func:`schema_for` returns copies."""
+    return functools.cache(compute)
 
 
 def shipped_schema(iri: str) -> Mapping:
@@ -242,8 +258,9 @@ def _register_shipped():
     ):
         schema_path = _DATA / f"{iri}.schema.json"
         context_path = _DATA / f"{iri}.context.jsonld"
-        register_schema(iri, lambda p=schema_path: _load(p))
-        register_context(iri, lambda p=context_path: _load_context(p))
+        # Parsed once; schema_for and context_for return copies.
+        register_schema(iri, lambda p=schema_path: _parsed(p, None))
+        register_context(iri, lambda p=context_path: _parsed(p, VOCABULARY))
 
 
 _register_shipped()
