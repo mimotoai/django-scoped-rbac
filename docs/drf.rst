@@ -180,8 +180,8 @@ Validators
    suffices). Without it, ``access.body_contexts``: the body's ``rbac_context``
    (``""`` when absent) and each value of its ``rbac_contexts``; a repeated
    (list) ``rbac_context`` needs each of its values. The object is then checked
-   where it lands, after the save (``check_post_save_permissions`` after an
-   update, ``check_created_permissions`` after a create); see
+   where it lands, after the save (``check_post_save_permissions``, after a
+   create as after an update); see
    :ref:`writes-contexts-and-conditions` for why any one context suffices.
 
 ``contexts_for``

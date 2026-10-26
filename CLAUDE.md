@@ -40,9 +40,10 @@ A PostToolUse hook ruff-formats Python files after each edit.
   `authorized_object`, `SaveCheck`, `scope_by_context`, `body_contexts`. Both
   front ends call it, in the same order of checks. Writes: any one context the
   body names passes the request check (a repeated `rbac_context` needs each
-  value); after the save, an update needs any one of the object's contexts
-  (multi-context: any one suffices, by owner decision, docs/policies.rst), a
-  create its `rbac_context`; conditions then read the saved object
+  value); after the save, a create or an update needs any one of the object's
+  `contexts_for` (multi-context: any one suffices, by owner decision,
+  docs/policies.rst; an update also its new `rbac_context`; objects without
+  contexts, e.g. User, skipped); conditions then read the saved object
   (`cel_resource`). Hidden == missing: an unreadable object is 404 for every
   method and user (anonymous included); readable-but-not-permitted is 403 (401 for
   anonymous).

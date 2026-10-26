@@ -183,7 +183,7 @@ Queryset
    a repeated ``rbac_context`` needs each of its values; see
    :ref:`writes-contexts-and-conditions`); ``contexts_for=`` takes
    an object and gives its contexts (default ``access.object_contexts``), any one
-   of which suffices for the post-save check of an update.
+   of which suffices for the post-save check of a create or an update.
 
 Error entity
    Problem details (``problems.problem_entity()``) are installed by
@@ -227,9 +227,9 @@ read, with the parser ``install_error_handlers`` sets:
   field is thus checked against a superset of what it reads (it may be denied
   more, never allowed more). A JSON body parameter in a multipart form is a 415.
 
-Use ``save_checked`` too: it re-checks what was written (an update's object in
-its contexts and new ``rbac_context``, a created object in its ``rbac_context``),
-as :ref:`writes-contexts-and-conditions` describes.
+Use ``save_checked`` too: it re-checks what was written (the object in any one of
+its contexts, and after an update in its new ``rbac_context``), as
+:ref:`writes-contexts-and-conditions` describes.
 
 ninja runs an operation's throttles before its handler, and so before ``rbac_load``
 or ``authorize_write``, while DRF checks the permission first (``IsAuthorized``),

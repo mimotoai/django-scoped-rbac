@@ -243,15 +243,20 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   ``rbac_context``, e.g. a form field given more than once, needs each of its
   values: the object's one ``rbac_context`` may be any of them.
 
-* **Behaviour change (both front ends):** a create is checked after the save,
-  in the same transaction (403 and rolled back on denial): the method must be
-  allowed in the created object's ``rbac_context``, whatever the body named
-  (e.g. a context its ``save()`` derives, or a body whose ``rbac_contexts`` the
-  serializer ignores), with the saved object as the resource of conditions
-  (``access.SaveCheck(recheck_created=...)``,
-  ``AccessControlledModelViewSet.check_created_permissions``, ninja's
-  ``save_checked``). A model without an ``rbac_context`` column (e.g. ``User``)
-  is not re-checked.
+* **Behaviour change (both front ends):** a create is checked after the save
+  as an update is, in the same transaction (403 and rolled back on denial):
+  the method must be allowed in any one of the contexts the created object
+  ends up in (``contexts_for(obj)``, as ``check_post_save_permissions`` and
+  ninja's ``save_checked`` read them), whatever the body named, with the saved
+  object as the resource of conditions. This is the owner's rule that an
+  unsafe write needs the permission in its destination. It covers a context
+  ``save()`` derives, contexts from relations (``rbac_contexts``, e.g. tags),
+  and a body whose ``rbac_contexts`` the serializer ignores (the object lands
+  in ``""``). **Adopters whose ``contexts_for`` derives a created object's
+  contexts** (e.g. from a parent, through an annotation of the view's
+  queryset) now need the create permission there too: a create a grant in the
+  body's context alone used to allow is now a 403. A model without contexts
+  (no ``rbac_context`` or ``rbac_contexts``, e.g. ``User``) is not checked.
 
 * Conditional grants must hold for the saved object too (the post-save checks
   evaluate them on it). ``RoleAssignment.cel_resource(request)`` gives

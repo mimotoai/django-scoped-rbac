@@ -365,9 +365,12 @@ A PUT or POST is checked twice, on both front ends:
 #. **After the save**, in the contexts the object actually ends up in, in the same
    transaction (a denial rolls the write back): after an update, the method must
    be allowed in any one of the saved object's contexts (``contexts_for``) and, if
-   its ``rbac_context`` changed, in the new one; after a create, in the created
-   object's ``rbac_context`` (an object without one, such as a ``User``, is not
-   re-checked). The resource conditions read is the **saved object**: its
+   its ``rbac_context`` changed, in the new one; after a create, likewise in any
+   one of the created object's contexts (``contexts_for``: e.g. a context its
+   ``save()`` derives, its tags', or its parent's when ``contexts_for`` says so),
+   whatever the body named (an object without contexts, such as a ``User``, is
+   not checked). An unsafe write needs the permission where the object lands.
+   The resource conditions read is the **saved object**: its
    ``to_cel()``, or ``cel_resource(request)`` where defined.
 
 **Multi-context objects: any one context suffices.** An object in several contexts
