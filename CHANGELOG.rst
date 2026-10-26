@@ -111,7 +111,15 @@ Unreleased
   front ends (``problem``, ``from_access_error``, ``validation_problem``,
   ``conditional_problem``, canonical validation codes and messages), and the
   ``SCOPED_RBAC["UNIFORM_ERRORS"]`` setting (``True`` by default, ``False`` or
-  ``{"drf": bool, "ninja": bool}``) to opt out of them.
+  ``{"drf": bool, "ninja": bool}``) to opt out of them. A front end that opts out
+  answers its framework's native error bodies and media types: DRF's
+  ``{"detail": ...}`` / field-error dict, ninja's ``{"detail": ...}`` (validation
+  is ninja's 422), and scrudful's own ``{"detail": ...}`` for 400, 412 and 428 (no
+  problem error entity and no ``error_body_func``, so no problem Links either).
+  Statuses stay as decided (403/404, 401 for the anonymous), and Links,
+  validators and OPTIONS are kept (OPTIONS stops describing the errors as problem
+  details). DRF reads the setting per request; ninja when ``install_error_handlers``
+  runs and ``crud_router`` is built. Success JSON stays DRF-style on ninja.
 
 * ``scoped_rbac.access``: the framework-neutral authorization core (it imports no
   web framework), shared by the DRF classes and other front ends. Public names:

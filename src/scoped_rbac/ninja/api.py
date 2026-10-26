@@ -102,7 +102,12 @@ def router() -> ScrudfulRouter:
     )
     @scrudful(
         **semantic.link_options("rbac.Policy", front_end="ninja"),
-        error=problems.problem_entity(),
+        # No problem entity (Links, media type) with uniform errors off.
+        **(
+            {"error": problems.problem_entity()}
+            if problems.uniform_errors("ninja")
+            else {}
+        ),
     )
     def user_rbac_policy(request):
         resolve_user(request)

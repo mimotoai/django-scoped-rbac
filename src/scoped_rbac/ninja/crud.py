@@ -268,8 +268,15 @@ def crud_router(
     item_links = semantic.link_options(iri, front_end="ninja")
     list_links = semantic.link_options(f"{iri}.list", front_end="ninja")
     item = Entity(**item_links)
-    error = problems.problem_entity()
-    conditional = {"error": error, "error_body_func": problems.conditional_problem}
+    # Read when the router is built, as install_error_handlers reads it: with
+    # uniform errors off for ninja, scrudful's 400, 412 and 428 are its native
+    # {"detail": ...} bodies (no error entity, no error_body_func).
+    if problems.uniform_errors("ninja"):
+        error = problems.problem_entity()
+        conditional = {"error": error, "error_body_func": problems.conditional_problem}
+        create_responses = {"responses": {400: error}}
+    else:
+        conditional = create_responses = {}
     base = url_name.removesuffix("-detail")
     list_url_name = f"{base}-list"
     operation_id = base.replace("-", "_")
@@ -337,9 +344,7 @@ def crud_router(
         openapi_extra=_openapi(schema_in, 400, 403, 415),
     )
     # DRF's OPTIONS describes the 400 of a create's validation too.
-    @scrudful_create(
-        location_func=href, responses={400: error}, **validators, **item_links
-    )
+    @scrudful_create(location_func=href, **create_responses, **validators, **item_links)
     def create_item(request):
         resolve_user(request)
         content = request_json(request)

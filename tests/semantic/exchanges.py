@@ -24,6 +24,9 @@ IGNORED_HEADERS = ("Date", "Vary", "WWW-Authenticate", "Set-Cookie")
 
 _PREFIXES = ("scoped-rbac/", "example/")
 
+#: The headers of an error response that its body decides.
+_ERROR_BODY_HEADERS = ("content-type", "content-length", "link")
+
 
 @dataclass
 class Exchange:
@@ -44,6 +47,7 @@ def call(
     content=None,
     content_type=None,
     every_header=False,
+    compare_errors=True,
 ) -> Exchange:
     """
     Send `method` `path` to `front_end`'s mount as `user` (``None``: anonymous).
@@ -62,6 +66,12 @@ def call(
     the body with the mount replaced: for a HEAD, of the body of the same request
     sent as a GET), and the body as text (``None`` when empty), with the mount
     replaced: nothing else is normalized.
+
+    With `compare_errors` false (a front end that opted out of uniform errors,
+    ``SCOPED_RBAC["UNIFORM_ERRORS"]``), an error response (status 400 or more)
+    keeps its status and its headers but ``Content-Type``, ``Content-Length`` and
+    ``Link`` (those of the error body), and its body is ``None``: only what both
+    front ends still agree on is compared.
     """
     if not path.startswith(_PREFIXES):
         raise ValueError(f"path must start with one of {_PREFIXES}: {path!r}")
@@ -78,6 +88,21 @@ def call(
         kwargs["data"] = jsonlib.dumps(json)
         kwargs["content_type"] = content_type or "application/json"
     response = client.generic(method, mount + path, **kwargs)
+    if not compare_errors and response.status_code >= 400:
+        headers = (
+            _every_header(response, mount, None)
+            if every_header
+            else _headers(response, mount)
+        )
+        return Exchange(
+            status=response.status_code,
+            headers={
+                name: value
+                for name, value in headers.items()
+                if name.lower() not in _ERROR_BODY_HEADERS
+            },
+            body=None,
+        )
     if every_header:
         text = response.content.decode() if response.content else None
         length_of = text

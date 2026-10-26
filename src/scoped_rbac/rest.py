@@ -37,7 +37,12 @@ from rest_framework.reverse import reverse
 from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
-from scrudful.rest_framework import ScrudfulPagination, scrudful, scrudful_viewset
+from scrudful.rest_framework import (
+    ScrudfulPagination,
+    ScrudfulViewFunc,
+    scrudful,
+    scrudful_viewset,
+)
 from scrudful.rest_framework import exception_handler as scrudful_exception_handler
 
 from . import access, problems, semantic
@@ -138,6 +143,40 @@ _ACCESS_VALIDATION_CODES = {
 }
 
 
+class _UniformErrorsViewFunc(ScrudfulViewFunc):
+    """A scrudful handler whose ``error`` entity and ``error_body_func`` apply only
+    while ``SCOPED_RBAC["UNIFORM_ERRORS"]`` is on for ``"drf"``, read per request
+    (the handlers are built when the viewset class is, before settings can be
+    relied on). Off, it has neither: scrudful's own 400, 412 and 428 are its
+    native ``{"detail": ...}`` bodies, with DRF's content negotiation."""
+
+    @property
+    def error(self):
+        return self._error if problems.uniform_errors("drf") else None
+
+    @error.setter
+    def error(self, value):
+        self._error = value
+
+    @property
+    def error_body_func(self):
+        return self._error_body_func if problems.uniform_errors("drf") else None
+
+    @error_body_func.setter
+    def error_body_func(self, value):
+        self._error_body_func = value
+
+
+def _opt_out_of_uniform_errors(handler):
+    """Make the scrudful `handler` (what :func:`scrudful` returns) answer native
+    errors while uniform errors are off for DRF."""
+    if isinstance(handler, ScrudfulViewFunc):
+        error, error_body_func = handler.error, handler.error_body_func
+        handler.__class__ = _UniformErrorsViewFunc
+        handler.error, handler.error_body_func = error, error_body_func
+    return handler
+
+
 @functools.wraps(scrudful_exception_handler, assigned=())
 def exception_handler(exc, context):
     """
@@ -165,7 +204,13 @@ def exception_handler(exc, context):
     serializer's 400.
     """
     response = scrudful_exception_handler(exc, context)
-    if response is None or not problems.uniform_errors("drf"):
+    if response is None:
+        return response
+    if not problems.uniform_errors("drf"):
+        if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
+            # The status stays the decided one (DRF would answer 403 without an
+            # authenticator's WWW-Authenticate); the body is DRF's.
+            response.status_code = 401
         return response
     status_code, body = _problem_for(exc, response)
     response.status_code = status_code
@@ -543,6 +588,8 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             cls._scoped_rbac_declared_meta = declared
         cls.Meta = cls.scrudful_meta()
         scrudful_viewset(cls)
+        for handler in vars(cls).values():
+            _opt_out_of_uniform_errors(handler)
         _register_generated_schema(cls)
 
     @classmethod
@@ -837,6 +884,7 @@ class UserRbacPolicyView(SemanticHTTPHeaders, APIView):
     def resource_type_iri(self):
         return "rbac.Policy"
 
+    @_opt_out_of_uniform_errors
     @scrudful(
         **semantic.link_options("rbac.Policy", front_end="drf"),
         error=problems.problem_entity(),
