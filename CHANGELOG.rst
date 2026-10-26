@@ -524,11 +524,25 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   not know is ignored; a codec that is not a text encoding is a 400), else
   ``DEFAULT_CHARSET``, then parse the text. So a body with a byte-order mark,
   or in UTF-16 without that charset, is a 400 ``parse_error`` in both front
-  ends, and ``charset=latin-1`` is honoured in both.
+  ends, and ``charset=latin-1`` is honoured in both. A body whose declared
+  ``charset`` reads it as another value than ninja's own parser does
+  (``json.loads`` of the bytes, which a typed payload parameter uses; e.g.
+  UTF-8 declared as latin-1) is a 400 ``parse_error`` in the ninja front end
+  (DRF reads it as declared), so that what is authorized is what is validated.
+
+* **Security:** ``request_content``, which ``rbac_load`` authorizes a PUT's body
+  with, fails closed: a body with content that it cannot read is answered as
+  DRF answers it (400 ``parse_error``, 415 for a JSON body of another media
+  type), never authorized as ``{}`` (the default context). An adopter's
+  operation with a typed payload parameter and ``rbac_load`` alone (no
+  ``item_check``, no ``save_checked``) could otherwise write a body ninja's
+  parser reads (a byte-order mark, UTF-16, ``NaN``, or a form's fields) into a
+  context it was not checked in. ``{}`` is kept for an empty body and a JSON
+  value that is not an object; a form body gives its fields.
 
 * A ninja 429 whose throttle's ``wait()`` was 0 sent ``Retry-After: 0``; as in
   DRF, it now sends no ``Retry-After`` (a wait of 0.2 is ``Retry-After: 1`` in
-  both).
+  both). A ``Retry-After`` an operation sets itself is kept.
 
 * A ninja 429 said ``"Too many requests."``; it now says what DRF's says
   (``"Request was throttled."``, then ``"Expected available in N seconds."``

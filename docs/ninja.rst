@@ -188,6 +188,14 @@ re-checks the saved object (reserved context, primary key change, a move to a
 forbidden context), rolling back on failure. Handlers must be ``def``, not
 ``async def``.
 
+The body a PUT's ``rbac_load`` (and ``authorize_write`` given
+``request_content(request)``) authorizes is the body read as DRF reads it: a body
+with content that DRF cannot read, or that ninja's parser would read otherwise
+(a byte-order mark, UTF-16 without its ``charset``, ``NaN``), is a 400
+``parse_error``, and a JSON body of another media type a 415, never authorized as
+an empty body; a form gives its fields. Use ``save_checked`` too: it re-checks
+what was written.
+
 ninja runs an operation's throttles before its handler, and so before ``rbac_load``
 or ``authorize_write``, while DRF checks the permission first (``IsAuthorized``),
 then throttles. To answer in DRF's order, an item or create operation of your own
