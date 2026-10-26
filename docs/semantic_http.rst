@@ -50,6 +50,19 @@ A resource served by both front ends needs an *explicit* schema (the system chec
 ``scoped_rbac.E001``), as each front end would otherwise generate its own, and
 the generated ones differ.
 
+A list links the documents of ``"<iri>.list"``. When those are not registered they
+are derived from the item's: the list envelope's schema
+(``scrudful.collection.collection_schema``, each entry's ``content`` a ``$ref`` to
+``"<iri>.json"``, titled ``"<iri> list"``) when ``<iri>`` has a schema, explicit or
+generated, and its JSON-LD context (``collection_context`` with
+``scoped_rbac.semantic.VOCABULARY``, each entry's ``content`` read with
+``"<iri>.jsonld"``, or with the URL of a context you host) when ``<iri>`` has a
+context. They are the same documents as the shipped ``rbac.Role.list`` ones. A
+registered ``.list`` document still wins, and a list derived from an explicit item
+schema satisfies ``scoped_rbac.E001``. The documents are computed once (the shipped
+files are read once, a generated schema is built once), and each lookup returns a
+copy.
+
 The contract
 ============
 
@@ -109,7 +122,8 @@ The contract
    * - Schemas
      - One per resource type IRI, served by ``semantic_urls``. scoped-rbac ships the
        canonical schemas and contexts of ``rbac.Role``, ``rbac.RoleAssignment``,
-       ``rbac.Policy`` and the list variants.
+       ``rbac.Policy`` and the list variants; an adopter's list variants are derived
+       from the item's documents unless registered.
    * - JSON-LD
      - A context per resource type, shipped for scoped-rbac's own resources and
        supplied by the adopter for theirs. The vocabulary base is
@@ -140,6 +154,12 @@ Statuses of authorization
      - 400 ``reserved_rbac_context``.
    * - A write that changes the primary key
      - 400 ``primary_key_changed``.
+   * - A Role ``definition`` that is a JSON object but not a policy
+     - 400 validation problem, ``definition``: ``invalid``, "Not a valid policy
+       definition.".
+   * - A list whose conditional grant would be evaluated on more objects than
+       ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]``
+     - 400 ``conditional_list_too_large``.
    * - A save that moves the object to a context where the user may not write
      - Rolled back and 403.
    * - A method the endpoint does not serve
@@ -158,7 +178,18 @@ filtered per object (``AccessControlledAPIView.defers_to_object_checks``; true f
 ``list`` with ``RbacFilter`` on ``AccessControlledModelViewSet``, and for the ninja
 list handler). Other requests with only a conditional grant need the object (403
 otherwise). Each object costs one CEL evaluation, so a list with a conditional grant
-costs one query for the candidates and one evaluation per candidate. Models used in
+costs one query for the candidates and one evaluation per candidate.
+
+The candidates are the objects in the contexts that grant the list only by a
+condition (every object but those granted outright, for a condition in any context
+``"*"``). At most ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]`` (default 10 000) are
+evaluated: a list with more is a 400 ``conditional_list_too_large`` problem
+("This list needs a condition checked on more objects than the configured limit;
+narrow it or ask for an unconditional grant."), the same from both front ends,
+rather than reading them all and passing every allowed key to the database in one
+query (which fails past the database's limit on query parameters). Keep the
+setting below that limit (SQLite: 32 766, 999 before 3.32; PostgreSQL with
+psycopg: 65 535). A list granted outright is not limited. Models used in
 field conditions must define ``to_cel()``, returning the fields the conditions read; a
 list over a model without it raises ``TypeError``. A ``get_queryset`` that calls
 ``filter_queryset`` inside ``get_object`` gets the context-only scope there (the

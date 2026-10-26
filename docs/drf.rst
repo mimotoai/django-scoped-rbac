@@ -31,6 +31,7 @@ Settings
    SCOPED_RBAC = {
        "POLICY_FOR_AUTHENTICATED": "myapp.policies.authenticated",
        # "UNIFORM_ERRORS": {"drf": False},   # see Opting out of uniform errors
+       # "CONDITIONAL_LIST_MAX_ROWS": 10_000,  # see Semantic HTTP, Conditional grants
    }
 
 ``IsAuthorized`` denies, and logs an error for, a view that cannot be authorized (one

@@ -18,6 +18,30 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Added:**
 
+* ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]`` (default 10 000,
+  ``scoped_rbac.conf.conditional_list_max_rows()``): the most objects a list
+  evaluates a conditional grant on, one by one. A list with more candidates is a
+  400 ``conditional_list_too_large`` problem, the same from both front ends
+  (``scoped_rbac.access.ConditionalListTooLarge``; DRF's
+  ``scoped_rbac.filters.ConditionalListTooLargeError``). Keep it below the
+  database's limit on query parameters.
+
+* The list documents (``"<iri>.list"``) of a resource that registers none are
+  derived from the item's: the list envelope's schema when the item has a schema
+  (explicit or generated), its JSON-LD context when the item has a context (a
+  served one, or the URL of one you host). They are the documents scoped-rbac
+  ships for ``rbac.Role.list`` and ``rbac.RoleAssignment.list``. Before, the list
+  ``Link`` of an adopter's resource that registered no list documents was a 404.
+  A registered list document still wins, and a list derived from an explicit item
+  schema satisfies ``scoped_rbac.E001``.
+
+* ``scoped_rbac.models.is_valid_definition`` (and ``INVALID_DEFINITION_MESSAGE``),
+  ``scoped_rbac.ninja.schemas.PolicyDefinition``, ``access.request_user``,
+  ``access.written_contexts``, ``access.check_not_reserved``,
+  ``access.persisted_copy``, ``models.model_etag`` / ``models.model_modified_at``
+  and ``semantic.cached_schema``: the shared implementations both front ends now
+  call.
+
 * System check ``scoped_rbac.E002``: when a front end serves a resource,
   ``scoped_rbac.semantic_urls`` must be in the URLconf (every response links to its
   views), else the check fails with "scoped_rbac.semantic_urls is not in the URLconf;
@@ -178,6 +202,21 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
+* A Role ``definition`` must be a policy: a JSON object that
+  ``policy_from_json`` cannot read (``{"http.GET": 5}``) is a 400 validation
+  problem, ``definition``: ``invalid``, "Not a valid policy definition.", from
+  both front ends (POST, PUT and PATCH). Such a role used to be saved, and then
+  failed every request of the users it was assigned to with a 500. Conditions
+  are still not compiled when the role is written. A role already stored with
+  such a definition now grants nothing (fail closed) and is logged as an error
+  (logger ``scoped_rbac.access``, with the role's primary key), instead of
+  failing its holders' requests.
+
+* The shipped schemas and contexts are read and parsed once, DRF's generated
+  schema is built once per serializer class and ninja's once per
+  ``crud_router``; ``semantic.schema_for`` and ``context_for`` return copies, so a
+  caller cannot change the next response.
+
 * **Breaking:** ``AccessControlledModelViewSet`` and ``UserRbacPolicyView`` answer
   JSON whatever the request asks for, as the ninja front end: their
   ``renderer_classes`` is ``[JSONRenderer]`` and their ``content_negotiation_class``
@@ -336,6 +375,22 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   removed (``delete`` made DRF list DELETE as allowed on list routes).
 
 **Fixed:**
+
+* A list with a grant conditional in every context (or in many objects'
+  contexts) evaluated every candidate row and passed every allowed primary key
+  in one ``pk__in`` query, a 500 past the database's limit on query parameters
+  (and slow long before): see ``CONDITIONAL_LIST_MAX_ROWS`` above.
+
+* A request without a ``user`` attribute (a ninja API mounted without Django's
+  authentication middleware, with no auth and no ``NINJA_USER`` hook) failed with
+  a 500 (``AttributeError``) in ``policy_for``. A missing or ``None`` user is the
+  anonymous user everywhere it is read, and its denials are 401.
+
+* A ninja PUT (or POST) whose body had no ``Content-Length`` (a chunked body) was
+  authorized against its content but validated and saved as ``{}``.
+  ``request_content`` now reads no body when ``Content-Length`` is 0 or missing,
+  as ``request_json`` and DRF's ``request.data`` do: the body authorized is the
+  body validated.
 
 * ``crud_router`` without ``queryset`` listed the default manager's rows but
   looked up detail requests through the base manager, so GET, PUT, PATCH and

@@ -197,7 +197,9 @@ authorized:
   dotted path), its result; ``None`` is the anonymous user. Use it to take the user
   from ``request.auth``, e.g. ``lambda request: request.auth.owner``.
 * Otherwise ``request.auth`` if a ninja auth class authenticated a user.
-* Otherwise Django's ``request.user``: the session's user.
+* Otherwise Django's ``request.user``: the session's user. A request without one
+  (an API mounted without Django's authentication middleware) is the anonymous
+  user's.
 
 Consequences:
 
@@ -221,7 +223,8 @@ Errors
 ======
 
 ``install_error_handlers`` answers as DRF: access errors (403, 404, 400 reserved
-context and primary key change, 401 for the anonymous), ninja's validation errors as
+context, primary key change and ``conditional_list_too_large``, 401 for the
+anonymous), ninja's validation errors as
 400 problems keyed by dotted field path (without ``body``/``query``/``path``
 prefixes), a body that is not JSON as 400 ``parse_error``, a body of another media
 type (including ``+json`` types) as 415 ``unsupported_media_type``, and ninja's 405
