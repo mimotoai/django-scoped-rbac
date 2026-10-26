@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scoped_rbac import access, permissions, policy
+from scoped_rbac import access, models, permissions, policy
 from scoped_rbac.models import Role
 from scoped_rbac.permissions import build_policy, policy_for, sum_policies
 from scoped_rbac.policy import (
@@ -878,7 +878,9 @@ def test_a_deep_and_wide_role_fails_fast_in_policy_for(user, monkeypatch, rf):
 
         def build():
             # The role is too deep to be a policy: it grants nothing (logged),
-            # rather than failing the request.
+            # rather than failing the request. Checked afresh each time (the
+            # checked definitions are cached across requests).
+            models.clear_checked_policies()
             with deadline(30):
                 built = policy_for(request)
             assert not built.should_allow(Permission("http.GET", "app.Thing"), "c1")

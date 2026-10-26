@@ -122,6 +122,16 @@ class ListScope:
     conditional_anywhere: bool
 
 
+class PolicyJSONError(ValueError):
+    """Policy JSON that is not a policy (a ``ValueError``; an ``Exception`` before
+    0.11.1, which callers catching ``Exception`` still catch)."""
+
+
+class _NotAResourceCondition(PolicyJSONError, NotImplementedError):
+    """An item of a list two levels down that is neither a resource name nor an
+    operator configuration: a ``NotImplementedError`` too, as in 0.9.2."""
+
+
 class Policy:
     """Base class of policies: :class:`PolicyNode` and the conditions
     :class:`Expression` and :class:`Operator`."""
@@ -967,7 +977,7 @@ def _policy_from_json(json_policy):
     elif isinstance(json_policy, dict):
         return _dict(_parsed(json_policy.items(), _action_policy_from_json))
     else:
-        raise Exception(f"Invalid policy content {json_policy}")
+        raise PolicyJSONError(f"Invalid policy content {_short(json_policy)}")
 
 
 def _action_policy_from_json(json_policy):
@@ -993,7 +1003,7 @@ def _action_policy_from_json(json_policy):
     elif isinstance(json_policy, dict):
         return _policy_from_action_policy_dict(json_policy)
     else:
-        raise Exception(f"Invalid policy content {json_policy}")
+        raise PolicyJSONError(f"Invalid policy content {_short(json_policy)}")
 
 
 def _policy_from_action_policy_list(policy_list):
@@ -1031,7 +1041,7 @@ def _policy_from_action_policy_dict(policy_dict):
         elif isinstance(x, dict):
             return _policy_from_resource_policy_dict(x)
         else:
-            raise Exception(f"Invalid action policy dictionary value {x}")
+            raise PolicyJSONError(f"Invalid action policy dictionary value {_short(x)}")
 
     return _dict(_parsed(policy_dict.items(), as_policy))
 
@@ -1048,6 +1058,11 @@ def _policy_from_action_condition(action_condition):
             return _policy_from_condition(value)
         return Expression(value)
 
+    if not isinstance(action_condition, dict):
+        raise TypeError(
+            "An action list item must be an action name or an object, not "
+            f"{_short(action_condition)}"
+        )
     return _dict(_parsed(action_condition.items(), as_condition))
 
 
@@ -1095,6 +1110,10 @@ def _policy_from_resource_condition(resource_condition):
         )
     elif isinstance(resource_condition, dict) and "operator" in resource_condition:
         return Operator(resource_condition)
+    raise _NotAResourceCondition(
+        "A resource list item must be a resource name or an operator "
+        f"configuration, not {_short(resource_condition)}"
+    )
 
 
 def _policy_from_condition(condition):

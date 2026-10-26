@@ -1,10 +1,13 @@
+import threading
+from collections import OrderedDict
 from uuid import uuid4
 
 from django.conf import settings
+from django.core.signals import setting_changed
 from django.db import models
 from django.utils.timezone import now
 
-from .conf import operators
+from .conf import operators, scoped_rbac_settings
 from .policy import Expression, Operator, as_node, policy_from_json
 from .registry import ResourceType, register_access_controlled_model
 
@@ -13,30 +16,117 @@ from .registry import ResourceType, register_access_controlled_model
 INVALID_DEFINITION_MESSAGE = "Not a valid policy definition."
 
 
+class InvalidDefinition(ValueError):
+    """A Role definition that is policy JSON whose conditions cannot be
+    evaluated."""
+
+
+def _check(definition):
+    """
+    The policy node of `definition`, checked: :func:`policy_from_json` reads it
+    (``TypeError`` or ``ValueError`` otherwise), every condition is valid (issue
+    #17), every CEL expression compiles in the settings' environment (it is kept
+    compiled, for evaluation; ``cel.InvalidExpression``, a ``ValueError``,
+    otherwise) and every operator is registered (``InvalidDefinition``
+    otherwise). Configuration errors (``ImproperlyConfigured``, ``ImportError``)
+    propagate.
+    """
+    node = as_node(policy_from_json(definition))
+    for condition in _conditions(node):
+        if not condition.is_valid:
+            raise InvalidDefinition(f"The condition {condition!r} is invalid")
+        if isinstance(condition, Expression):
+            condition.compiled_expression  # noqa: B018
+        elif isinstance(condition, Operator):
+            if condition.operator_name not in operators():
+                raise InvalidDefinition(
+                    f"The operator {condition.operator_name!r} is not registered"
+                )
+    return node
+
+
+#: The most checked definitions kept (:func:`checked_policy`).
+CHECKED_POLICIES_SIZE = 1024
+
+_checked_policies: OrderedDict = OrderedDict()
+_checked_policies_settings = None
+_checked_policies_lock = threading.Lock()
+
+
+def clear_checked_policies() -> None:
+    """Forget every checked definition (done when the settings change)."""
+    with _checked_policies_lock:
+        _checked_policies.clear()
+
+
+def _settings_changed(setting, **kwargs):
+    if setting == "SCOPED_RBAC":
+        clear_checked_policies()
+
+
+# A change of SCOPED_RBAC (override_settings) may change operators and CEL
+# functions; so does a new resolution of the settings (checked in _checked).
+setting_changed.connect(_settings_changed)
+
+
+def checked_policies_size() -> int:
+    return len(_checked_policies)
+
+
+def _checked(definition):
+    """``(node, None)`` or ``(None, error)`` for `definition`, from the cache when
+    it was checked under the current settings."""
+    global _checked_policies_settings
+    # The content, told apart by type (json.dumps would make 1 and "1" one key).
+    try:
+        key = repr(definition)
+    except RecursionError:
+        # Nested too deeply to be a policy (or a key): checked, not kept.
+        key = None
+    current = scoped_rbac_settings()
+    if key is None:
+        try:
+            return _check(definition), None
+        except (TypeError, ValueError) as error:
+            return None, error
+    with _checked_policies_lock:
+        if _checked_policies_settings is not current:
+            _checked_policies.clear()
+            _checked_policies_settings = current
+        found = _checked_policies.get(key)
+        if found is not None:
+            _checked_policies.move_to_end(key)
+            return found
+    try:
+        found = (_check(definition), None)
+    except (TypeError, ValueError) as error:
+        found = (None, error)
+    with _checked_policies_lock:
+        if _checked_policies_settings is current:
+            _checked_policies[key] = found
+            _checked_policies.move_to_end(key)
+            while len(_checked_policies) > CHECKED_POLICIES_SIZE:
+                _checked_policies.popitem(last=False)
+    return found
+
+
 def checked_policy(definition):
     """
     The policy of `definition` (a Role's), or ``None`` when it is not a policy
-    whose conditions can be evaluated: :func:`~scoped_rbac.policy.policy_from_json`
-    cannot read it (it raises ``TypeError``, ``ValueError``, ``Exception`` and
-    others), or one of its conditions is invalid (issue #17), a CEL expression
-    that does not compile in the settings' environment, or an operator that is
-    not registered (:func:`scoped_rbac.conf.operators`). The one check of both
-    front ends' writes and of the roles a user's policy is built from.
+    whose conditions can be evaluated (see :func:`_check`): policy JSON that
+    :func:`~scoped_rbac.policy.policy_from_json` cannot read, an invalid
+    condition (issue #17), a CEL expression that does not compile in the
+    settings' environment, or an operator that is not registered
+    (:func:`scoped_rbac.conf.operators`). The one check of both front ends'
+    writes, of the roles a user's policy is built from and of
+    :attr:`Role.as_policy`.
+
+    Checked once per content (``repr``) and kept, at most
+    :data:`CHECKED_POLICIES_SIZE` definitions, least recently used first out,
+    until the settings change. The node is shared: policies are immutable. A
+    configuration error (``ImproperlyConfigured``) propagates.
     """
-    try:
-        node = as_node(policy_from_json(definition))
-        for condition in _conditions(node):
-            if not condition.is_valid:
-                return None
-            if isinstance(condition, Expression):
-                # Compiled as evaluation compiles it, and kept for it.
-                condition.compiled_expression  # noqa: B018
-            elif isinstance(condition, Operator):
-                if condition.operator_name not in operators():
-                    return None
-    except Exception:
-        return None
-    return node
+    return _checked(definition)[0]
 
 
 def _conditions(node):
@@ -130,7 +220,15 @@ class Role(AccessControlledModel):
 
     @property
     def as_policy(self):
-        return policy_from_json(self.definition)
+        """The role's policy (:func:`checked_policy`). Raises ``ValueError``,
+        naming the role, for a definition the check rejects: exactly those whose
+        assignments a user's policy leaves out."""
+        node, error = _checked(self.definition)
+        if node is None:
+            raise ValueError(
+                f"Role {self.pk} has a definition that is not a valid policy: {error}"
+            ) from error
+        return node
 
     def to_cel(self):
         """The fields a CEL condition on a Role can read: ``rbac_context`` and

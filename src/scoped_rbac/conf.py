@@ -300,7 +300,13 @@ class Settings:
         for source in self.sources:
             value = source.get(setting_key, {})
             if isinstance(value, str):
-                value = import_string(value)
+                try:
+                    value = import_string(value)
+                except ImportError as exc:
+                    raise ImproperlyConfigured(
+                        f'SCOPED_RBAC["{setting_key}"] names {value!r}, which '
+                        f"cannot be imported: {exc}"
+                    ) from exc
             if callable(value):
                 value = value()
             result.update(value)
