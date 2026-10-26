@@ -140,9 +140,14 @@ def request_content(request) -> dict:
     The request's body as a mapping, as DRF's ``request.data`` gives it to
     ``IsAuthorized``: the JSON object of the body (the building blocks are
     JSON-first), ``{}`` when it is empty, not JSON or not a JSON object. A body
-    already read as a form (``request.POST``, which makes ``request.body``
-    unavailable) gives the form's fields.
+    whose ``Content-Length`` is 0 or missing (e.g. chunked) is ``{}`` whatever it
+    holds, as DRF reads no body then (and as :func:`request_json` reads it), so
+    the body authorized is the body validated. A body already read as a form
+    (``request.POST``, which makes ``request.body`` unavailable) gives the form's
+    fields.
     """
+    if _content_length(request) == 0:
+        return {}
     try:
         body = request.body
     except RawPostDataException:

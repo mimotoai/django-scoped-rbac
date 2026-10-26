@@ -973,3 +973,39 @@ def test_install_error_handlers_after_urls_were_read_raises():
 
     with pytest.raises(ImproperlyConfigured):
         install_error_handlers(late)
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_put_without_content_length_is_authorized_as_the_body_it_saves(
+    editor, front_end
+):
+    # A body without Content-Length (e.g. chunked) is no body to DRF, whose
+    # request.data (and so IsAuthorized) is then {}: ninja authorizes the same
+    # {} it would validate, not the raw content. The editor may PUT in "A"
+    # only, so {} (context "") is a 403 on both.
+    from django.test import RequestFactory
+    from django.urls import resolve
+
+    role = make_role({"n": 1}, "A")
+    path_ = f"{MOUNTS[front_end]}scoped-rbac/roles/{role.pk}/"
+    request = RequestFactory().put(
+        path_,
+        data=json.dumps({"rbac_context": "A", "definition": {"n": 2}}),
+        content_type="application/json",
+        headers=if_match(role),
+    )
+    del request.META["CONTENT_LENGTH"]
+    request.user = editor
+    request._dont_enforce_csrf_checks = True
+    match = resolve(path_)
+
+    response = match.func(request, *match.args, **match.kwargs)
+    if hasattr(response, "render"):
+        response.render()
+
+    assert response.status_code == 403, response.content
+    assert json.loads(response.content) == problems.problem(
+        403, code="permission_denied", detail=PERMISSION_DENIED
+    )
+    role.refresh_from_db()
+    assert role.definition == {"n": 1}
