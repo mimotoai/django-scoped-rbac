@@ -177,9 +177,12 @@ Queryset
    ``queryset``: a row it leaves out is a 404, identical to a missing one.
 
 ``contexts_from``, ``contexts_for``
-   ``contexts_from=`` takes the raw body (default: its ``rbac_context``, else ``""``)
-   and gives the contexts written to; ``contexts_for=`` takes an object and gives its
-   contexts (default ``access.object_contexts``).
+   ``contexts_from=`` takes the raw body and gives the contexts written to (default
+   ``access.body_contexts``: its ``rbac_context``, else ``""``, and its
+   ``rbac_contexts``; each value of a list must be allowed); ``contexts_for=`` takes
+   an object and gives its contexts (default ``access.object_contexts``). A list
+   among the contexts ``contexts_from`` gives is a group, allowed only if each of
+   its contexts is; the others are alternatives (any one allowed suffices).
 
 Error entity
    Problem details (``problems.problem_entity()``) are installed by
@@ -214,12 +217,13 @@ read, with the parser ``install_error_handlers`` sets:
 * a form (``application/x-www-form-urlencoded``, ``multipart/form-data``) is
   authorized by ``request.POST``, the fields ninja's ``Form`` parameters read,
   whatever its ``Content-Length`` (under ASGI Django builds ``request.POST`` from
-  the whole body). A field given more than once is authorized by its last value,
-  as a ``Form`` parameter that is not a list reads it; a ``Form`` field that is a
-  list reads every value, which ``request_content`` does not give: don't take the
-  contexts written to from a list field of a form, or check them yourself
-  (``save_checked`` re-checks the contexts written). A JSON body parameter in a
-  multipart form is a 415.
+  the whole body). A field given more than once is the list of every value, and
+  every value is authorized: the default ``contexts_from`` checks each context of
+  a repeated ``rbac_context`` (which a single-valued ``Form`` parameter reads one
+  value of) or of an ``rbac_contexts`` list, and a condition reads the field as
+  that list (so ``name == 'x'`` is false for ``name=x&name=x``). A single-valued
+  field is thus checked against a superset of what it reads (it may be denied
+  more, never allowed more). A JSON body parameter in a multipart form is a 415.
 
 Use ``save_checked`` too: it re-checks what was written.
 

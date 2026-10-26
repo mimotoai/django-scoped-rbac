@@ -233,6 +233,16 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
+* **Behaviour change (both front ends):** the contexts a PUT's or POST's body
+  writes to (``IsAuthorized.contexts_from`` without a serializer
+  ``contexts_from``, and the ninja ``default_contexts_from``) are
+  ``scoped_rbac.access.body_contexts(content)``: the body's ``rbac_context``
+  (else ``""``) and, new, its ``rbac_contexts``, every value of a list checked
+  (a group, which ``access.may_request`` allows only if each of its contexts is
+  allowed). A body with ``"rbac_contexts": ["A", "B"]`` from a user who may
+  write only in ``A`` was allowed and is now a 403. A ``contexts_from`` of your
+  own may return such a group (a list) too.
+
 * **Behaviour change (DRF):** ``AccessControlledModelViewSet`` parses bodies with
   ``scoped_rbac.rest.RbacJSONParser`` instead of DRF's ``JSONParser``. It refuses
   (400 ``parse_error``) a body that its declared ``charset`` and ``json.loads``
@@ -552,8 +562,9 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
   - ``request_content`` authorizes a form (urlencoded or multipart) by
     ``request.POST``, the fields ``Form`` parameters read, whatever its
-    ``Content-Length`` (a repeated field by its last value, as a ``Form``
-    parameter that is not a list reads it); any other body as
+    ``Content-Length``, a field given more than once as the list of every
+    value, each of which is authorized (see ``access.body_contexts`` under
+    **Changed**; a condition reads the list); any other body as
     ``request_json`` reads it: 400 ``parse_error`` for a body DRF cannot read,
     415 for another media type; ``{}`` only when DRF reads no body
     (``Content-Length`` 0 or missing) or for a JSON value that is not an

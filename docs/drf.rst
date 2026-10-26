@@ -176,7 +176,10 @@ Validators
 
 ``contexts_from``
    A classmethod of the serializer class, taking the request body: the contexts
-   written to, for the request-level check of POST and PUT.
+   written to, for the request-level check of POST and PUT (any one allowed
+   suffices; a list among them is a group, each of whose contexts must be
+   allowed). Without it, ``access.body_contexts``: the body's ``rbac_context``
+   (else ``""``) and ``rbac_contexts``, every value of a list checked.
 
 ``contexts_for``
    A method of the permission class, taking the object (default
