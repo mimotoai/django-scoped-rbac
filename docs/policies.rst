@@ -34,10 +34,10 @@ A *condition* is a CEL expression string, or an operator configuration such as
 as a *condition object*, ``{"condition": <condition>}``, which allows when the
 condition holds, whatever the remaining keys. A CEL string may also be written as
 it is as a list item's value, and three levels down in a settings default; an
-operator configuration, in a list two levels down (see the table below). An
-operator configuration written as it is anywhere else is not a condition: as a list
-item's value, for example, it is an invalid condition (see below), which raises
-when evaluated.
+operator configuration, in a list two levels down, and as the value of an item
+of that list (see the table below). An operator configuration written as it is
+anywhere else is not a condition: as a list item's value at the top, for example,
+it is an invalid condition (see below), which raises when evaluated.
 
 Where conditions go
 -------------------
@@ -47,8 +47,8 @@ different things at different levels, and a role definition and a settings defau
 (which has one more level above) differ. In particular, a condition object is read
 as one only at the top, as a list item's value, and two levels below the top.
 Anywhere else it is read as something else, without an error, except in a list two
-levels down, where it raises an error when the policy is read (see below the
-table):
+levels down, where an item that is neither a string nor an object raises an error
+when the policy is read (see below the table):
 
 .. list-table::
    :widths: 22 39 39
@@ -87,9 +87,14 @@ table):
        condition. A condition object, or any other value, is an invalid
        condition: evaluating it raises an error.
 
-Two levels down, a list item that is an object without ``"operator"`` (such as
-``{"<key>": <condition>}`` or a condition object) raises an error when the policy
-is read, e.g. the role ``{"http.GET": {"app.Thing": [{"condition": "a == 3"}]}}``.
+Two levels down, a list item that is an object without ``"operator"`` maps keys to
+their condition (a CEL string, a condition object or an operator configuration):
+in a settings default, resource types, e.g.
+``{"ctx": {"http.GET": ["app.Doc", {"app.Thing": "owner == 'me'"}]}}`` allows
+``app.Doc`` and, when ``owner == 'me'``, ``app.Thing``. In a role definition those
+keys are below the resource type, which no request reaches. (Before 0.11.1 such an
+item raised an error when the policy was read.) A list item two levels down that is
+neither a string nor an object raises an error when the policy is read.
 
 For example, the same grant, a condition on ``http.PUT`` of ``app.Thing``:
 

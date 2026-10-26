@@ -1101,18 +1101,32 @@ def _policy_from_resource_policy_dict(policy_dict):
 def _policy_from_resource_condition(resource_condition):
     """
     ```
-    ResourceCondition: { String::ResourceName: String::Expr | OperatorConfig }
+    ResourceCondition: { String::ResourceName: String::Expr | Condition | OperatorConfig }
+                     | OperatorConfig
     ```
+    An object with ``"operator"`` is an operator configuration (a condition);
+    any other object maps resource names (checked as every key is) to their
+    condition: a condition object, an operator configuration, or else an
+    expression (a CEL string; another value is an invalid condition, issue #17).
+    Anything else raises a ``PolicyJSONError`` that is also a
+    ``NotImplementedError``, as in 0.9.2.
     """
-    if isinstance(resource_condition, str):
-        return _dict(
-            {key: Expression(value) for key, value in resource_condition.items()}
-        )
-    elif isinstance(resource_condition, dict) and "operator" in resource_condition:
+
+    def as_condition(value):
+        if isinstance(value, dict) and "operator" in value:
+            return Operator(value)
+        if _is_condition_object(value):
+            return _policy_from_condition(value)
+        return Expression(value)
+
+    if isinstance(resource_condition, dict) and "operator" in resource_condition:
         return Operator(resource_condition)
+    if isinstance(resource_condition, dict):
+        return _dict(_parsed(resource_condition.items(), as_condition))
     raise _NotAResourceCondition(
-        "A resource list item must be a resource name or an operator "
-        f"configuration, not {_short(resource_condition)}"
+        "A resource list item must be a resource name, an object mapping resource "
+        f"names to conditions or an operator configuration, not "
+        f"{_short(resource_condition)}"
     )
 
 

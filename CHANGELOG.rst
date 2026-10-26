@@ -410,6 +410,14 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Fixed:**
 
+* The documented ``ResourceCondition`` form, an object in a list two levels down
+  mapping resource types to a condition (e.g. the settings default
+  ``{"ctx": {"http.GET": ["a", {"app.Thing": "owner == 'me'"}]}}``), could never
+  be parsed: ``_policy_from_resource_condition`` tested for a ``str`` and then
+  called ``.items()``, and an object without ``"operator"`` raised. It now grants
+  per the condition (a CEL string, a condition object or an operator
+  configuration); keys are checked as everywhere else.
+
 * A list with a grant conditional in every context (or in many objects'
   contexts) evaluated every candidate row and passed every allowed primary key
   in one ``pk__in`` query, a 500 past the database's limit on query parameters

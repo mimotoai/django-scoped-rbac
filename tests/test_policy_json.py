@@ -140,12 +140,44 @@ def test_other_keys_of_a_condition_object_are_ignored_unchecked(json_policy, pat
     assert node.conditions == (Expression("a == 1"),)
 
 
-def test_an_object_without_operator_in_a_list_two_levels_down_raises():
+def test_a_resource_condition_in_a_list_two_levels_down_grants_per_condition():
+    """The documented ``ResourceCondition: {ResourceName: Expr | OperatorConfig}``
+    (it raised before 0.11.1): in a settings default, the list of an action's
+    grant maps resource types to their condition."""
+    default = policy_from_json(
+        {
+            "ctx": {
+                "http.GET": [
+                    "a",
+                    {"app.Thing": "owner == 'me'"},
+                    {"app.Other": {"condition": "owner == 'me'", "message": "m"}},
+                    {"app.Op": {"operator": "istrue"}},
+                ]
+            }
+        }
+    )
+    policy = RootPolicy().add_policy(default)
+
+    def allows(resource_type, resource=None):
+        return policy.should_allow(
+            Permission("http.GET", resource_type), "ctx", resource
+        )
+
+    assert allows("a")
+    assert allows("app.Thing", {"owner": "me"})
+    assert not allows("app.Thing", {"owner": "you"})
+    assert allows("app.Other", {"owner": "me"})
+    assert not allows("app.Other", {"owner": "you"})
+    assert allows("app.Op", True)
+    assert not allows("app.Op", False)
+    assert not allows("app.Nothing", {"owner": "me"})
+
+
+def test_a_list_item_two_levels_down_that_is_no_object_still_raises():
     """As in 0.9.2 (issue #17): when the policy is read, not when evaluated."""
-    with pytest.raises(NotImplementedError):
-        policy_from_json({"G": {"T": [{"x": "a == 1"}]}})
-    with pytest.raises(NotImplementedError):
-        policy_from_json({"G": {"T": [{"condition": "a == 1"}]}})
+    for item in (5, None, [1]):
+        with pytest.raises(NotImplementedError):
+            policy_from_json({"G": {"T": [item]}})
 
 
 def test_the_wire_format_reads_a_tuple_in_a_condition_as_a_list():

@@ -39,8 +39,6 @@ SHAPE_ERRORS = [
     {"G": {"T": None}},
     {"G": {"T": [5]}},
     {"G": {"T": [None]}},
-    {"G": {"T": [{"x": "a == 1"}]}},
-    {"G": {"T": ["a", {"x": "y"}]}},
     {"a": {"b": [1, None]}},
     5,
     None,
@@ -53,12 +51,12 @@ def test_policy_json_that_is_not_a_policy_raises_value_or_type_error(definition)
         policy_from_json(definition)
 
 
-def test_an_object_without_operator_two_levels_down_is_still_not_implemented():
+def test_a_bad_list_item_two_levels_down_is_still_not_implemented():
     # As in 0.9.2 (issue #17), and now a ValueError too.
     with pytest.raises(NotImplementedError):
-        policy_from_json({"G": {"T": [{"x": "a == 1"}]}})
+        policy_from_json({"G": {"T": [5]}})
     with pytest.raises(ValueError):
-        policy_from_json({"G": {"T": [{"x": "a == 1"}]}})
+        policy_from_json({"G": {"T": [5]}})
 
 
 def unique_condition():
