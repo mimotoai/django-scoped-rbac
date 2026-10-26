@@ -14,8 +14,8 @@ import pytest
 from django.contrib.auth import authenticate
 from django.test import Client, override_settings
 from django.urls import include, path
-from ninja import NinjaAPI
-from ninja.security import HttpBasicAuth
+from ninja import NinjaAPI, Router
+from ninja.security import HttpBasicAuth, django_auth
 from rest_framework.authentication import BasicAuthentication
 from scrudful.ninja import ScrudfulRouter
 
@@ -49,10 +49,31 @@ api = NinjaAPI(
 api.add_router("examples/", worked_example.ninja_router())
 install_error_handlers(api)
 
+# Two routers on one path, each with its own auth: GET Basic, POST session.
+basic_get = Router()
+session_post = Router()
+
+
+@basic_get.get("/", auth=Basic())
+def twin_get(request):
+    return {"ok": True}
+
+
+@session_post.post("/", auth=django_auth)
+def twin_post(request):
+    return {"ok": True}
+
+
+twin_api = NinjaAPI(urls_namespace="www-authenticate-twin", docs_url=None)
+twin_api.add_router("examples/", basic_get)
+twin_api.add_router("examples/", session_post)
+install_error_handlers(twin_api)
+
 urlpatterns = [
     path("semantic/", include("scoped_rbac.semantic_urls")),
     path("drf/", include(drf_router.urls)),
     path("ninja/", api.urls),
+    path("twin/", twin_api.urls),
 ]
 
 
@@ -112,3 +133,13 @@ def test_basic_authentication_challenge_with_uniform_errors_off(monkeypatch):
             response = Client().get(f"/{mount}/examples/")
             assert response.status_code == 401, (mount, response.content)
             assert response["WWW-Authenticate"] == 'Basic realm="api"', mount
+
+
+def test_each_url_pattern_gets_its_own_operations_challenge():
+    # Two routers produce the same route: the pattern Django matched (the GET
+    # router's, Basic) decides the challenge, as DRF's Basic authenticator does.
+    drf = Client().get("/drf/examples/")
+    twin = Client().get("/twin/examples/")
+
+    assert twin.status_code == drf.status_code == 401, twin.content
+    assert twin["WWW-Authenticate"] == drf["WWW-Authenticate"] == 'Basic realm="api"'

@@ -871,52 +871,62 @@ def _wrap_view(api, callback, mark):
 DETAIL_MARK = "_scoped_rbac_detail_of"
 
 
-def _routes(api: NinjaAPI) -> dict[str, list]:
-    """route -> the operations of its path, for the paths of `api` (the routes
-    are computed as ninja computes them)."""
+def _pattern_operations(api: NinjaAPI, patterns) -> dict[int, list]:
+    """id(pattern) -> the operations of the path view it serves, for `api`'s URL
+    `patterns`. ninja makes one pattern per operation, router by router and path
+    by path (``BoundRouter.urls_paths``), each serving its own path view; two
+    routers may make the same route, so a pattern is matched to its operations
+    by that order, not by its route alone (the first such pattern is the one
+    Django resolves)."""
     from ninja.utils import normalize_path, replace_path_param_notation
 
-    routes = {}
+    expected = []
     for bound_router in api._get_bound_routers():
         prefix = replace_path_param_notation(bound_router.prefix)
         for path, path_view in bound_router.path_operations.items():
             route = "/".join(
                 part for part in (prefix, replace_path_param_notation(path)) if part
             )
-            routes[normalize_path(route).lstrip("/")] = list(path_view.operations)
-    return routes
+            route = normalize_path(route).lstrip("/")
+            operations = list(path_view.operations)
+            expected.extend((route, operations) for _ in operations)
+    found = {}
+    index = 0
+    for pattern in patterns:
+        if not isinstance(pattern, URLPattern) or index >= len(expected):
+            continue
+        route, operations = expected[index]
+        if str(pattern.pattern) == route:
+            found[id(pattern)] = operations
+            index += 1
+    return found
 
 
-def _detail_routes(api: NinjaAPI) -> dict[str, str]:
-    """route -> IRI, for the paths of `api` with an operation marked
-    :data:`DETAIL_MARK`."""
-    routes = {}
-    for route, operations in _routes(api).items():
-        marks = {
-            getattr(operation.view_func, DETAIL_MARK, None) for operation in operations
-        } - {None}
-        if len(marks) == 1:
-            routes[route] = marks.pop()
-    return routes
+def _detail_mark(operations) -> str | None:
+    """The IRI of the :data:`DETAIL_MARK` of `operations`, if they carry one."""
+    marks = {
+        getattr(operation.view_func, DETAIL_MARK, None) for operation in operations
+    } - {None}
+    return marks.pop() if len(marks) == 1 else None
 
 
 def mark_detail_routes(api: NinjaAPI, patterns) -> None:
     """Wrap the views of `patterns` (`api`'s URL patterns), marking those of
-    its detail routes with their resource type IRI, and each with its
+    its detail routes with their resource type IRI, and each with its own
     operations' auth objects by method (for a 401's challenge)."""
-    routes = _routes(api)
-    details = _detail_routes(api)
+    operations_of = _pattern_operations(api, patterns)
     for pattern in patterns:
         if isinstance(pattern, URLPattern):
-            route = str(pattern.pattern)
-            mark = details.get(route)
-            pattern.callback = _wrap_view(api, pattern.callback, mark)
+            operations = operations_of.get(id(pattern), ())
+            pattern.callback = _wrap_view(
+                api, pattern.callback, _detail_mark(operations)
+            )
             setattr(
                 pattern.callback,
                 _AUTH_ATTR,
                 {
                     method: list(operation.auth_callbacks)
-                    for operation in routes.get(route, ())
+                    for operation in operations
                     for method in operation.methods
                 },
             )
