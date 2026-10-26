@@ -210,7 +210,13 @@ operation decorator:
 
 A bad ``page`` is then answered with the 401, 403 or ``conditional_list_too_large``
 the check raises, if it raises one (``install_error_handlers`` runs the check before
-answering the parameter error).
+answering the parameter error). Every list operation of your own must use it (until
+scrudful's ``scrudful_list`` offers a hook that runs before the parameters are
+validated). The check runs at most once a request: once ``authorized_list`` has run
+in the handler, a later validation error does not run it again. Miswiring is loud: a
+request to such an operation raises ``ImproperlyConfigured`` when the API serving it
+has no ``install_error_handlers``, or a ``ValidationError`` handler of its own added
+after it.
 
 Resolving the user
 ==================
@@ -241,8 +247,14 @@ Consequences:
   ("CSRF check Failed"): use it on a route, and its message is the one sent.
 
 Unauthenticated denials are 401 ``not_authenticated``, as on DRF. ``WWW-Authenticate``
-is sent only when the authentication class supplies one: with Django session
-authentication there is none, and the response is a 401 without a challenge.
+is the challenge of the operation's first auth object, as DRF sends its first
+authenticator's: the object's ``www_authenticate`` attribute (a ``str``) if it has
+one, else ``Basic realm="api"`` for an ``HttpBasicAuth`` (DRF's
+``BasicAuthentication`` default), else none (``scoped_rbac.ninja.auth_challenge``).
+With Django session authentication (no auth object, or ``django_auth``) there is
+none, and the response is a 401 without a challenge, as on DRF. Give an auth object
+the ``www_authenticate`` of your DRF authenticator (e.g. ``'Token'`` for DRF's
+``TokenAuthentication``) to send the same challenge.
 
 Errors
 ======

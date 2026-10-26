@@ -140,9 +140,11 @@ Statuses of authorization
      - Answer
    * - Anonymous or unauthenticated, and the method is not granted
      - 401 ``not_authenticated``. ``WWW-Authenticate`` is sent only when the
-       authentication class supplies a challenge: DRF's session authentication has
+       authentication supplies a challenge: DRF's session authentication has
        none, so the response is 401 without one (DRF alone would answer 403 here); a
-       token API sends its scheme's challenge.
+       token API sends its scheme's challenge. On ninja it is the challenge of the
+       operation's first auth object (HTTP Basic: ``Basic realm="api"``, as DRF's
+       ``BasicAuthentication``; another: its ``www_authenticate``).
    * - The user has the method nowhere
      - 403 ``permission_denied``, before any lookup.
    * - The object is missing, or the user may not read it

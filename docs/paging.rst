@@ -78,5 +78,9 @@ Query parameters
 
 A bad ``page`` or ``page_size`` is a 400 problem (``application/problem+json``) whose
 ``errors`` member has the canonical code ``invalid``, ``min_value`` or ``max_value``
-under the parameter's name. Page counts and ``count`` are correct for conditional
+under the parameter's name. Both front ends read them as pydantic's (lax) ints from
+a string: surrounding whitespace, a sign, leading zeros, single underscores between
+digits and a fraction of zeros are accepted (``" 2"``, ``"1_0"``, ``"1.0"``); other
+spellings (``"1.5"``, ``"1e0"``, non-ASCII digits such as ``"٣"``) are ``invalid``.
+The request-level authorization and the conditional-list limit come first. Page counts and ``count`` are correct for conditional
 grants too: the list is filtered in one queryset before it is paginated.

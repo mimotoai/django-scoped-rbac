@@ -410,6 +410,27 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Fixed:**
 
+* ``page`` and ``page_size`` are read alike by both front ends: DRF's
+  ``RbacPagination`` used ``int()`` (``"1.0"`` was a 400 on DRF and page 1 on
+  ninja, ``"٣"`` page 3 on DRF and a 400 on ninja); it now reads them as pydantic's
+  lax ints, which ninja's parameters are.
+
+* ninja's 401s now send the ``WWW-Authenticate`` challenge DRF sends for the same
+  configuration: the operation's first auth object's ``www_authenticate``, or
+  ``Basic realm="api"`` for ``HttpBasicAuth`` (``scoped_rbac.ninja.auth_challenge``);
+  none with session authentication, as before.
+
+* A ``SCOPED_RBAC["CEL_FUNCTIONS"]`` entry that cannot be registered (not
+  callable, no signature) or an ``OPERATORS`` value that is not a mapping made
+  every role with a condition grant nothing and every write of one a 400; it is
+  now ``ImproperlyConfigured``. ``SCOPED_RBAC`` changes (``override_settings``)
+  are now picked up: the resolved settings are reset. ``scoped_rbac.E003`` also
+  reports settings that cannot be imported.
+
+* ``authorize_before_parameters`` runs its check at most once a request, and a
+  request to an operation using it raises ``ImproperlyConfigured`` when the API
+  lacks ``install_error_handlers`` (it did nothing).
+
 * The documented ``ResourceCondition`` form, an object in a list two levels down
   mapping resource types to a condition (e.g. the settings default
   ``{"ctx": {"http.GET": ["a", {"app.Thing": "owner == 'me'"}]}}``), could never
