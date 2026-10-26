@@ -236,12 +236,24 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * **Behaviour change (both front ends):** the contexts a PUT's or POST's body
   writes to (``IsAuthorized.contexts_from`` without a serializer
   ``contexts_from``, and the ninja ``default_contexts_from``) are
-  ``scoped_rbac.access.body_contexts(content)``: the body's ``rbac_context``
-  (else ``""``) and, new, its ``rbac_contexts``, every value of a list checked
-  (a group, which ``access.may_request`` allows only if each of its contexts is
-  allowed). A body with ``"rbac_contexts": ["A", "B"]`` from a user who may
-  write only in ``A`` was allowed and is now a 403. A ``contexts_from`` of your
-  own may return such a group (a list) too.
+  ``scoped_rbac.access.body_contexts(content)``, one group that
+  ``access.may_request`` allows only if each of its contexts is allowed: the
+  body's ``rbac_context``, the column written (``""`` when the body has none;
+  each value of a list), plus, new, every value of its ``rbac_contexts``, which
+  never replaces the default ``""``. A body with ``"rbac_contexts": ["A",
+  "B"]`` from a user who may write only in ``A`` was allowed and is now a 403,
+  and so is ``{"name": "x", "rbac_contexts": ["A"]}`` without a grant in
+  ``""``. Separate contexts a ``contexts_from`` of your own returns are still
+  alternatives (any one allowed suffices); it may return a group (a list) too.
+
+* **Behaviour change (both front ends):** a create is checked after the save
+  too, as an update is: the method must be allowed in the created object's
+  ``rbac_context`` (with the object as the resource), whatever the body named
+  (e.g. a context its ``save()`` derives), else 403 and the create is rolled
+  back (``access.SaveCheck(recheck_created=...)``,
+  ``AccessControlledModelViewSet.check_created_permissions``, ninja's
+  ``save_checked``). A model without an ``rbac_context`` column is not
+  re-checked.
 
 * **Behaviour change (DRF):** ``AccessControlledModelViewSet`` parses bodies with
   ``scoped_rbac.rest.RbacJSONParser`` instead of DRF's ``JSONParser``. It refuses
