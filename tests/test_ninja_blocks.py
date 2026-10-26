@@ -25,6 +25,7 @@ from scoped_rbac.ninja import (
     request_content,
     resolve_user,
     save_checked,
+    validation_error,
 )
 from scoped_rbac.policy import Permission
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
@@ -175,7 +176,46 @@ api = NinjaAPI(urls_namespace="test-ninja-blocks", default_router=ScrudfulRouter
 api.add_router("/", router)
 install_error_handlers(api)
 
-urlpatterns = [path("blocks/", api.urls)]
+
+@decorate_view(authorize_before_parameters(checked_rows))
+@router.api_operation(
+    ["GET", "HEAD"], "/checked/examples-then-invalid", response=list[ExampleOut]
+)
+@scrudful_list(href_func=href, error=ERROR)
+def list_then_invalid(request):
+    checked_rows(request)
+    raise validation_error(body_code="invalid")
+
+
+def checked_first_router():
+    """A router with one list operation using authorize_before_parameters."""
+    own = ScrudfulRouter()
+
+    @decorate_view(authorize_before_parameters(checked_rows))
+    @own.api_operation(["GET", "HEAD"], "/examples", response=list[ExampleOut])
+    @scrudful_list(href_func=href, error=ERROR)
+    def own_list(request):
+        return checked_rows(request)
+
+    return own
+
+
+# Miswired: no install_error_handlers; another ValidationError handler after it.
+bare_api = NinjaAPI(urls_namespace="test-ninja-blocks-bare")
+bare_api.add_router("/", checked_first_router())
+overridden_api = NinjaAPI(urls_namespace="test-ninja-blocks-overridden")
+overridden_api.add_router("/", checked_first_router())
+install_error_handlers(overridden_api)
+overridden_api.add_exception_handler(
+    NinjaValidationError,
+    lambda request, exc: overridden_api.create_response(request, {}, status=422),
+)
+
+urlpatterns = [
+    path("blocks/", api.urls),
+    path("bare/", bare_api.urls),
+    path("overridden/", overridden_api.urls),
+]
 
 
 # Helpers
@@ -886,3 +926,30 @@ def test_authorize_before_parameters_needs_a_synchronous_operation():
 
     with pytest.raises(ImproperlyConfigured):
         authorize_before_parameters(checked_rows)(run)
+
+
+def test_authorize_before_parameters_checks_once(user, monkeypatch):
+    # The handler's own list check counts: a validation error it raises later
+    # is not answered after another check.
+    grant(user, {"http.GET": [EXAMPLE_LIST]}, "A")
+    calls = []
+    authorized = access.authorized_list
+
+    def counting(*args, **kwargs):
+        calls.append(args)
+        return authorized(*args, **kwargs)
+
+    monkeypatch.setattr(access, "authorized_list", counting)
+
+    response = client(user).get("/blocks/checked/examples-then-invalid")
+
+    assert response.status_code == 400, response.content
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("mount", ["bare", "overridden"])
+def test_authorize_before_parameters_fails_loudly_when_miswired(user, mount):
+    from django.core.exceptions import ImproperlyConfigured
+
+    with pytest.raises(ImproperlyConfigured, match="install_error_handlers"):
+        client(user).get(f"/{mount}/examples?page=x")

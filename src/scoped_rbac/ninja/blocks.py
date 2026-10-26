@@ -317,6 +317,9 @@ def authorized_list(request, queryset: QuerySet, iri: str) -> QuerySet:
     ``"<iri>/list"`` permission, per object), after the request-level check
     (403 without the permission anywhere): :func:`access.authorized_list`."""
     resolve_user(request)
+    # The list's check is made: a validation error raised after it (by the
+    # handler) is not answered after another (authorize_before_parameters).
+    setattr(request, _CHECK_FIRST_ATTR, None)
     return access.authorized_list(
         request, queryset, _permission(request, f"{iri}/list")
     )
@@ -350,8 +353,11 @@ def authorize_before_parameters(check: Callable[[Any], Any]) -> Callable:
             return rows(request)
 
     It needs :func:`install_error_handlers` (which runs `check` when answering
-    the parameter error) and a synchronous operation. Authentication (the API's
-    ``auth=``) still comes first, as in DRF.
+    the parameter error), with no ``ValidationError`` handler of your own added
+    after it: a request to an API without it raises ``ImproperlyConfigured``. It
+    needs a synchronous operation. Authentication (the API's ``auth=``) still
+    comes first, as in DRF. Once :func:`authorized_list` has run for the request
+    (in the handler), a later validation error does not run `check` again.
     """
 
     def decorator(run):
@@ -363,12 +369,19 @@ def authorize_before_parameters(check: Callable[[Any], Any]) -> Callable:
 
         @functools.wraps(run)
         def checked_first(request, *args, **kwargs):
+            _check_wiring(request)
             setattr(request, _CHECK_FIRST_ATTR, check)
             return run(request, *args, **kwargs)
 
         return checked_first
 
     return decorator
+
+
+#: The attribute marking a ``ValidationError`` handler as :func:`_checks_first`'s,
+#: and the one naming the API on its URL patterns' views.
+_CHECKS_FIRST_MARK = "_scoped_rbac_checks_first"
+_API_ATTR = "_scoped_rbac_api"
 
 
 def _checks_first(api, handler):
@@ -385,7 +398,28 @@ def _checks_first(api, handler):
                 return api.on_exception(request, error)
         return handler(request, exc)
 
+    setattr(validation_error, _CHECKS_FIRST_MARK, True)
     return validation_error
+
+
+def _check_wiring(request) -> None:
+    """Raise ``ImproperlyConfigured`` unless the API serving `request` answers
+    its ``ValidationError`` with :func:`install_error_handlers`' handler (else
+    :func:`authorize_before_parameters` would silently do nothing). A request
+    that was not routed (no ``resolver_match``) is not checked."""
+    match = getattr(request, "resolver_match", None)
+    if match is None:
+        return
+    api = getattr(match.func, _API_ATTR, None)
+    handlers = getattr(api, "_exception_handlers", {})
+    if not getattr(
+        handlers.get(ninja_errors.ValidationError), _CHECKS_FIRST_MARK, False
+    ):
+        raise ImproperlyConfigured(
+            "authorize_before_parameters needs install_error_handlers(api) on the "
+            "API serving the operation, with no ValidationError handler added "
+            "after it"
+        )
 
 
 def authorize_write(
@@ -767,6 +801,7 @@ def _wrap_view(api, callback, mark):
                 return as_drf(request, callback(request, *args, **kwargs))
 
         setattr(view, _URLS_WRAPPED, True)
+        setattr(view, _API_ATTR, api)
     if mark is not None:
         setattr(view, DETAIL_MARK, mark)
     return view
