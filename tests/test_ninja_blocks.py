@@ -10,12 +10,14 @@ from django.http import Http404
 from django.test import Client, RequestFactory
 from django.urls import path
 from ninja import Field, NinjaAPI, Query, Schema, Status
+from ninja.decorators import decorate_view
 from ninja.errors import AuthenticationError, HttpError
 from ninja.errors import ValidationError as NinjaValidationError
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from scoped_rbac import access, conf, problems
 from scoped_rbac.ninja import (
+    authorize_before_parameters,
     authorize_write,
     authorized_list,
     install_error_handlers,
@@ -82,6 +84,19 @@ router = ScrudfulRouter()
 )
 def list_examples(request):
     return authorized_list(request, examples(), EXAMPLE)
+
+
+def checked_rows(request):
+    return authorized_list(request, examples(), EXAMPLE)
+
+
+@decorate_view(authorize_before_parameters(checked_rows))
+@router.api_operation(["GET", "HEAD"], "/checked/examples", response=list[ExampleOut])
+@scrudful_list(
+    href_func=href, error=ERROR, error_body_func=problems.conditional_problem
+)
+def list_examples_checked_first(request):
+    return checked_rows(request)
 
 
 @router.post("/examples", response={201: ExampleOut})
@@ -828,3 +843,46 @@ def test_an_error_handler_denial_without_a_user_is_401(monkeypatch, uniform):
         assert_problem(response, 401, "not_authenticated", "Unauthorized")
     else:
         assert json.loads(response.content) == {"detail": "Unauthorized"}
+
+
+def test_authorize_before_parameters_decides_the_check_first(user, monkeypatch):
+    # Without it, ninja answers a bad page before the list's request-level
+    # check; with it, in DRF's order: 401 / 403, the conditional-list limit,
+    # then the page parameters.
+    anonymous = client().get("/blocks/checked/examples?page=x")
+    assert_problem(anonymous, 401, "not_authenticated")
+    assert client().get("/blocks/examples?page=x").status_code == 400
+    forbidden = client(user).get("/blocks/checked/examples?page_size=0")
+    assert_problem(forbidden, 403, "permission_denied")
+
+    sources = conf.scoped_rbac_settings().sources
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([*sources, {"CONDITIONAL_LIST_MAX_ROWS": 1}]),
+    )
+    grant(user, {"http.GET": {EXAMPLE_LIST: {"condition": "name != ''"}}}, "A")
+    make("a")
+    make("b")
+    too_large = client(user).get("/blocks/checked/examples?page=x")
+    assert_problem(too_large, 400, "conditional_list_too_large")
+
+    make("c", "Z")  # not a candidate
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([*sources, {"CONDITIONAL_LIST_MAX_ROWS": 2}]),
+    )
+    bad_page = client(user).get("/blocks/checked/examples?page=x")
+    body = assert_problem(bad_page, 400, "invalid")
+    assert set(body["errors"]) == {"page"}
+
+
+def test_authorize_before_parameters_needs_a_synchronous_operation():
+    from django.core.exceptions import ImproperlyConfigured
+
+    async def run(request):
+        return None
+
+    with pytest.raises(ImproperlyConfigured):
+        authorize_before_parameters(checked_rows)(run)

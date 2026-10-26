@@ -263,3 +263,14 @@ def test_uniform_errors_off_conditional_list_too_large(mounts, user, monkeypatch
                 "configured limit; narrow it or ask for an unconditional grant."
             )
         }
+
+
+def test_uniform_errors_off_checks_a_list_before_its_page_parameters(mounts, user):
+    # ninja's native 422 for a bad page comes after the request-level check,
+    # as DRF's 400 does: the anonymous user gets 401 from both.
+    mounts(False)
+
+    for front_end in ("drf", "ninja"):
+        exchange = call(front_end, None, "GET", f"{ITEMS}?page=x")
+
+        assert exchange.status == 401, (front_end, exchange)

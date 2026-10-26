@@ -515,6 +515,27 @@ for r in RESOURCES:
     )
     case(f"{r.name}-list-anonymous", world(), "GET", lst, who="anonymous")
     case(f"{r.name}-list-no-grant", world(A=everywhere("http.PUT")), "GET", lst)
+    # The request-level check comes before the page parameters, as in DRF.
+    for query in ("page=x", "page_size=0"):
+        case(
+            f"{r.name}-list-anonymous-bad-{query}",
+            world(),
+            "GET",
+            f"{lst}?{query}",
+            who="anonymous",
+        )
+        case(
+            f"{r.name}-list-no-grant-bad-{query}",
+            world(A=everywhere("http.PUT")),
+            "GET",
+            f"{lst}?{query}",
+        )
+        case(
+            f"{r.name}-list-head-no-grant-bad-{query}",
+            world(A=everywhere("http.PUT")),
+            "HEAD",
+            f"{lst}?{query}",
+        )
 
 # A conditional list grant, with pagination (plan 3 review focus 4).
 
@@ -565,6 +586,15 @@ for max_rows, label in ((13, "at-limit"), (12, "over-limit")):
         EXAMPLES,
         settings={"CONDITIONAL_LIST_MAX_ROWS": max_rows},
     )
+    # The limit comes before the page parameters, as in DRF.
+    for query in ("page=x", "page_size=0", "page=1&page_size=1001"):
+        case(
+            f"conditional-list-{label}-bad-{query}",
+            _conditional_list,
+            "GET",
+            f"{EXAMPLES}?{query}",
+            settings={"CONDITIONAL_LIST_MAX_ROWS": max_rows},
+        )
 
 
 def _conditional_anywhere_list(user):

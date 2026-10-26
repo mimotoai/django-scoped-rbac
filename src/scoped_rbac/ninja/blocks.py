@@ -54,6 +54,7 @@ __all__ = [
     "rbac_load",
     "authorized_list",
     "authorize_write",
+    "authorize_before_parameters",
     "save_checked",
     "install_error_handlers",
     "SCOPED_RBAC_ERROR",
@@ -321,6 +322,72 @@ def authorized_list(request, queryset: QuerySet, iri: str) -> QuerySet:
     )
 
 
+_CHECK_FIRST_ATTR = "_scoped_rbac_check_first"
+
+
+def authorize_before_parameters(check: Callable[[Any], Any]) -> Callable:
+    """
+    A run decorator, for ``ninja.decorators.decorate_view``, that makes an
+    operation answer in the DRF front end's order of checks: `check` (called as
+    ``check(request)``, e.g. a list's ``authorized_list``) is decided before an
+    error in the operation's query or path parameters (such as
+    ``scrudful_list``'s ``page`` and ``page_size``), which ninja validates
+    before the handler runs. A parameter error is then answered with the
+    ``AccessError`` `check` raises (401, 403, or 400
+    ``conditional_list_too_large``), if it raises one. ``crud_router``'s list
+    uses it; an adopter's own list operation should too, placed above the
+    operation decorator::
+
+        from ninja.decorators import decorate_view
+
+        def rows(request):
+            return authorized_list(request, Project.objects.order_by("pk"), IRI)
+
+        @decorate_view(authorize_before_parameters(rows))
+        @router.api_operation(["GET", "HEAD"], "/", response=list[ProjectOut])
+        @scrudful_list(...)
+        def list_projects(request):
+            return rows(request)
+
+    It needs :func:`install_error_handlers` (which runs `check` when answering
+    the parameter error) and a synchronous operation. Authentication (the API's
+    ``auth=``) still comes first, as in DRF.
+    """
+
+    def decorator(run):
+        if inspect.iscoroutinefunction(run):
+            raise ImproperlyConfigured(
+                "authorize_before_parameters needs a synchronous operation (the "
+                "building blocks are synchronous)"
+            )
+
+        @functools.wraps(run)
+        def checked_first(request, *args, **kwargs):
+            setattr(request, _CHECK_FIRST_ATTR, check)
+            return run(request, *args, **kwargs)
+
+        return checked_first
+
+    return decorator
+
+
+def _checks_first(api, handler):
+    """`handler` of `api`'s ``ValidationError``, answering first the
+    ``AccessError`` of a pending :func:`authorize_before_parameters` check."""
+
+    def validation_error(request, exc):
+        check = getattr(request, _CHECK_FIRST_ATTR, None)
+        if check is not None:
+            setattr(request, _CHECK_FIRST_ATTR, None)
+            try:
+                check(request)
+            except access.AccessError as error:
+                return api.on_exception(request, error)
+        return handler(request, exc)
+
+    return validation_error
+
+
 def authorize_write(
     request, iri: str, contexts: Sequence[str], resource: Any = None
 ) -> None:
@@ -528,6 +595,11 @@ def install_error_handlers(api: NinjaAPI) -> None:
     _wrap_url_patterns(api)
     if not problems.uniform_errors("ninja"):
         api.add_exception_handler(access.AccessError, _native_access_error(api))
+        native = api._exception_handlers.get(ninja_errors.ValidationError)
+        if native is not None:
+            api.add_exception_handler(
+                ninja_errors.ValidationError, _checks_first(api, native)
+            )
         return
 
     def respond(request, status, body):
@@ -572,7 +644,9 @@ def install_error_handlers(api: NinjaAPI) -> None:
         return respond(request, 404, problems.error_problem(404, detail=detail))
 
     api.add_exception_handler(access.AccessError, access_error)
-    api.add_exception_handler(ninja_errors.ValidationError, validation_error)
+    api.add_exception_handler(
+        ninja_errors.ValidationError, _checks_first(api, validation_error)
+    )
     api.add_exception_handler(ninja_errors.AuthenticationError, authentication_error)
     api.add_exception_handler(ninja_errors.HttpError, http_error)
     api.add_exception_handler(Http404, not_found)
