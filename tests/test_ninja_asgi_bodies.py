@@ -13,8 +13,10 @@ import pytest
 from asgiref.sync import async_to_sync, iscoroutinefunction
 from django.core.exceptions import ImproperlyConfigured
 from django.core.handlers.asgi import ASGIRequest
+from django.test.client import BOUNDARY, MULTIPART_CONTENT, encode_multipart
 from django.urls import resolve
 from ninja import NinjaAPI
+from ninja.compatibility.files import fix_request_files_middleware
 from ninja.parser import Parser
 
 from scoped_rbac.ninja import install_error_handlers
@@ -35,15 +37,18 @@ def item(user):
     return ExampleAccessControlledModel.objects.create(name="a", rbac_context="")
 
 
-def asgi_put(user, path, body, content_length):
+def asgi_put(
+    user, path, body, content_length, content_type="application/json", method="PUT"
+):
     """Call the view `path` resolves to with an ``ASGIRequest`` built as
-    Django's ``ASGIHandler`` builds it."""
-    headers = [(b"content-type", b"application/json")]
+    Django's ``ASGIHandler`` builds it, through ninja's
+    ``fix_request_files_middleware`` (which gives a PUT its form fields)."""
+    headers = [(b"content-type", content_type.encode())]
     if content_length is not None:
         headers.append((b"content-length", str(content_length).encode()))
     scope = {
         "type": "http",
-        "method": "PUT",
+        "method": method,
         "path": path,
         "query_string": b"",
         "headers": headers,
@@ -55,8 +60,14 @@ def asgi_put(user, path, body, content_length):
     match = resolve(path, urlconf=routes.__name__)
     view = match.func
     if iscoroutinefunction(view):
-        return async_to_sync(view)(request, *match.args, **match.kwargs)
-    return view(request, *match.args, **match.kwargs)
+
+        async def call(request):
+            return await view(request, *match.args, **match.kwargs)
+
+        return async_to_sync(fix_request_files_middleware(call))(request)
+    return fix_request_files_middleware(
+        lambda request: view(request, *match.args, **match.kwargs)
+    )(request)
 
 
 @pytest.mark.parametrize("route", ["plain", "async", "saved"])
@@ -100,3 +111,57 @@ def test_install_error_handlers_sets_the_parser_once():
 
     assert api.parser is parser
     assert type(parser) is not Parser
+
+
+FORM_INTO_B = {"rbac_context": "B", "name": "x"}
+FORMS = {
+    "urlencoded": (
+        b"rbac_context=B&name=x",
+        "application/x-www-form-urlencoded",
+    ),
+    "multipart": (encode_multipart(BOUNDARY, FORM_INTO_B), MULTIPART_CONTENT),
+}
+
+
+@pytest.mark.parametrize("form", list(FORMS))
+@pytest.mark.parametrize("route", ["form", "form-async"])
+@pytest.mark.parametrize(
+    "content_length", [None, 0, "length"], ids=["missing", "zero", "length"]
+)
+def test_form_fields_are_checked_whatever_the_content_length(
+    user, item, form, route, content_length
+):
+    # The fields authorized are the fields ninja's Form parameters read
+    # (request.POST), whatever the body's Content-Length says.
+    body, content_type = FORMS[form]
+    length = len(body) if content_length == "length" else content_length
+
+    response = asgi_put(user, f"/ninja/{route}/{item.pk}/", body, length, content_type)
+
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("", "a")
+    assert response.status_code in (400, 403), response.content
+    if response.status_code == 400:
+        # No fields read (Django's multipart parser reads none for a
+        # Content-Length of 0): none authorized either.
+        assert json.loads(response.content)["code"] == "invalid"
+
+
+@pytest.mark.parametrize("form", list(FORMS))
+@pytest.mark.parametrize("route", ["form", "form-async"])
+@pytest.mark.parametrize(
+    "content_length", [None, 0, "length"], ids=["missing", "zero", "length"]
+)
+def test_a_created_forms_fields_are_checked_whatever_the_content_length(
+    user, item, form, route, content_length
+):
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    body, content_type = FORMS[form]
+    length = len(body) if content_length == "length" else content_length
+
+    response = asgi_put(
+        user, f"/ninja/{route}/", body, length, content_type, method="POST"
+    )
+
+    assert response.status_code in (400, 403), response.content
+    assert not ExampleAccessControlledModel.objects.filter(rbac_context="B").exists()

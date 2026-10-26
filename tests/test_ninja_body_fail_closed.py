@@ -14,12 +14,19 @@ import pytest
 from django.http import HttpResponse
 from django.test import Client
 from django.urls import path
-from ninja import File, Form, NinjaAPI, UploadedFile
+from ninja import File, Form, NinjaAPI, Status, UploadedFile
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from scrudful.ninja import ScrudfulRouter, scrudful
 
-from scoped_rbac.ninja import install_error_handlers, rbac_load, save_checked
+from scoped_rbac.ninja import (
+    authorize_write,
+    default_contexts_from,
+    install_error_handlers,
+    rbac_load,
+    request_content,
+    save_checked,
+)
 
 from .helpers import EXAMPLE, grant
 from .models import ExampleAccessControlledModel
@@ -64,6 +71,32 @@ def put_saved(request, pk: str, payload: ExampleIn, obj):
 @scrudful(load=load)
 def put_form(request, pk: str, payload: Form[ExampleIn], obj):
     return _write(obj, payload)
+
+
+@router.put("/form-async/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+async def put_form_async(request, pk: str, payload: Form[ExampleIn], obj):
+    from asgiref.sync import sync_to_async
+
+    return await sync_to_async(_write)(obj, payload)
+
+
+def _create_from_form(request, payload):
+    body = request_content(request)
+    authorize_write(request, EXAMPLE, default_contexts_from(body), body)
+    return ExampleAccessControlledModel.objects.create(**payload.model_dump())
+
+
+@router.post("/form/", response={201: ExampleOut})
+def post_form(request, payload: Form[ExampleIn]):
+    return Status(201, _create_from_form(request, payload))
+
+
+@router.post("/form-async/", response={201: ExampleOut})
+async def post_form_async(request, payload: Form[ExampleIn]):
+    from asgiref.sync import sync_to_async
+
+    return Status(201, await sync_to_async(_create_from_form)(request, payload))
 
 
 @router.post("/upload/")
@@ -232,3 +265,21 @@ def test_form_and_file_parameters_are_read_as_by_ninja(user):
 
     assert response.status_code == 200, response.content
     assert response.json() == {"name": "n", "size": 3}
+
+
+@pytest.mark.parametrize("route", ["form", "form-async"])
+@pytest.mark.parametrize("context, status", [("B", 403), ("", 201)])
+def test_a_created_form_is_checked_in_its_fields(user, route, context, status):
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    client = Client()
+    client.force_login(user)
+
+    response = client.post(
+        f"/ninja/{route}/",
+        f"rbac_context={context}&name=x",
+        content_type="application/x-www-form-urlencoded",
+    )
+
+    assert response.status_code == status, response.content
+    created = ExampleAccessControlledModel.objects.filter(name="x")
+    assert [row.rbac_context for row in created] == ([""] if status == 201 else [])

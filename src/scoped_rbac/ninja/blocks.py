@@ -149,12 +149,15 @@ def request_content(request) -> dict:
     The request's body as a mapping, as DRF's ``request.data`` gives it to
     ``IsAuthorized``, so that the body authorized is the body validated:
 
-    - ``{}`` for an empty body, or one whose ``Content-Length`` is 0 or missing
-      (e.g. chunked), whatever it holds, as DRF reads no body then;
     - a form (``application/x-www-form-urlencoded``, ``multipart/form-data``)
       or a body already read as one (``request.POST``, which makes
-      ``request.body`` unavailable): the form's fields, as ninja's ``Form``
-      parameters read them;
+      ``request.body`` unavailable): the form's fields, ``request.POST``, as
+      ninja's ``Form`` parameters read them, whatever its ``Content-Length``
+      (a field given more than once: its last value, as a ``Form`` parameter
+      that is not a list reads it);
+    - ``{}`` for any other empty body, or one whose ``Content-Length`` is 0 or
+      missing (e.g. chunked), whatever it holds, as DRF reads no body then (and
+      as :class:`RbacBodyParser` gives a typed body parameter);
     - otherwise the body as :func:`request_json` reads it: ``HttpError(415)``
       for another media type than JSON, ``HttpError(400)`` (``parse_error``)
       for a body DRF cannot read or that ninja's parser would read otherwise
@@ -162,6 +165,11 @@ def request_content(request) -> dict:
       ``{}`` for a body that has content; a JSON value that is not an object
       is ``{}`` (no fields: a condition on them fails closed).
     """
+    if getattr(request, "content_type", None) in _FORM_MEDIA_TYPES:
+        # Whatever Content-Length says: ninja's Form parameters read
+        # request.POST, which Django builds from the body it read (under ASGI,
+        # the whole body, with or without a Content-Length).
+        return request.POST.dict()
     if _content_length(request) == 0:
         return {}
     try:
@@ -170,8 +178,6 @@ def request_content(request) -> dict:
         return request.POST.dict()
     if not body:
         return {}
-    if getattr(request, "content_type", None) in _FORM_MEDIA_TYPES:
-        return request.POST.dict()
     content = request_json(request)
     return content if isinstance(content, dict) else {}
 
