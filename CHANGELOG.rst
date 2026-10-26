@@ -547,12 +547,17 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   read the body: one with a byte-order mark, UTF-16, ``NaN``, a JSON part of a
   multipart form, or, under ASGI, a body sent without ``Content-Length``
   (chunked) or with ``Content-Length: 0``, which Django's ``ASGIRequest`` reads
-  anyway. Now:
+  anyway (a JSON body, or a urlencoded form, whose ``request.POST`` ninja's
+  ``Form`` parameters read). Now:
 
-  - ``request_content`` reads a body as ``request_json`` does: 400
-    ``parse_error`` for a body DRF cannot read, 415 for another media type;
-    ``{}`` only when DRF reads no body (``Content-Length`` 0 or missing) or for
-    a JSON value that is not an object; a form gives its fields;
+  - ``request_content`` authorizes a form (urlencoded or multipart) by
+    ``request.POST``, the fields ``Form`` parameters read, whatever its
+    ``Content-Length`` (a repeated field by its last value, as a ``Form``
+    parameter that is not a list reads it); any other body as
+    ``request_json`` reads it: 400 ``parse_error`` for a body DRF cannot read,
+    415 for another media type; ``{}`` only when DRF reads no body
+    (``Content-Length`` 0 or missing) or for a JSON value that is not an
+    object;
   - ``install_error_handlers`` sets the API's parser to the new
     ``scoped_rbac.ninja.RbacBodyParser``, whose ``parse_body`` returns what
     ``request_json`` returns (and raises its 400 / 415, answered as such, not as

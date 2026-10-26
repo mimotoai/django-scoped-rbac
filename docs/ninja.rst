@@ -58,7 +58,9 @@ read the body scoped-rbac authorizes, as DRF's ``request.data`` reads it (see
 ``request_json``): nothing when ``Content-Length`` is 0 or missing (even where an
 ASGI server read a chunked body), 415 for a body of another media type than JSON
 (and for a JSON part of a multipart form), 400 ``parse_error`` for a body DRF
-cannot read. Form and file parameters are read as by ninja's ``Parser``. An API
+cannot read. Form and file parameters are read as by ninja's ``Parser``, from
+``request.POST`` and ``request.FILES``, and ``request_content`` authorizes a form by
+those same fields (see below). An API
 created with a parser of your own (``NinjaAPI(parser=...)``) is refused
 (``ImproperlyConfigured``): it could read a body otherwise than it was authorized;
 subclass ``RbacBodyParser`` without changing ``parse_body`` instead.
@@ -200,15 +202,26 @@ forbidden context), rolling back on failure. Handlers must be ``def``, not
 ``async def``.
 
 The body a PUT's ``rbac_load`` (and ``authorize_write`` given
-``request_content(request)``) authorizes is the body read as DRF reads it, and,
-with the parser ``install_error_handlers`` sets, the body a typed body parameter
-is validated from: a body that DRF cannot read, or that ``json.loads`` of its
-bytes reads otherwise (a byte-order mark, UTF-16 without its ``charset``, ``NaN``,
-UTF-8 declared as latin-1), is a 400 ``parse_error``, and a JSON body of another
-media type a 415. A body is read as empty (``{}``) only when DRF reads none
-(``Content-Length`` 0 or missing), and then the operation's parameters read none
-either; a form gives its fields to both. Use ``save_checked`` too: it re-checks
-what was written.
+``request_content(request)``) authorizes is the body the operation's parameters
+read, with the parser ``install_error_handlers`` sets:
+
+* a JSON body is read as DRF reads it, by both: one that DRF cannot read, or that
+  ``json.loads`` of its bytes reads otherwise (a byte-order mark, UTF-16 without
+  its ``charset``, ``NaN``, UTF-8 declared as latin-1), is a 400 ``parse_error``,
+  and a JSON body of another media type a 415. It is read as empty (``{}``) only
+  when DRF reads none (``Content-Length`` 0 or missing), and then a typed body
+  parameter reads none either, even where an ASGI server read a body;
+* a form (``application/x-www-form-urlencoded``, ``multipart/form-data``) is
+  authorized by ``request.POST``, the fields ninja's ``Form`` parameters read,
+  whatever its ``Content-Length`` (under ASGI Django builds ``request.POST`` from
+  the whole body). A field given more than once is authorized by its last value,
+  as a ``Form`` parameter that is not a list reads it; a ``Form`` field that is a
+  list reads every value, which ``request_content`` does not give: don't take the
+  contexts written to from a list field of a form, or check them yourself
+  (``save_checked`` re-checks the contexts written). A JSON body parameter in a
+  multipart form is a 415.
+
+Use ``save_checked`` too: it re-checks what was written.
 
 ninja runs an operation's throttles before its handler, and so before ``rbac_load``
 or ``authorize_write``, while DRF checks the permission first (``IsAuthorized``),
