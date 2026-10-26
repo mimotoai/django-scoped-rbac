@@ -55,6 +55,7 @@ __all__ = [
     "authorized_list",
     "authorize_write",
     "authorize_before_parameters",
+    "auth_challenge",
     "save_checked",
     "install_error_handlers",
     "SCOPED_RBAC_ERROR",
@@ -634,12 +635,19 @@ def install_error_handlers(api: NinjaAPI) -> None:
             api.add_exception_handler(
                 ninja_errors.ValidationError, _checks_first(api, native)
             )
+        native_401 = api._lookup_exception_handler(ninja_errors.AuthenticationError())
+        if native_401 is not None and not getattr(native_401, _AUTH_ATTR, False):
+            api.add_exception_handler(
+                ninja_errors.AuthenticationError, _with_challenge(native_401)
+            )
         return
 
     def respond(request, status, body):
         response = api.create_response(request, body, status=status)
         response["Content-Type"] = problems.PROBLEM_JSON
         response["Link"] = problems.PROBLEM_LINKS
+        if status == 401:
+            _add_challenge(request, response)
         # As scrudful's error handlers (in DRF and ninja) expose the Link.
         response["Access-Control-Expose-Headers"] = merge_expose_headers(
             response.get("Access-Control-Expose-Headers"), ["Link"]
@@ -728,10 +736,60 @@ def _denies_anonymous(request, exc) -> bool:
     return user is None or not user.is_authenticated
 
 
+#: The challenge of DRF's ``BasicAuthentication`` (its default realm).
+BASIC_CHALLENGE = 'Basic realm="api"'
+_AUTH_ATTR = "_scoped_rbac_auth"
+
+
+def auth_challenge(auth) -> str | None:
+    """The ``WWW-Authenticate`` challenge of a ninja auth object: its
+    ``www_authenticate`` attribute (a ``str``) if it has one, else
+    :data:`BASIC_CHALLENGE` for an ``HttpBasicAuth``, else none (as DRF's
+    ``SessionAuthentication`` has none)."""
+    from ninja.security import HttpBasicAuth
+
+    header = getattr(auth, "www_authenticate", None)
+    if isinstance(header, str):
+        return header
+    if isinstance(auth, HttpBasicAuth):
+        return BASIC_CHALLENGE
+    return None
+
+
+def _add_challenge(request, response) -> None:
+    """Give a 401 `response` the challenge of the first auth object of the
+    operation `request` reached, as DRF answers with its first authenticator's
+    ``authenticate_header``; none without one."""
+    match = getattr(request, "resolver_match", None)
+    by_method = getattr(getattr(match, "func", None), _AUTH_ATTR, None) or {}
+    callbacks = by_method.get(request.method) or ()
+    header = auth_challenge(callbacks[0]) if callbacks else None
+    if header:
+        response["WWW-Authenticate"] = header
+
+
+def _with_challenge(handler):
+    """ninja's native ``AuthenticationError`` `handler`, its 401 with the
+    challenge (:func:`_add_challenge`)."""
+
+    def authentication_error(request, exc):
+        response = handler(request, exc)
+        if response.status_code == 401:
+            _add_challenge(request, response)
+        return response
+
+    setattr(authentication_error, _AUTH_ATTR, True)
+    return authentication_error
+
+
 def _native_access_error(api):
     def access_error(request, exc):
         if _denies_anonymous(request, exc):
-            return api.create_response(request, {"detail": "Unauthorized"}, status=401)
+            response = api.create_response(
+                request, {"detail": "Unauthorized"}, status=401
+            )
+            _add_challenge(request, response)
+            return response
         status, _ = problems.from_access_error(exc)
         return api.create_response(request, {"detail": exc.message}, status=status)
 
@@ -813,36 +871,55 @@ def _wrap_view(api, callback, mark):
 DETAIL_MARK = "_scoped_rbac_detail_of"
 
 
-def _detail_routes(api: NinjaAPI) -> dict[str, str]:
-    """route -> IRI, for the paths of `api` with an operation marked
-    :data:`DETAIL_MARK` (the routes are computed as ninja computes them)."""
+def _routes(api: NinjaAPI) -> dict[str, list]:
+    """route -> the operations of its path, for the paths of `api` (the routes
+    are computed as ninja computes them)."""
     from ninja.utils import normalize_path, replace_path_param_notation
 
     routes = {}
     for bound_router in api._get_bound_routers():
         prefix = replace_path_param_notation(bound_router.prefix)
         for path, path_view in bound_router.path_operations.items():
-            marks = {
-                getattr(operation.view_func, DETAIL_MARK, None)
-                for operation in path_view.operations
-            } - {None}
-            if len(marks) != 1:
-                continue
             route = "/".join(
                 part for part in (prefix, replace_path_param_notation(path)) if part
             )
-            routes[normalize_path(route).lstrip("/")] = marks.pop()
+            routes[normalize_path(route).lstrip("/")] = list(path_view.operations)
+    return routes
+
+
+def _detail_routes(api: NinjaAPI) -> dict[str, str]:
+    """route -> IRI, for the paths of `api` with an operation marked
+    :data:`DETAIL_MARK`."""
+    routes = {}
+    for route, operations in _routes(api).items():
+        marks = {
+            getattr(operation.view_func, DETAIL_MARK, None) for operation in operations
+        } - {None}
+        if len(marks) == 1:
+            routes[route] = marks.pop()
     return routes
 
 
 def mark_detail_routes(api: NinjaAPI, patterns) -> None:
     """Wrap the views of `patterns` (`api`'s URL patterns), marking those of
-    its detail routes with their resource type IRI."""
-    routes = _detail_routes(api)
+    its detail routes with their resource type IRI, and each with its
+    operations' auth objects by method (for a 401's challenge)."""
+    routes = _routes(api)
+    details = _detail_routes(api)
     for pattern in patterns:
         if isinstance(pattern, URLPattern):
-            mark = routes.get(str(pattern.pattern))
+            route = str(pattern.pattern)
+            mark = details.get(route)
             pattern.callback = _wrap_view(api, pattern.callback, mark)
+            setattr(
+                pattern.callback,
+                _AUTH_ATTR,
+                {
+                    method: list(operation.auth_callbacks)
+                    for operation in routes.get(route, ())
+                    for method in operation.methods
+                },
+            )
 
 
 def _wrap_url_patterns(api: NinjaAPI) -> None:

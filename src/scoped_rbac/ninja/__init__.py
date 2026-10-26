@@ -15,6 +15,7 @@ except ImportError as exc:
 from .blocks import (
     SCOPED_RBAC_ERROR,
     DRFStyleJSONRenderer,
+    auth_challenge,
     authorize_before_parameters,
     authorize_write,
     authorized_list,
@@ -34,6 +35,7 @@ from .crud import crud_router, partial_schema, validate_body
 __all__ = [
     "SCOPED_RBAC_ERROR",
     "DRFStyleJSONRenderer",
+    "auth_challenge",
     "authorize_before_parameters",
     "authorize_write",
     "authorized_list",
