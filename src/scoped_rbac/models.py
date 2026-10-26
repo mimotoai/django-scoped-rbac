@@ -70,6 +70,17 @@ def _renew_validators(instance, kwargs):
     instance.modified_at = now()
 
 
+def model_etag(obj):
+    """The default ETag validator of both front ends: the object's ``etag``."""
+    return obj.etag
+
+
+def model_modified_at(obj):
+    """The default Last-Modified validator of both front ends: the object's
+    ``modified_at``."""
+    return obj.modified_at
+
+
 class Role(AccessControlledModel):
     definition = models.JSONField(null=False)
     modified_at = models.DateTimeField()

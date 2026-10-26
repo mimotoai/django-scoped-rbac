@@ -47,7 +47,13 @@ from scrudful.rest_framework import exception_handler as scrudful_exception_hand
 
 from . import access, problems, semantic
 from .filters import RbacFilter
-from .models import Role, RoleAssignment, UserResourceType
+from .models import (
+    Role,
+    RoleAssignment,
+    UserResourceType,
+    model_etag,
+    model_modified_at,
+)
 from .permissions import IsAuthorized, policy_for
 from .policy import ANY
 from .serializers import (
@@ -372,14 +378,6 @@ class SemanticHTTPHeaders:
         return response
 
 
-def _model_etag(obj):
-    return obj.etag
-
-
-def _model_modified_at(obj):
-    return obj.modified_at
-
-
 def _href(view, request, obj):
     return view.detail_url(obj, request)
 
@@ -652,9 +650,9 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         }
         model = getattr(getattr(cls, "queryset", None), "model", None)
         if model is not None and hasattr(model, "etag"):
-            options["etag_func"] = _model_etag
+            options["etag_func"] = model_etag
         if model is not None and hasattr(model, "modified_at"):
-            options["last_modified_func"] = _model_modified_at
+            options["last_modified_func"] = model_modified_at
         declared = getattr(cls, "_scoped_rbac_declared_meta", None)
         if declared is not None:
             options.update(
@@ -670,8 +668,8 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         if not options["object_validators"]:
             # The defaults take the object: without object_validators, none.
             for name, default in (
-                ("etag_func", _model_etag),
-                ("last_modified_func", _model_modified_at),
+                ("etag_func", model_etag),
+                ("last_modified_func", model_modified_at),
             ):
                 if options.get(name) is default:
                     del options[name]
@@ -847,26 +845,18 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         """
         Refresh the saved `instance` from `db` (for the response) and return a fresh
         copy read from `db` for the checks: through `get_queryset()`, so annotations
-        are present, else (if it left the queryset) the base manager.
+        are present, else (if it left the queryset) the base manager
+        (:func:`access.persisted_copy`).
         """
-        return access.SaveCheck(
-            self.request,
-            written_contexts=self._written_contexts,
-            recheck=lambda obj, ctx: None,
-            queryset=self.get_queryset(),
-        ).persisted(instance, db)
+        return access.persisted_copy(instance, db, self.get_queryset())
 
     def _written_contexts(self, instance):
         """
         Every rbac context of `instance`: its `rbac_context` and `rbac_contexts`
-        (whichever the instance has, annotations included), plus those from the
-        `contexts_for` of any permission (nested ones included) that overrides
-        `IsAuthorized`'s.
+        (:func:`access.written_contexts`), plus those from the `contexts_for` of
+        any permission (nested ones included) that overrides `IsAuthorized`'s.
         """
-        contexts = []
-        if hasattr(instance, "rbac_context"):
-            contexts.append(instance.rbac_context)
-        contexts.extend(getattr(instance, "rbac_contexts", None) or ())
+        contexts = access.written_contexts(instance)
         for permission in self.get_permissions():
             for leaf in _leaf_permissions(permission):
                 leaf_contexts_for = getattr(type(leaf), "contexts_for", None)
@@ -880,9 +870,10 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         `instance`'s contexts is reserved (starts with `__` or is `*`, see
         `_is_reserved_context`).
         """
-        if any(_is_reserved_context(c) for c in self._written_contexts(instance)):
-            exc = access.ReservedContext()
-            raise ValidationError(exc.message, code=exc.code)
+        try:
+            access.check_not_reserved(self._written_contexts(instance))
+        except access.ReservedContext as exc:
+            raise ValidationError(exc.message, code=exc.code) from None
 
 
 class RoleViewSet(AccessControlledModelViewSet):

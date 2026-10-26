@@ -18,6 +18,7 @@ from scrudful.entity import Entity
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from .. import access, problems, semantic
+from ..models import model_etag, model_modified_at
 from .blocks import (
     DETAIL_MARK,
     authorize_write,
@@ -53,14 +54,6 @@ class Problem(Schema):
     detail: str
     code: str
     errors: dict[str, list[dict[str, str]]] | None = None
-
-
-def _model_etag(obj):
-    return obj.etag
-
-
-def _model_modified_at(obj):
-    return obj.modified_at
 
 
 def partial_schema(schema: type[Schema]) -> type[Schema]:
@@ -256,9 +249,9 @@ def crud_router(
     if schema_patch is None:
         schema_patch = partial_schema(schema_in)
     if etag_func is None and hasattr(model, "etag"):
-        etag_func = _model_etag
+        etag_func = model_etag
     if last_modified_func is None and hasattr(model, "modified_at"):
-        last_modified_func = _model_modified_at
+        last_modified_func = model_modified_at
     validators = {
         name: func
         for name, func in (

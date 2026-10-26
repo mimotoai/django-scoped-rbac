@@ -494,6 +494,50 @@ def scope_by_context(
     return queryset.filter(rbac_context__in=contexts)
 
 
+def written_contexts(instance) -> list[str]:
+    """The rbac contexts `instance` is stored in, whichever it has (annotations
+    included): its ``rbac_context`` and its ``rbac_contexts``. A front end adds
+    those its own permission hooks name (e.g. an overridden ``contexts_for``)."""
+    contexts = []
+    if hasattr(instance, "rbac_context"):
+        contexts.append(instance.rbac_context)
+    contexts.extend(getattr(instance, "rbac_contexts", None) or ())
+    return contexts
+
+
+def check_not_reserved(contexts: Iterable[str]) -> None:
+    """Raise `ReservedContext` if any of `contexts` is reserved
+    (:func:`is_reserved_context`)."""
+    if any(is_reserved_context(c) for c in contexts):
+        raise ReservedContext()
+
+
+def persisted_copy(
+    instance: models.Model, db: str, queryset: QuerySet | None = None
+) -> models.Model:
+    """
+    Refresh the saved `instance` from `db` (for the response) and return a fresh
+    copy read from `db` for the checks: through `queryset` (if it is of
+    `instance`'s model), so annotations are present, else (or if it left the
+    queryset) the base manager. ``ImproperlyConfigured`` if `instance` was saved
+    to another database than `db` (the save could not be checked or rolled back).
+    """
+    if instance._state.db != db:
+        raise ImproperlyConfigured(
+            f"{type(instance).__name__} was saved to database "
+            f"{instance._state.db!r}, but its write database is {db!r}; the save "
+            "cannot be checked or rolled back."
+        )
+    instance.refresh_from_db(using=db)
+    model = type(instance)
+    fresh = None
+    if queryset is not None and queryset.model is model:
+        fresh = queryset.using(db).filter(pk=instance.pk).first()
+    if fresh is None:
+        fresh = model._base_manager.using(db).get(pk=instance.pk)
+    return fresh
+
+
 class SaveCheck:
     """
     The save/re-check sequence shared by the front ends: save in a transaction on
@@ -520,8 +564,7 @@ class SaveCheck:
         self._check_reserved = check_reserved or self.check_not_reserved_context
 
     def check_not_reserved_context(self, instance):
-        if any(is_reserved_context(c) for c in self.written_contexts(instance)):
-            raise ReservedContext()
+        check_not_reserved(self.written_contexts(instance))
 
     def create(self, save: Callable[[], Any], *, db: str) -> Any:
         with transaction.atomic(using=db):
@@ -556,23 +599,5 @@ class SaveCheck:
         return persisted
 
     def persisted(self, instance: models.Model, db: str) -> models.Model:
-        """
-        Refresh the saved `instance` from `db` (for the response) and return a fresh
-        copy read from `db` for the checks: through `queryset`, so annotations
-        are present, else (if it left the queryset) the base manager.
-        """
-        if instance._state.db != db:
-            raise ImproperlyConfigured(
-                f"{type(instance).__name__} was saved to database "
-                f"{instance._state.db!r}, but its write database is {db!r}; the save "
-                "cannot be checked or rolled back."
-            )
-        instance.refresh_from_db(using=db)
-        model = type(instance)
-        queryset = self.queryset
-        fresh = None
-        if queryset is not None and queryset.model is model:
-            fresh = queryset.using(db).filter(pk=instance.pk).first()
-        if fresh is None:
-            fresh = model._base_manager.using(db).get(pk=instance.pk)
-        return fresh
+        """:func:`persisted_copy` of `instance` through `queryset`."""
+        return persisted_copy(instance, db, self.queryset)

@@ -337,10 +337,7 @@ def authorize_write(
 
 def _written_contexts(contexts_for):
     def written_contexts(instance):
-        contexts = []
-        if hasattr(instance, "rbac_context"):
-            contexts.append(instance.rbac_context)
-        contexts.extend(getattr(instance, "rbac_contexts", None) or ())
+        contexts = access.written_contexts(instance)
         if contexts_for is not access.object_contexts:
             contexts.extend(contexts_for(instance))
         return contexts
