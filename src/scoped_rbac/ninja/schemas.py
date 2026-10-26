@@ -22,16 +22,18 @@ from dataclasses import dataclass
 from typing import Annotated, Any
 
 from ninja import Schema
-from pydantic import Field
+from pydantic import AfterValidator, Field
 from pydantic_core import core_schema
 
 from .. import iris
+from ..models import INVALID_DEFINITION_MESSAGE, is_valid_definition
 from .blocks import detail_iri, field_error
 
 __all__ = [
     "CharField",
     "IRIReference",
     "RbacContext",
+    "PolicyDefinition",
     "UserIRI",
     "RoleIRI",
     "ROLE_DETAIL",
@@ -168,6 +170,17 @@ RoleIRI = Annotated[
 _DEFINITION = "A policy JSON role definition."
 
 
+def _check_definition(definition: dict[str, Any]) -> dict[str, Any]:
+    if not is_valid_definition(definition):
+        raise field_error(("invalid", INVALID_DEFINITION_MESSAGE))
+    return definition
+
+
+#: A Role ``definition``: a JSON object that is a policy, validated as the DRF
+#: ``RoleSerializer`` validates it.
+PolicyDefinition = Annotated[dict[str, Any], AfterValidator(_check_definition)]
+
+
 def _no_default(schema):
     schema.pop("default", None)
 
@@ -179,19 +192,20 @@ def _optional(**kwargs):
 
 
 class RoleIn(Schema):
-    """A Role in a POST or PUT body: ``definition`` (a JSON object) is required;
+    """A Role in a POST or PUT body: ``definition`` (a JSON object that is a
+    policy, :data:`PolicyDefinition`) is required;
     an omitted ``rbac_context`` is ``""`` on create and unchanged on replace, as
     with DRF's ``ModelSerializer``."""
 
     rbac_context: RbacContext = ""
-    definition: dict[str, Any] = Field(description=_DEFINITION)
+    definition: PolicyDefinition = Field(description=_DEFINITION)
 
 
 class RolePatch(Schema):
     """A Role in a PATCH body: any of its fields, none ``null``."""
 
     rbac_context: RbacContext = _optional()
-    definition: dict[str, Any] = _optional(description=_DEFINITION)
+    definition: PolicyDefinition = _optional(description=_DEFINITION)
 
 
 class RoleOut(Schema):

@@ -14,6 +14,7 @@ from scoped_rbac import iris, problems, semantic
 from scoped_rbac.models import Role, RoleAssignment
 from scoped_rbac.ninja import crud_router
 from scoped_rbac.ninja.schemas import RoleIn, RoleOut, RolePatch
+from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
 from .helpers import EXAMPLE, PERMISSION_DENIED, RA, ROLE, assign, grant, make_role
 from .models import ExampleAccessControlledModel
@@ -1009,3 +1010,67 @@ def test_put_without_content_length_is_authorized_as_the_body_it_saves(
     )
     role.refresh_from_db()
     assert role.definition == {"n": 1}
+
+
+# A Role definition that is not a policy (it would 500 every request of its
+# holders): the same 400 on both front ends.
+
+NOT_A_POLICY = [
+    {"http.GET": 5},
+    {"http.GET": [5]},
+    {"http.GET": {ROLE: [5]}},
+    {"http.GET": {ROLE: None}},
+    {"a": {"b": [1, None]}},
+]
+INVALID_DEFINITION = problems.validation_problem(
+    {"definition": [("invalid", "Not a valid policy definition.")]}
+)
+
+
+@pytest.mark.parametrize("definition", NOT_A_POLICY)
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH"])
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_definition_that_is_not_a_policy_is_rejected(
+    editor, front_end, method, definition
+):
+    role = make_role({"n": 1}, "A")
+    roles = Role.objects.count()
+    path_ = "scoped-rbac/roles/"
+    headers = {}
+    if method != "POST":
+        path_ += f"{role.pk}/"
+        headers = if_match(role)
+
+    exchange = call(
+        front_end,
+        editor,
+        method,
+        path_,
+        json={"rbac_context": "A", "definition": definition},
+        headers=headers,
+    )
+
+    assert exchange.status == 400, exchange
+    assert exchange.body == INVALID_DEFINITION
+    assert Role.objects.count() == roles
+    role.refresh_from_db()
+    assert role.definition == {"n": 1}
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_holder_of_an_invalid_role_keeps_the_valid_grants(user, front_end, caplog):
+    # A Role saved before definitions were validated: its grants are skipped
+    # (fail closed) and logged, the user's other grants are kept, no 500.
+    bad = grant(user, {"http.GET": 5}, "A")
+    grant(user, {"http.GET": [ROLE]}, "B")
+
+    with caplog.at_level("WARNING", logger="scoped_rbac.access"):
+        exchange = call(front_end, user, "GET", "scoped-rbac/user-rbac-policy/")
+
+    assert exchange.status == 200, exchange
+    granted = {"http.GET": {ROLE: True}}
+    assert exchange.body == {"B": granted, SOME_CONTEXT: granted}
+    assert any(
+        record.levelname in ("WARNING", "ERROR") and str(bad.pk) in record.getMessage()
+        for record in caplog.records
+    ), caplog.records

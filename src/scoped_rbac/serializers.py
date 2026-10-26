@@ -14,7 +14,12 @@ from rest_framework.settings import api_settings
 from rest_framework.utils.urls import remove_query_param
 
 from . import iris
-from .models import Role, RoleAssignment
+from .models import (
+    INVALID_DEFINITION_MESSAGE,
+    Role,
+    RoleAssignment,
+    is_valid_definition,
+)
 
 #: The code of the validation errors scoped-rbac raises itself, whose message the
 #: problem-details rendering keeps (their problem code is ``invalid``).
@@ -122,7 +127,8 @@ class UserIRIField(IRIReferenceField):
 
 class RoleSerializer(serializers.ModelSerializer):
     """``{"url", "rbac_context", "definition"}``; writes omit ``url``. The
-    ``definition`` is a JSON object, as the shipped ``rbac.Role`` schema says."""
+    ``definition`` is a JSON object, as the shipped ``rbac.Role`` schema says, and
+    a policy (else ``"Not a valid policy definition."``, code ``invalid``)."""
 
     url = DetailIRIField("role-detail")
 
@@ -133,6 +139,10 @@ class RoleSerializer(serializers.ModelSerializer):
     def validate_definition(self, value):
         if not isinstance(value, dict):
             raise serializers.ValidationError("Not a JSON object.", code="invalid")
+        if not is_valid_definition(value):
+            raise serializers.ValidationError(
+                INVALID_DEFINITION_MESSAGE, code=SCOPED_RBAC_INVALID
+            )
         return value
 
 

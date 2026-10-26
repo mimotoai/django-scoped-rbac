@@ -4,6 +4,7 @@ checks made against it, and the save/re-check sequence. It imports no web
 framework, so the DRF classes and other front ends can share it.
 """
 
+import logging
 import unicodedata
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
@@ -56,6 +57,8 @@ class PrimaryKeyChanged(AccessError):
     code = "primary_key_changed"
     default_message = "The primary key cannot be changed by an update."
 
+
+logger = logging.getLogger(__name__)
 
 NOT_ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_FALSE)
 ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_TRUE)
@@ -149,9 +152,26 @@ def _build_policy_for(request):
     for role_assignment in role_assignments.all():
         role = role_assignment.role
         if role not in policy_by_role:
-            policy_by_role[role] = role.as_policy
-        assignments.append((policy_by_role[role], role_assignment.rbac_context))
+            policy_by_role[role] = _role_policy(role)
+        if policy_by_role[role] is not None:
+            assignments.append((policy_by_role[role], role_assignment.rbac_context))
     return build_policy(defaults, assignments)
+
+
+def _role_policy(role):
+    """`role`'s policy, or ``None`` (logged) when its definition is not a policy:
+    a role saved before definitions were validated grants nothing (fail closed),
+    rather than failing every request of its holders."""
+    try:
+        return role.as_policy
+    except Exception:
+        logger.error(
+            "Role %s has a definition that is not a policy; its assignments grant "
+            "nothing until it is fixed.",
+            role.pk,
+            exc_info=True,
+        )
+        return None
 
 
 def action_iri_for(method):

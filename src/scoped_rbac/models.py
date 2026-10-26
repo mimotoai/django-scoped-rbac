@@ -7,6 +7,22 @@ from django.utils.timezone import now
 from .policy import policy_from_json
 from .registry import ResourceType, register_access_controlled_model
 
+#: The message of the validation error of a Role ``definition`` that is a JSON
+#: object but not a policy (both front ends answer it the same).
+INVALID_DEFINITION_MESSAGE = "Not a valid policy definition."
+
+
+def is_valid_definition(definition) -> bool:
+    """Whether `definition` is a policy :func:`~scoped_rbac.policy.policy_from_json`
+    reads without an error (it raises ``TypeError``, ``ValueError``, ``Exception``
+    and others for content that is not a policy). Conditions are read, not
+    compiled: an invalid condition is kept, and fails when evaluated."""
+    try:
+        policy_from_json(definition)
+    except Exception:
+        return False
+    return True
+
 
 class IdentifiedByIRI:
     """

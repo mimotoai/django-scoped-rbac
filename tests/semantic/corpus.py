@@ -977,6 +977,16 @@ _ROLE_BODIES = {
     "definition-missing": {"rbac_context": "A"},
     "definition-empty": {"rbac_context": "A", "definition": {}},
     "definition-nested": {"rbac_context": "A", "definition": {"a": {"b": [1, None]}}},
+    # Not policies: a 400 (they would 500 every request of the role's holders).
+    "definition-action-number": {"rbac_context": "A", "definition": {"http.GET": 5}},
+    "definition-action-list-number": {
+        "rbac_context": "A",
+        "definition": {"http.GET": [5]},
+    },
+    "definition-resource-null": {
+        "rbac_context": "A",
+        "definition": {"http.GET": {"thing": None}},
+    },
     "context-number": {"rbac_context": 5, "definition": {}},
     "context-float": {"rbac_context": 1.5, "definition": {}},
     "context-bool": {"rbac_context": True, "definition": {}},

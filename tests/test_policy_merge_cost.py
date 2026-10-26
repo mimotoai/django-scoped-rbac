@@ -877,8 +877,11 @@ def test_a_deep_and_wide_role_fails_fast_in_policy_for(user, monkeypatch, rf):
         request.user = user
 
         def build():
-            with deadline(30), pytest.raises(ValueError, match="more than 64 levels"):
-                policy_for(request)
+            # The role is too deep to be a policy: it grants nothing (logged),
+            # rather than failing the request.
+            with deadline(30):
+                built = policy_for(request)
+            assert not built.should_allow(Permission("http.GET", "app.Thing"), "c1")
 
         return bytecodes(build)
 
