@@ -177,13 +177,13 @@ Queryset
    ``queryset``: a row it leaves out is a 404, identical to a missing one.
 
 ``contexts_from``, ``contexts_for``
-   ``contexts_from=`` takes the raw body and gives the contexts written to (default
-   ``access.body_contexts``: one group of its ``rbac_context``, ``""`` when absent,
-   and every value of its ``rbac_contexts``, all of which must be allowed);
-   ``contexts_for=`` takes
-   an object and gives its contexts (default ``access.object_contexts``). A list
-   among the contexts ``contexts_from`` gives is a group, allowed only if each of
-   its contexts is; the others are alternatives (any one allowed suffices).
+   ``contexts_from=`` takes the raw body and gives the contexts it names, any one
+   of which allowed suffices (default ``access.body_contexts``: its
+   ``rbac_context``, ``""`` when absent, and each value of its ``rbac_contexts``;
+   a repeated ``rbac_context`` needs each of its values; see
+   :ref:`writes-contexts-and-conditions`); ``contexts_for=`` takes
+   an object and gives its contexts (default ``access.object_contexts``), any one
+   of which suffices for the post-save check of an update.
 
 Error entity
    Problem details (``problems.problem_entity()``) are installed by
@@ -219,16 +219,17 @@ read, with the parser ``install_error_handlers`` sets:
   authorized by ``request.POST``, the fields ninja's ``Form`` parameters read,
   whatever its ``Content-Length`` (under ASGI Django builds ``request.POST`` from
   the whole body). A field given more than once is the list of every value, and
-  every value is authorized: the default ``contexts_from`` checks each context of
-  a repeated ``rbac_context`` (which a single-valued ``Form`` parameter reads one
-  value of) and of an ``rbac_contexts`` list, with ``rbac_context`` (``""`` when
-  the form has none) always among them, and a condition reads the field as
+  every value is authorized: a repeated ``rbac_context`` (which a single-valued
+  ``Form`` parameter reads one value of) needs each of its values, the contexts of
+  an ``rbac_contexts`` list are alternatives (``save_checked`` then checks where the
+  object lands), and a condition reads the field as
   that list (so ``name == 'x'`` is false for ``name=x&name=x``). A single-valued
   field is thus checked against a superset of what it reads (it may be denied
   more, never allowed more). A JSON body parameter in a multipart form is a 415.
 
 Use ``save_checked`` too: it re-checks what was written (an update's object in
-its contexts and new ``rbac_context``, a created object in its ``rbac_context``).
+its contexts and new ``rbac_context``, a created object in its ``rbac_context``),
+as :ref:`writes-contexts-and-conditions` describes.
 
 ninja runs an operation's throttles before its handler, and so before ``rbac_load``
 or ``authorize_write``, while DRF checks the permission first (``IsAuthorized``),

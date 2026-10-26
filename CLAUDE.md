@@ -37,9 +37,13 @@ A PostToolUse hook ruff-formats Python files after each edit.
   functions returning nodes.
 - `access.py` — framework-neutral authorization core (no web framework imports):
   `policy_for`, the `AccessError` family, `authorize_request`/`authorized_list`/
-  `authorized_object`, `SaveCheck`, `scope_by_context`, `body_contexts` (a body's
-  written contexts; a list among contexts is a group: each must be allowed). Both
-  front ends call it, in the same order of checks. Hidden == missing: an unreadable object is 404 for every
+  `authorized_object`, `SaveCheck`, `scope_by_context`, `body_contexts`. Both
+  front ends call it, in the same order of checks. Writes: any one context the
+  body names passes the request check (a repeated `rbac_context` needs each
+  value); after the save, an update needs any one of the object's contexts
+  (multi-context: any one suffices, by owner decision, docs/policies.rst), a
+  create its `rbac_context`; conditions then read the saved object
+  (`cel_resource`). Hidden == missing: an unreadable object is 404 for every
   method and user (anonymous included); readable-but-not-permitted is 403 (401 for
   anonymous).
 - `bodies.py` — JSON request bodies read alike by both front ends (DRF's decoding,

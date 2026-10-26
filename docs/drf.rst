@@ -176,13 +176,13 @@ Validators
 
 ``contexts_from``
    A classmethod of the serializer class, taking the request body: the contexts
-   written to, for the request-level check of POST and PUT (any one allowed
-   suffices; a list among them is a group, each of whose contexts must be
-   allowed). Without it, ``access.body_contexts``: one group of the body's
-   ``rbac_context`` (``""`` when absent; each value of a list) and every value
-   of its ``rbac_contexts``, all of which must be allowed. A create is also
-   checked after the save in the created object's ``rbac_context``
-   (``check_created_permissions``).
+   named, for the request-level check of POST and PUT (any one allowed
+   suffices). Without it, ``access.body_contexts``: the body's ``rbac_context``
+   (``""`` when absent) and each value of its ``rbac_contexts``; a repeated
+   (list) ``rbac_context`` needs each of its values. The object is then checked
+   where it lands, after the save (``check_post_save_permissions`` after an
+   update, ``check_created_permissions`` after a create); see
+   :ref:`writes-contexts-and-conditions` for why any one context suffices.
 
 ``contexts_for``
    A method of the permission class, taking the object (default

@@ -349,6 +349,45 @@ objects, 401/403/404 and conditional requests on the two front ends are describe
 :ref:`Semantic HTTP`.
 
 
+.. _writes-contexts-and-conditions:
+
+Writes: contexts and conditions
+-------------------------------
+
+A PUT or POST is checked twice, on both front ends:
+
+#. **Before the save**, at the request level, in the contexts the body names
+   (``access.body_contexts``): its ``rbac_context`` (``""`` when it has none) and
+   each value of its ``rbac_contexts``. **Any one** of them allowed suffices. A
+   repeated (list) ``rbac_context``, such as a form field given more than once,
+   needs **each** of its values: the object has one ``rbac_context``, which may be
+   any of them. The resource conditions read is the request body.
+#. **After the save**, in the contexts the object actually ends up in, in the same
+   transaction (a denial rolls the write back): after an update, the method must
+   be allowed in any one of the saved object's contexts (``contexts_for``) and, if
+   its ``rbac_context`` changed, in the new one; after a create, in the created
+   object's ``rbac_context`` (an object without one, such as a ``User``, is not
+   re-checked). The resource conditions read is the **saved object**: its
+   ``to_cel()``, or ``cel_resource(request)`` where defined.
+
+**Multi-context objects: any one context suffices.** An object in several contexts
+(``rbac_contexts``, or a ``contexts_for`` of your own) may be written by a user who
+holds the permission in any one of them. We don't want to prevent authorized work,
+and which of an object's contexts should govern a write is an ambiguity that can
+only be resolved by design and policy on the customer side, to prevent the
+ambiguity: model the contexts, and grant the roles, so that holding a permission in
+any one of an object's contexts is meant to allow it.
+
+**Conditional grants must hold for the saved object** as well as for the body, since
+the post-save check evaluates them on the object. ``RoleAssignment`` therefore gives
+conditions its ``user`` and ``role`` IRIs as the API's bodies carry them (the
+``USER_IRI`` setting's IRI, and the role's detail URL on the front end serving the
+request), next to ``rbac_context``, ``user_id`` and ``role_id``: a delegation grant
+such as ``{"http.POST": {"rbac.RoleAssignment": {"condition":
+"role.endsWith('/roles/7/')"}}}`` ("may assign role 7") holds before and after the
+save, on both front ends.
+
+
 Wire format
 ===========
 
