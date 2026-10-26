@@ -13,7 +13,6 @@ from django.db import models
 from django.db.models import QuerySet
 from django.http import HttpResponse
 from ninja import Schema
-from ninja.decorators import decorate_view
 from scrudful._adapter import reason_phrase
 from scrudful.entity import Entity
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
@@ -22,11 +21,11 @@ from .. import access, problems, semantic
 from ..models import model_etag, model_modified_at
 from .blocks import (
     DETAIL_MARK,
-    authorize_before_parameters,
     authorize_write,
-    authorized_list,
+    checked_list,
     default_contexts_from,
     detail_iri,
+    list_check,
     rbac_load,
     request_json,
     resolve_user,
@@ -318,12 +317,6 @@ def crud_router(
 
     router = ScrudfulRouter()
 
-    def authorized_rows(request):
-        return authorized_list(request, rows(), iri)
-
-    # The request-level check and the conditional-list limit come before the
-    # page parameters, as in DRF.
-    @decorate_view(authorize_before_parameters(authorized_rows))
     @router.api_operation(
         ["GET", "HEAD"],
         _LIST_PATH,
@@ -340,10 +333,13 @@ def crud_router(
         list_context_link_or_func=list_links["context_link_or_func"],
         page_size=100,
         max_page_size=1000,
+        # The request-level check and the conditional-list limit come before
+        # the page parameters, as in DRF.
+        before=list_check(iri, lambda request, **path_params: rows()),
         **conditional,
     )
     def list_items(request):
-        return authorized_rows(request)
+        return checked_list(request)
 
     @router.post(
         _LIST_PATH,

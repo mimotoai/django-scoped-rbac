@@ -17,10 +17,11 @@ from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_l
 
 from scoped_rbac import access, conf, problems
 from scoped_rbac.ninja import (
-    authorize_before_parameters,
     authorize_write,
     authorized_list,
+    checked_list,
     install_error_handlers,
+    list_check,
     rbac_load,
     request_content,
     resolve_user,
@@ -87,17 +88,15 @@ def list_examples(request):
     return authorized_list(request, examples(), EXAMPLE)
 
 
-def checked_rows(request):
-    return authorized_list(request, examples(), EXAMPLE)
-
-
-@decorate_view(authorize_before_parameters(checked_rows))
 @router.api_operation(["GET", "HEAD"], "/checked/examples", response=list[ExampleOut])
 @scrudful_list(
-    href_func=href, error=ERROR, error_body_func=problems.conditional_problem
+    href_func=href,
+    error=ERROR,
+    error_body_func=problems.conditional_problem,
+    before=list_check(EXAMPLE, lambda request: examples()),
 )
 def list_examples_checked_first(request):
-    return checked_rows(request)
+    return checked_list(request)
 
 
 @router.post("/examples", response={201: ExampleOut})
@@ -177,44 +176,25 @@ api.add_router("/", router)
 install_error_handlers(api)
 
 
-@decorate_view(authorize_before_parameters(checked_rows))
-@router.api_operation(
-    ["GET", "HEAD"], "/checked/examples-then-invalid", response=list[ExampleOut]
-)
-@scrudful_list(href_func=href, error=ERROR)
-def list_then_invalid(request):
-    checked_rows(request)
-    raise validation_error(body_code="invalid")
-
-
-def checked_first_router():
-    """A router with one list operation using authorize_before_parameters."""
+def bare_router():
+    """A router with one list_check list, for an API without
+    install_error_handlers."""
     own = ScrudfulRouter()
 
-    @decorate_view(authorize_before_parameters(checked_rows))
     @own.api_operation(["GET", "HEAD"], "/examples", response=list[ExampleOut])
-    @scrudful_list(href_func=href, error=ERROR)
+    @scrudful_list(href_func=href, error=ERROR, before=list_check(EXAMPLE, examples()))
     def own_list(request):
-        return checked_rows(request)
+        return checked_list(request)
 
     return own
 
 
-# Miswired: no install_error_handlers; another ValidationError handler after it.
 bare_api = NinjaAPI(urls_namespace="test-ninja-blocks-bare")
-bare_api.add_router("/", checked_first_router())
-overridden_api = NinjaAPI(urls_namespace="test-ninja-blocks-overridden")
-overridden_api.add_router("/", checked_first_router())
-install_error_handlers(overridden_api)
-overridden_api.add_exception_handler(
-    NinjaValidationError,
-    lambda request, exc: overridden_api.create_response(request, {}, status=422),
-)
+bare_api.add_router("/", bare_router())
 
 urlpatterns = [
     path("blocks/", api.urls),
     path("bare/", bare_api.urls),
-    path("overridden/", overridden_api.urls),
 ]
 
 
@@ -910,7 +890,7 @@ def test_an_error_handler_denial_without_a_user_is_401(monkeypatch, uniform):
         assert json.loads(response.content) == {"detail": "Unauthorized"}
 
 
-def test_authorize_before_parameters_decides_the_check_first(user, monkeypatch):
+def test_list_check_decides_before_the_parameters(user, monkeypatch):
     # Without it, ninja answers a bad page before the list's request-level
     # check; with it, in DRF's order: 401 / 403, the conditional-list limit,
     # then the page parameters.
@@ -938,43 +918,48 @@ def test_authorize_before_parameters_decides_the_check_first(user, monkeypatch):
         "RESOLVED_SETTINGS",
         conf.Settings([*sources, {"CONDITIONAL_LIST_MAX_ROWS": 2}]),
     )
-    bad_page = client(user).get("/blocks/checked/examples?page=x")
+    bad_page = client(user).get("/blocks/checked/examples?page=x&page_size=0")
     body = assert_problem(bad_page, 400, "invalid")
-    assert set(body["errors"]) == {"page"}
+    assert set(body["errors"]) == {"page", "page_size"}
 
 
-def test_authorize_before_parameters_needs_a_synchronous_operation():
-    from django.core.exceptions import ImproperlyConfigured
-
-    async def run(request):
-        return None
-
-    with pytest.raises(ImproperlyConfigured):
-        authorize_before_parameters(checked_rows)(run)
-
-
-def test_authorize_before_parameters_checks_once(user, monkeypatch):
-    # The handler's own list check counts: a validation error it raises later
-    # is not answered after another check.
-    grant(user, {"http.GET": [EXAMPLE_LIST]}, "A")
+def test_list_check_filters_once(user, monkeypatch):
+    # The handler lists what list_check authorized: one check and one
+    # per-object scan a request.
+    grant(user, {"http.GET": {EXAMPLE_LIST: {"condition": "name != 'b'"}}}, "A")
+    make("a")
+    make("b")
     calls = []
-    authorized = access.authorized_list
+    filter_authorized = access.filter_authorized
 
     def counting(*args, **kwargs):
         calls.append(args)
-        return authorized(*args, **kwargs)
+        return filter_authorized(*args, **kwargs)
 
-    monkeypatch.setattr(access, "authorized_list", counting)
+    monkeypatch.setattr(access, "filter_authorized", counting)
 
-    response = client(user).get("/blocks/checked/examples-then-invalid")
+    response = client(user).get("/blocks/checked/examples")
 
-    assert response.status_code == 400, response.content
+    assert response.status_code == 200, response.content
+    names = [entry["content"]["name"] for entry in response.json()["content"]]
+    assert names == ["a"]
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize("mount", ["bare", "overridden"])
-def test_authorize_before_parameters_fails_loudly_when_miswired(user, mount):
-    from django.core.exceptions import ImproperlyConfigured
+def test_checked_list_without_list_check_fails_closed():
+    with pytest.raises(RuntimeError, match="list_check"):
+        checked_list(RequestFactory().get("/"))
 
-    with pytest.raises(ImproperlyConfigured, match="install_error_handlers"):
-        client(user).get(f"/{mount}/examples?page=x")
+
+@pytest.mark.django_db
+def test_list_check_refuses_without_install_error_handlers(user):
+    # Nothing answers the AccessError: it is raised, never a listing.
+    with pytest.raises(access.AccessDenied):
+        client().get("/bare/examples?page=x")
+    grant(user, {"http.GET": [EXAMPLE_LIST]}, "A")
+    make("a")
+
+    response = client(user).get("/bare/examples")
+
+    assert response.status_code == 200, response.content
+    assert response.json()["count"] == 1

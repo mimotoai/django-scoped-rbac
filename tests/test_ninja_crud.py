@@ -9,6 +9,7 @@ import json
 import pytest
 from django.test import Client
 from django.utils.http import quote_etag
+from ninja import Schema
 
 from scoped_rbac import iris, problems, semantic
 from scoped_rbac.models import Role, RoleAssignment
@@ -1177,3 +1178,65 @@ def test_a_holder_of_a_stored_role_with_invalid_cel_keeps_the_valid_grants(
     granted = {"http.GET": {ROLE: True}}
     assert policy.body == {"B": granted, SOME_CONTEXT: granted}
     assert any(str(bad.pk) in record.getMessage() for record in caplog.records)
+
+
+class ThingIn(Schema):
+    name: str
+    rbac_context: str
+
+
+class ThingOut(Schema):
+    id: int
+    name: str
+    rbac_context: str
+
+
+@pytest.mark.django_db
+def test_a_crud_router_list_works_through_ninjas_test_client(clean_registry, user):
+    # ninja's TestClient(router) serves the router through an API of its own,
+    # without install_error_handlers: the list still checks, then lists.
+    from ninja.testing import TestClient
+
+    grant(user, {"http.GET": [f"{EXAMPLE}/list"]}, "A")
+    ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    ExampleAccessControlledModel.objects.create(name="z", rbac_context="Z")
+    router = crud_router(
+        model=ExampleAccessControlledModel,
+        iri=EXAMPLE,
+        schema_in=ThingIn,
+        schema_out=ThingOut,
+        url_name="exampleaccesscontrolledmodel-detail",
+    )
+
+    response = TestClient(router).get("/?page_size=5", user=user)
+
+    assert response.status_code == 200, response.content
+    body = response.json()
+    assert [entry["content"]["name"] for entry in body["content"]] == ["a"]
+
+
+@pytest.mark.django_db
+def test_a_crud_router_list_filters_its_rows_once(user, monkeypatch):
+    # The list's before (list_check) filters; the handler lists that result.
+    from scoped_rbac import access
+
+    grant(
+        user, {"http.GET": {f"{ROLE}/list": {"condition": "rbac_context == 'A'"}}}, "A"
+    )
+    make_role({}, "A")
+    calls = []
+    filter_authorized = access.filter_authorized
+
+    def counting(*args, **kwargs):
+        calls.append(args)
+        return filter_authorized(*args, **kwargs)
+
+    monkeypatch.setattr(access, "filter_authorized", counting)
+    c = Client()
+    c.force_login(user)
+
+    response = c.get(ROLES)
+
+    assert response.status_code == 200, response.content
+    assert response.json()["count"] == 1
+    assert len(calls) == 1

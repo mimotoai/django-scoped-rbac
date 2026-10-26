@@ -54,7 +54,8 @@ __all__ = [
     "rbac_load",
     "authorized_list",
     "authorize_write",
-    "authorize_before_parameters",
+    "list_check",
+    "checked_list",
     "auth_challenge",
     "save_checked",
     "install_error_handlers",
@@ -316,111 +317,67 @@ def rbac_load(
 def authorized_list(request, queryset: QuerySet, iri: str) -> QuerySet:
     """`queryset` filtered to what the request's user may list (the
     ``"<iri>/list"`` permission, per object), after the request-level check
-    (403 without the permission anywhere): :func:`access.authorized_list`."""
+    (403 without the permission anywhere): :func:`access.authorized_list`.
+    A list operation makes it in its ``before`` (:func:`list_check`), so that
+    it comes before the page parameters, as in DRF."""
     resolve_user(request)
-    # The list's check is made: a validation error raised after it (by the
-    # handler) is not answered after another (authorize_before_parameters).
-    setattr(request, _CHECK_FIRST_ATTR, None)
     return access.authorized_list(
         request, queryset, _permission(request, f"{iri}/list")
     )
 
 
-_CHECK_FIRST_ATTR = "_scoped_rbac_check_first"
+_LIST_ROWS_ATTR = "_scoped_rbac_list_rows"
 
 
-def authorize_before_parameters(check: Callable[[Any], Any]) -> Callable:
+def list_check(
+    iri: str, queryset: QuerySet | Callable[..., QuerySet]
+) -> Callable[..., None]:
     """
-    A run decorator, for ``ninja.decorators.decorate_view``, that makes an
-    operation answer in the DRF front end's order of checks: `check` (called as
-    ``check(request)``, e.g. a list's ``authorized_list``) is decided before an
-    error in the operation's query or path parameters (such as
-    ``scrudful_list``'s ``page`` and ``page_size``), which ninja validates
-    before the handler runs. A parameter error is then answered with the
-    ``AccessError`` `check` raises (401, 403, or 400
-    ``conditional_list_too_large``), if it raises one. ``crud_router``'s list
-    uses it; an adopter's own list operation should too, placed above the
-    operation decorator::
+    The ``before`` of a list operation of resource type `iri`
+    (``scrudful_list(before=list_check(...))``, scrudful 0.7), so it answers
+    in the DRF front end's order of checks: authentication, then
+    :func:`authorized_list` of `queryset` (the request-level check: 401 for
+    the anonymous user, 403; then the per-object filter, whose
+    ``CONDITIONAL_LIST_MAX_ROWS`` limit is a 400 ``conditional_list_too_large``),
+    then ninja's throttles and the operation's parameters (``page`` and
+    ``page_size``). The operation's function returns :func:`checked_list`,
+    the rows it authorized (each request filters its rows once)::
 
-        from ninja.decorators import decorate_view
-
-        def rows(request):
-            return authorized_list(request, Project.objects.order_by("pk"), IRI)
-
-        @decorate_view(authorize_before_parameters(rows))
         @router.api_operation(["GET", "HEAD"], "/", response=list[ProjectOut])
-        @scrudful_list(...)
+        @scrudful_list(
+            href_func=href,
+            before=list_check(IRI, Project.objects.order_by("pk")),
+        )
         def list_projects(request):
-            return rows(request)
+            return checked_list(request)
 
-    It needs :func:`install_error_handlers` (which runs `check` when answering
-    the parameter error), with no ``ValidationError`` handler of your own added
-    after it: a request to an API without it raises ``ImproperlyConfigured``. It
-    needs a synchronous operation. Authentication (the API's ``auth=``) still
-    comes first, as in DRF. Once :func:`authorized_list` has run for the request
-    (in the handler), a later validation error does not run `check` again.
+    `queryset` is a ``QuerySet`` (each request gets its own copy, ``.all()``),
+    or a callable ``(request, **path_params) -> QuerySet``, given the URL's
+    path parameters unvalidated (strings), as scrudful's ``before`` gets them.
+    Its errors are the ``AccessError`` family: :func:`install_error_handlers`
+    answers them (an API without it raises them, as ninja does any exception
+    it has no handler for). scrudful verifies ``before=`` against ninja
+    1.7.x (``ConfigError`` at startup on another release).
     """
 
-    def decorator(run):
-        if inspect.iscoroutinefunction(run):
-            raise ImproperlyConfigured(
-                "authorize_before_parameters needs a synchronous operation (the "
-                "building blocks are synchronous)"
-            )
+    def before(request, **path_params) -> None:
+        rows = queryset(request, **path_params) if callable(queryset) else queryset
+        setattr(request, _LIST_ROWS_ATTR, authorized_list(request, rows.all(), iri))
 
-        @functools.wraps(run)
-        def checked_first(request, *args, **kwargs):
-            _check_wiring(request)
-            setattr(request, _CHECK_FIRST_ATTR, check)
-            return run(request, *args, **kwargs)
-
-        return checked_first
-
-    return decorator
+    return before
 
 
-#: The attribute marking a ``ValidationError`` handler as :func:`_checks_first`'s,
-#: and the one naming the API on its URL patterns' views.
-_CHECKS_FIRST_MARK = "_scoped_rbac_checks_first"
-_API_ATTR = "_scoped_rbac_api"
-
-
-def _checks_first(api, handler):
-    """`handler` of `api`'s ``ValidationError``, answering first the
-    ``AccessError`` of a pending :func:`authorize_before_parameters` check."""
-
-    def validation_error(request, exc):
-        check = getattr(request, _CHECK_FIRST_ATTR, None)
-        if check is not None:
-            setattr(request, _CHECK_FIRST_ATTR, None)
-            try:
-                check(request)
-            except access.AccessError as error:
-                return api.on_exception(request, error)
-        return handler(request, exc)
-
-    setattr(validation_error, _CHECKS_FIRST_MARK, True)
-    return validation_error
-
-
-def _check_wiring(request) -> None:
-    """Raise ``ImproperlyConfigured`` unless the API serving `request` answers
-    its ``ValidationError`` with :func:`install_error_handlers`' handler (else
-    :func:`authorize_before_parameters` would silently do nothing). A request
-    that was not routed (no ``resolver_match``) is not checked."""
-    match = getattr(request, "resolver_match", None)
-    if match is None:
-        return
-    api = getattr(match.func, _API_ATTR, None)
-    handlers = getattr(api, "_exception_handlers", {})
-    if not getattr(
-        handlers.get(ninja_errors.ValidationError), _CHECKS_FIRST_MARK, False
-    ):
-        raise ImproperlyConfigured(
-            "authorize_before_parameters needs install_error_handlers(api) on the "
-            "API serving the operation, with no ValidationError handler added "
-            "after it"
-        )
+def checked_list(request) -> QuerySet:
+    """The rows the :func:`list_check` of the request's operation authorized:
+    what its list operation returns. ``RuntimeError`` when no list_check ran
+    for the request (fail closed: nothing is listed unchecked)."""
+    try:
+        return getattr(request, _LIST_ROWS_ATTR)
+    except AttributeError:
+        raise RuntimeError(
+            "checked_list: no list_check ran for this request; pass "
+            "list_check(iri, queryset) as the operation's scrudful_list(before=...)"
+        ) from None
 
 
 def authorize_write(
@@ -630,11 +587,6 @@ def install_error_handlers(api: NinjaAPI) -> None:
     _wrap_url_patterns(api)
     if not problems.uniform_errors("ninja"):
         api.add_exception_handler(access.AccessError, _native_access_error(api))
-        native = api._exception_handlers.get(ninja_errors.ValidationError)
-        if native is not None:
-            api.add_exception_handler(
-                ninja_errors.ValidationError, _checks_first(api, native)
-            )
         native_401 = api._lookup_exception_handler(ninja_errors.AuthenticationError())
         if native_401 is not None and not getattr(native_401, _AUTH_ATTR, False):
             api.add_exception_handler(
@@ -686,9 +638,7 @@ def install_error_handlers(api: NinjaAPI) -> None:
         return respond(request, 404, problems.error_problem(404, detail=detail))
 
     api.add_exception_handler(access.AccessError, access_error)
-    api.add_exception_handler(
-        ninja_errors.ValidationError, _checks_first(api, validation_error)
-    )
+    api.add_exception_handler(ninja_errors.ValidationError, validation_error)
     api.add_exception_handler(ninja_errors.AuthenticationError, authentication_error)
     api.add_exception_handler(ninja_errors.HttpError, http_error)
     api.add_exception_handler(Http404, not_found)
@@ -900,7 +850,6 @@ def _wrap_view(api, callback, mark):
                 return as_drf(request, callback(request, *args, **kwargs))
 
         setattr(view, _URLS_WRAPPED, True)
-        setattr(view, _API_ATTR, api)
     if mark is not None:
         setattr(view, DETAIL_MARK, mark)
     return view
