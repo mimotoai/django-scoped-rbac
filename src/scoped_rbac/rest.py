@@ -70,10 +70,7 @@ _is_reserved_context = access.is_reserved_context
 _ANY_CONTEXT = ANY
 
 
-def _is_json(media_type):
-    return isinstance(media_type, str) and (
-        media_type == "application/json" or media_type.endswith("+json")
-    )
+_is_json = bodies.is_json_media_type
 
 
 class JSONOnlyNegotiation(BaseContentNegotiation):
@@ -188,8 +185,8 @@ class RbacPagination(ScrudfulPagination):
     reads them (pydantic's lax ``int``: ``"2.0"`` is 2, ``"٣"`` is not an
     integer), and a 400 names each bad one, with the canonical validation
     codes: ``invalid`` (not an integer), ``min_value`` (below 1) and
-    ``max_value`` (above `max_page_size`). scrudful 0.7's
-    ``ScrudfulPagination`` does all of this: don't override its ``_integer``
+    ``max_value`` (above `max_page_size`). scrudful's ``ScrudfulPagination``
+    (0.8, as required; this parsing since 0.7) does all of this: don't override its ``_integer``
     in a subclass (the 400 would then name the first bad parameter only);
     override ``_parse_parameter`` instead.
     """
@@ -628,7 +625,7 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
 class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     """
     A model viewset authorized by scoped-rbac and served as Semantic HTTP 0.1
-    through scrudful 0.6. Each subclass is decorated with
+    through scrudful 0.8. Each subclass is decorated with
     :func:`scrudful.rest_framework.scrudful_viewset` when it is created, with a
     ``Meta`` built by :meth:`scrudful_meta`. Request bodies are JSON only
     (``parser_classes = [RbacJSONParser]``; set ``parser_classes`` to accept

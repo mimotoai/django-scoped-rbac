@@ -979,7 +979,7 @@ def _json_as_drf(api: NinjaAPI) -> None:
         renderer = api.renderer = DRFStyleJSONRenderer()
     if getattr(renderer, "media_type", None) == "application/json":
         api.get_content_type = lambda: renderer.media_type
-        # scrudful (0.7) writes its own responses (OPTIONS, 400 / 412 / 428)
+        # scrudful (since 0.7) writes its own responses (OPTIONS, 400 / 412 / 428)
         # and the error entity's Content-Type with the renderer's charset:
         # the exception handlers' answers and the URL patterns' views drop it
         # (_without_charset).
@@ -1010,7 +1010,7 @@ def _without_charset(api, response):
         return response
     media_type, parameters = parse_header_parameters(content_type)
     if (
-        (media_type == "application/json" or media_type.endswith("+json"))
+        bodies.is_json_media_type(media_type)
         and len(parameters) == 1
         and parameters.get("charset", "").lower() == "utf-8"
     ):
@@ -1023,7 +1023,7 @@ def _denies_anonymous(request, exc) -> bool:
         return False
     # A request without a user (no authentication middleware) is the anonymous
     # user's, as everywhere else (resolve_user gives it AnonymousUser).
-    user = getattr(request, "user", None)
+    user = access.request_user(request)
     return user is None or not user.is_authenticated
 
 

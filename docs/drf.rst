@@ -193,7 +193,7 @@ Validators
    Subclass ``IsAuthorized`` and set it in ``permission_classes``.
 
 Pagination
-   ``pagination_class`` (default ``rest.RbacPagination``: scrudful 0.7's
+   ``pagination_class`` (default ``rest.RbacPagination``: scrudful's
    ``ScrudfulPagination`` with ``page_size`` 100, at most 1000). It reads ``page`` and
    ``page_size`` as the ninja front end does (pydantic's lax ``int``) and names every
    bad one in a 400. To read them otherwise, override ``_parse_parameter`` in a

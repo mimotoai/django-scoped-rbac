@@ -15,7 +15,16 @@ import io
 import json
 from typing import Any
 
-__all__ = ["decode_json", "check_read_alike"]
+__all__ = ["decode_json", "check_read_alike", "is_json_media_type"]
+
+
+def is_json_media_type(media_type) -> bool:
+    """Whether `media_type` (without parameters) is JSON as both front ends
+    send it: ``application/json`` or a ``+json`` type (e.g.
+    ``application/problem+json``)."""
+    return isinstance(media_type, str) and (
+        media_type == "application/json" or media_type.endswith("+json")
+    )
 
 
 def _reject_constant(name):
