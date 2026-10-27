@@ -450,6 +450,35 @@ for r in RESOURCES:
         )
 
 
+# Deeply nested bodies: one json.loads parses (3000 levels) is read alike by
+# both front ends (and compared iteratively when its charset isn't UTF-8); one
+# too deep for the interpreter (100000) is a 400 parse_error, not a 500.
+def _deep(depth, wrap):
+    nested = "[" * depth + "]" * depth
+    return wrap.replace("NESTED", nested)
+
+
+for depth in (3000, 100000):
+    for shape, wrap in (
+        ("list", "NESTED"),
+        ("field", '{"rbac_context": "A", "name": NESTED}'),
+    ):
+        for charset in ("utf-8", "latin-1"):
+            for method, path, headers in (
+                ("POST", EXAMPLES, None),
+                ("PUT", EXAMPLES + "{example}/", if_match("example")),
+            ):
+                case(
+                    f"deep-{depth}-{shape}-{charset}-{method.lower()}",
+                    world(**{"": EDIT, "A": EDIT}),
+                    method,
+                    path,
+                    headers=headers,
+                    content=_deep(depth, wrap).encode(),
+                    content_type=f"application/json; charset={charset}",
+                )
+
+
 # Reserved contexts: refused (400) whatever the user's grants, before the save
 # for a body that names one (every grant is also held in __SOME_CONTEXT__), and
 # for a PATCH after the object check (DRF: after the save, the reserved check

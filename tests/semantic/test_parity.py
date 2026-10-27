@@ -315,6 +315,13 @@ LISTED_CONTEXT_STATUSES = {
         for method in ("put", "patch", "create")
         for label in ("some-context", "reserved-no-grant", "star")
     },
+    **{
+        f"deep-{depth}-{shape}-{charset}-{method}": 400
+        for depth in (3000, 100000)
+        for shape in ("list", "field")
+        for charset in ("utf-8", "latin-1")
+        for method in ("post", "put")
+    },
     # A create conditional on the RoleAssignment's role or user IRI.
     "delegated-ra-create-role": 201,
     "delegated-ra-create-other-role": 403,

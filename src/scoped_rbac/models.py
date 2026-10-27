@@ -293,14 +293,35 @@ class RoleAssignment(AccessControlledModel):
         ``user`` and ``role``, the IRIs the API's bodies carry (the
         ``USER_IRI`` setting's, and the role's detail URL on the front end
         serving `request`), so that a grant conditional on them ("may assign
-        role X") holds alike for the request body and for the saved object."""
+        role X") holds alike for the request body and for the saved object.
+        The IRIs are computed once per user and role in a request (a
+        conditional list evaluates every row)."""
         from . import iris
 
-        fields = {**self.to_cel(), "user": iris.user_iri(request, self.user)}
-        role = iris.role_iri(request, self.role_id)
-        if role is not None:
-            fields["role"] = role
+        cache = _cel_iri_cache(request)
+        user_key = ("user", self.user_id)
+        if user_key not in cache:
+            cache[user_key] = iris.user_iri(request, self.user)
+        role_key = ("role", self.role_id)
+        if role_key not in cache:
+            cache[role_key] = iris.role_iri(request, self.role_id)
+        fields = {**self.to_cel(), "user": cache[user_key]}
+        if cache[role_key] is not None:
+            fields["role"] = cache[role_key]
         return fields
+
+
+_CEL_IRI_CACHE_ATTR = "_scoped_rbac_cel_iris"
+
+
+def _cel_iri_cache(request) -> dict:
+    """The cache of the IRIs conditions read (see
+    ``RoleAssignment.cel_resource``) on `request` itself (a DRF ``Request``
+    and its ``HttpRequest`` may build different role IRIs)."""
+    cache = request.__dict__.get(_CEL_IRI_CACHE_ATTR)
+    if cache is None:
+        cache = request.__dict__[_CEL_IRI_CACHE_ATTR] = {}
+    return cache
 
 
 # TODO Figure out how to support custom User models

@@ -141,7 +141,14 @@ class RbacJSONParser(JSONParser):
 
     def parse(self, stream, media_type=None, parser_context=None):
         body = stream.read()
-        data = super().parse(io.BytesIO(body), media_type, parser_context)
+        try:
+            data = super().parse(io.BytesIO(body), media_type, parser_context)
+        except RecursionError:
+            # Nested deeper than the interpreter can parse: a 400, as the
+            # ninja front end answers it, not a 500.
+            raise ParseError(
+                "JSON parse error - the body is nested too deeply"
+            ) from None
         encoding = (parser_context or {}).get("encoding", settings.DEFAULT_CHARSET)
         try:
             bodies.check_read_alike(body, data, encoding)

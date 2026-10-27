@@ -552,3 +552,46 @@ def test_a_repeated_rbac_context_needs_each_value(user, column, allowed):
                 body,
                 list_request=False,
             )
+
+
+@pytest.mark.django_db
+def test_role_assignment_iris_are_computed_once_per_request(user, monkeypatch):
+    # A conditional list over many RoleAssignments evaluates each row: their
+    # role and user IRIs are computed once per role and user in a request.
+    from django.contrib.auth import get_user_model
+    from django.test import RequestFactory
+
+    from scoped_rbac import iris
+    from scoped_rbac.models import RoleAssignment
+
+    from .helpers import RA, assign, make_role
+
+    role = make_role({})
+    other = get_user_model().objects.create(username="other")
+    for _ in range(5):
+        assign(other, role, "A")
+    grant(user, {"http.GET": {f"{RA}/list": {"condition": "user != ''"}}}, "A")
+    calls = {"user": 0, "role": 0}
+    user_iri, role_iri = iris.user_iri, iris.role_iri
+
+    def counting_user_iri(request, value):
+        calls["user"] += 1
+        return user_iri(request, value)
+
+    def counting_role_iri(request, pk):
+        calls["role"] += 1
+        return role_iri(request, pk)
+
+    monkeypatch.setattr(iris, "user_iri", counting_user_iri)
+    monkeypatch.setattr(iris, "role_iri", counting_role_iri)
+    request = RequestFactory().get("/")
+    request.user = user
+
+    rows = access.authorized_list(
+        request,
+        RoleAssignment.objects.filter(user=other),
+        Permission("http.GET", f"{RA}/list"),
+    )
+
+    assert rows.count() == 5
+    assert calls == {"user": 1, "role": 1}

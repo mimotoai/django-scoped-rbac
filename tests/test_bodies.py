@@ -97,3 +97,38 @@ def test_same(a, b, same):
 
 def test_the_viewset_parses_with_rbac_json_parser():
     assert AccessControlledModelViewSet.parser_classes == [RbacJSONParser]
+
+
+@pytest.mark.parametrize(
+    "encoding, reads", [("utf-8", 0), ("UTF8", 0), ("ascii", 0), ("latin-1", 1)]
+)
+def test_a_utf8_body_is_not_read_twice(monkeypatch, encoding, reads):
+    # Parsed as UTF-8 (or ASCII), json.loads of the bytes reads it alike.
+    calls = []
+    loads = bodies.json.loads
+
+    def counting(*args, **kwargs):
+        calls.append(args)
+        return loads(*args, **kwargs)
+
+    monkeypatch.setattr(bodies.json, "loads", counting)
+
+    bodies.check_read_alike(b'{"a": 1}', {"a": 1}, encoding)
+
+    assert len(calls) == reads
+
+
+def test_same_compares_any_depth_json_loads_parses():
+    deep = "[" * 3000 + "]" * 3000
+    import json
+
+    assert bodies._same(json.loads(deep), json.loads(deep))
+    assert not bodies._same(json.loads(deep), json.loads("[" * 2999 + "]" * 2999))
+
+
+def test_a_body_nested_too_deeply_is_a_parse_error():
+    body = b"[" * 100000 + b"]" * 100000
+    with pytest.raises(ValueError):
+        bodies.decode_json(body, "utf-8")
+    refused = parse(RbacJSONParser(), body, "utf-8")
+    assert refused == ("ParseError", "JSON parse error - the body is nested too deeply")

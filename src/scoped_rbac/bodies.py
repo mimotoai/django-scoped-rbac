@@ -38,7 +38,12 @@ def decode_json(body: bytes, encoding: str) -> Any:
     except (LookupError, UnicodeError):
         raise ValueError(f"unsupported charset {encoding!r}") from None
     text = codecs.getreader(encoding)(io.BytesIO(body)).read()
-    parsed = json.loads(text, parse_constant=_reject_constant)
+    try:
+        parsed = json.loads(text, parse_constant=_reject_constant)
+    except RecursionError:
+        # Nested deeper than the interpreter can parse: a 400, as DRF's
+        # RbacJSONParser answers it, not a 500.
+        raise ValueError("the body is nested too deeply") from None
     check_read_alike(body, parsed, encoding)
     return parsed
 
@@ -48,7 +53,17 @@ def check_read_alike(body: bytes, parsed: Any, encoding: str) -> None:
     Raise ``ValueError`` when ``json.loads(body)`` (ninja's parser) reads
     `body` as another value than `parsed`, its reading as `encoding`. A body
     ``json.loads`` cannot read passes: no payload is validated from it.
+
+    A body read as UTF-8 (or ASCII) is not read again: the readings agree.
+    One that parsed as UTF-8 JSON has no byte-order mark and no NUL byte (JSON
+    text has none outside strings, and a strict reading refuses one inside),
+    so ``json.loads`` of its bytes detects UTF-8 too.
     """
+    try:
+        if codecs.lookup(encoding).name in _READ_ALIKE_ENCODINGS:
+            return
+    except LookupError:
+        pass
     try:
         as_bytes_read = json.loads(body)
     except (ValueError, RecursionError):
@@ -59,15 +74,29 @@ def check_read_alike(body: bytes, parsed: Any, encoding: str) -> None:
         )
 
 
+_READ_ALIKE_ENCODINGS = ("utf-8", "ascii")
+
+
 def _same(a: Any, b: Any) -> bool:
     """JSON values equal, ``NaN`` equal to itself (DRF's ``STRICT_JSON = False``
-    reads it), and ``1`` not equal to ``1.0`` or ``True``."""
-    if type(a) is not type(b):
-        return False
-    if isinstance(a, dict):
-        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
-    if isinstance(a, list):
-        return len(a) == len(b) and all(map(_same, a, b))
-    if isinstance(a, float) and a != a:
-        return b != b
-    return a == b
+    reads it), and ``1`` not equal to ``1.0`` or ``True``. Iterative, so any
+    depth ``json.loads`` parses is compared."""
+    pending = [(a, b)]
+    while pending:
+        a, b = pending.pop()
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, dict):
+            if a.keys() != b.keys():
+                return False
+            pending.extend((a[key], b[key]) for key in a)
+        elif isinstance(a, list):
+            if len(a) != len(b):
+                return False
+            pending.extend(zip(a, b, strict=True))
+        elif isinstance(a, float) and a != a:
+            if b == b:
+                return False
+        elif a != b:
+            return False
+    return True
