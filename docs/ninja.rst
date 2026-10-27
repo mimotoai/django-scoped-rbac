@@ -409,7 +409,13 @@ Consequences:
   ``TestClient``). An ``Authorization`` header or an API key that did not itself
   authenticate the request (an ambient Basic gate the browser re-sends, a key
   added to a URL) exempts nothing, nor does such an auth that authenticated
-  without its credential (e.g. a subclass falling back to the session's user). Give your own non-cookie auth one of those
+  without its credential (e.g. a subclass falling back to the session's user).
+  To know which auth object succeeded, scoped-rbac runs its own copy of ninja's
+  authentication loop, installed only where the operation's
+  ``_run_authentication`` is ninja 1.7.0's or 1.7.1's (by a digest of its
+  source, as scrudful guards its copy of ninja's checks); on any other (another
+  ninja, an ``Operation`` subclass overriding it) it logs a warning once and
+  every unsafe request by the session's user is CSRF-checked. Give your own non-cookie auth one of those
   base classes for its requests to be exempt.
 * **API-key auth** (a ninja auth class whose ``request.auth`` is not a user) without a
   ``NINJA_USER`` hook authorizes as the anonymous user, never as the session's

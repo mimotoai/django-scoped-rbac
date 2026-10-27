@@ -188,12 +188,23 @@ def _authenticated_by_header_credential(request) -> bool:
 def _record_authenticator(operation) -> None:
     """Make `operation` record, on the request, the auth object that
     authenticated it: ninja's ``_run_authentication`` (1.7), for this
-    operation, with the success recorded. An operation this is not done for
-    records nothing, so its session users are CSRF-checked (fail closed)."""
+    operation, with the success recorded, if its class runs the code this
+    copy was written from (:mod:`._ninja_code`, by the digest of its source).
+    An operation this is not done for records nothing, so its session users
+    are CSRF-checked (fail closed)."""
     if getattr(operation, _AUTHENTICATOR_ATTR, False):
         return
     from ninja.errors import AuthenticationError
+    from ninja.operation import AsyncOperation
     from ninja.utils import is_async_callable
+
+    from ._ninja_code import is_known_run_authentication
+
+    kind = "AsyncOperation" if isinstance(operation, AsyncOperation) else "Operation"
+    if not is_known_run_authentication(type(operation)._run_authentication, kind):
+        # Not the code this copy was written from: ninja's own loop stays, and
+        # nothing is recorded (every session user is CSRF-checked).
+        return
 
     def is_async(callback):
         return is_async_callable(callback) or getattr(callback, "is_async", False)

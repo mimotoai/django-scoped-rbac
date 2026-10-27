@@ -439,3 +439,62 @@ def test_an_async_operation_decides_csrf_as_a_sync_one(user, mount, credential, 
     response = client.post(f"/{mount}/publish-async", {"name": "x"}, **headers)
 
     assert response.status_code == status, response.content
+
+
+def test_the_installed_ninja_authentication_loop_is_a_known_one():
+    # The copy recording the authenticator was written from ninja 1.7.0 /
+    # 1.7.1: another ninja must surface here (and fails closed meanwhile).
+    from ninja.operation import AsyncOperation, Operation
+
+    from scoped_rbac.ninja import _ninja_code
+
+    for cls in (Operation, AsyncOperation):
+        assert (
+            _ninja_code.source_digest(cls._run_authentication)
+            in (_ninja_code.KNOWN_RUN_AUTHENTICATION[cls.__name__])
+        ), cls
+
+
+@pytest.fixture
+def unknown_ninja(monkeypatch, caplog):
+    """ninja's authentication loop is not the code the copy was written from
+    (its warning, logged as the API's routes are built, in `caplog`)."""
+    import sys
+    import types
+
+    from django.test import override_settings
+
+    from scoped_rbac.ninja import _ninja_code
+
+    monkeypatch.setattr(
+        _ninja_code,
+        "KNOWN_RUN_AUTHENTICATION",
+        {"Operation": frozenset(), "AsyncOperation": frozenset()},
+    )
+    _ninja_code.is_known_run_authentication.cache_clear()
+    caplog.set_level("WARNING", logger="scoped_rbac")
+    module = types.ModuleType("tests.unknown_ninja_urls")
+    module.urlpatterns = [
+        path("bearer/", api("unknown-bearer", Bearer()).urls),
+        path("semantic/", include("scoped_rbac.semantic_urls")),
+    ]
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    with override_settings(ROOT_URLCONF=module.__name__):
+        yield
+    _ninja_code.is_known_run_authentication.cache_clear()
+
+
+@pytest.mark.parametrize("session, status", [(True, 403), (False, 201)])
+def test_an_unknown_ninja_fails_closed(user, unknown_ninja, caplog, session, status):
+    # The authenticator can't be told: every unsafe request by the session's
+    # user is CSRF-checked; a token client without a session still works.
+    grant(user, {"http.POST": [ROLE], "http.GET": [ROLE]}, "")
+    client = Client(enforce_csrf_checks=True)
+    if session:
+        client.force_login(user)
+
+    response = post_role(client, "bearer", HTTP_AUTHORIZATION=f"Bearer {user.username}")
+
+    assert response.status_code == status, response.content
+    warnings = [r.getMessage() for r in caplog.get_records("setup")]
+    assert any("does not recognise" in message for message in warnings)
