@@ -480,6 +480,12 @@ exists is not, which tells an assigner which primary keys exist. This is a
 deliberate consequence of that decision, the same on both front ends; grant
 ``http.POST`` / ``http.PUT`` on ``rbac.RoleAssignment`` accordingly.
 
+**Deleting a Role deletes its assignments, wherever they are.** A
+RoleAssignment's ``role`` cascades: whoever may ``DELETE`` a Role (in the Role's
+context) removes every assignment of it, in every context, including those they
+have no rights in, which the delete does not check. Grant ``http.DELETE`` on
+``rbac.Role`` only where that is acceptable (a GitLab issue tracks a check).
+
 **Models listed per object**: a model without an rbac_context column (contexts
 only from ``rbac_contexts``, e.g. relations), a model with the column that also
 defines its own ``rbac_contexts`` (a class attribute such as a property, or a

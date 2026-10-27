@@ -65,6 +65,16 @@ created with a parser of your own (``NinjaAPI(parser=...)``) is refused
 (``ImproperlyConfigured``): it could read a body otherwise than it was authorized;
 subclass ``RbacBodyParser`` without changing ``parse_body`` instead.
 
+**Testing**: ninja's ``ninja.testing.TestClient`` builds requests without
+``CONTENT_LENGTH``, ``CONTENT_TYPE`` or ``REQUEST_METHOD`` in ``request.META``, so
+scoped-rbac reads their JSON bodies as nothing (``{}``: what is authorized is not
+what a typed body parameter may read; with only ``CONTENT_LENGTH`` given, a 415).
+Test an API through Django's test ``Client`` (``django.test.Client``, which sets
+them, as a server does), or give ``TestClient`` all three, e.g.
+``client.post("/things/", json=body, META={"CONTENT_LENGTH":
+str(len(json.dumps(body))), "CONTENT_TYPE": "application/json", "REQUEST_METHOD":
+"POST"})``.
+
 The system check ``scoped_rbac.E002`` fails if ``scoped_rbac.semantic_urls`` is not in
 the URLconf.
 
