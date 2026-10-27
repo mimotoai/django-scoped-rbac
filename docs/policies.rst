@@ -371,10 +371,10 @@ A PUT or POST is checked twice, on both front ends:
    ``rbac_contexts`` is not among them. A body naming a reserved context
    (``__``-prefixed, ``__SOME_CONTEXT__`` included, or ``"*"``) is refused first, a
    400 ``reserved_rbac_context``, whatever the user's grants. A PATCH is checked in
-   the contexts it writes too (only if it writes ``rbac_context``: without it the
-   object keeps its own), by ``rbac_load`` after the object check, as DRF's
-   post-save check does. ``rbac_load`` and ``item_check`` take
-   ``post_save_checked``:
+   the contexts it writes too (only if it writes one: without it the object keeps
+   its own), by ``rbac_load`` after the object check, as DRF's post-save check
+   does. ``rbac_load`` takes ``post_save_checked``, and its ``item_check`` reads it
+   from the load (``item_check(iri, load=load)``: one source for both):
 
    * ``False`` (the default, ``rbac_load`` alone, no ``save_checked``): what the
      handler may write is checked before the save, a PUT without
@@ -439,7 +439,8 @@ destination. An empty list is refused.
 
    # ninja: the item and create operations' building blocks
    load_project = rbac_load(Project, IRI, contexts_from=contexts_from)
-   check = item_check(IRI, contexts_from=contexts_from)
+   check = item_check(IRI, load=load_project)          # item operations
+   create_check = item_check(IRI, contexts_from=contexts_from)  # the create
    router = crud_router(..., contexts_from=contexts_from)
 
 An operation with a multi-context ``contexts_from`` **must save with
@@ -467,14 +468,21 @@ such as ``{"http.POST": {"rbac.RoleAssignment": {"condition":
 save, on both front ends. An operator function still gets the object itself
 (``policy.RequestResource`` hands CEL the fields and operators the instance).
 
-Objects stored in a reserved context (``__``-prefixed, ``__SOME_CONTEXT__``,
-or ``"*"``) are never listed or read, whatever the
-policy (a grant or condition in ``"*"``, a superuser's): ``filter_authorized`` and
-``scope_by_context`` exclude them in the query itself (``access.exclude_reserved``),
-for a model with an ``rbac_context`` column. A context reserved only once
-normalised (e.g. ``"\u200b__x"``, ``"\uff0a"``) is refused at every write through
-either front end, so it can be stored only by writes that bypass them (the ORM,
-the admin, fixtures), which the read-time filter does not match.
+Objects stored in a reserved context are hidden, whatever the policy (a grant or
+condition in ``"*"``, a superuser's):
+
+* every detail request, for every method, on both front ends, answers 404 for an
+  object whose ``rbac_context`` is reserved, normalised or not
+  (``access.stored_in_reserved_context`` on the fetched object; the lookup's own
+  query also excludes the plain forms);
+* lists exclude, in their own query (``access.exclude_reserved``), the plain
+  forms: an ``rbac_context`` starting with ``__`` or equal to ``"*"``.
+
+A context reserved only once normalised (e.g. ``"\u200b__x"``, ``"\uff0a"``,
+``" __x"``) is refused at every write through either front end, so it can be
+stored only by writes that bypass them (the ORM, the admin, fixtures): such a row
+may appear in a list (model-level validation would prevent storing it: GitLab
+#47), though every detail request answers 404 for it.
 
 
 Wire format

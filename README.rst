@@ -114,7 +114,8 @@ Upgrading from 0.10
   queryset))`` and returns ``checked_list(request)``, so it checks before the
   throttles and filters after them, before its ``page`` / ``page_size``, as DRF
   does (``crud_router`` does this for you).
-* ninja: an item or create operation of your own passes ``**item_check(iri)`` to
+* ninja: an item or create operation of your own passes
+  ``**item_check(iri, load=its_rbac_load)`` (a create: ``**item_check(iri)``) to
   ``@scrudful`` / ``@scrudful_create``, so its request-level check comes before
   the throttles, as in DRF, and validates its body in the handler, not as a typed
   parameter (``crud_router`` does this for you).

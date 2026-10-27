@@ -237,9 +237,11 @@ its contexts, and after an update in its new ``rbac_context``), as
 
 ninja runs an operation's throttles before its handler, and so before ``rbac_load``
 or ``authorize_write``, while DRF checks the permission first (``IsAuthorized``),
-then throttles. To answer in DRF's order, an item or create operation of your own
-passes ``item_check(iri)`` to ``@scrudful`` or ``@scrudful_create`` (scrudful
-0.8.0; ``crud_router`` does):
+then throttles. To answer in DRF's order, an item operation of your own passes
+``item_check(iri, load=its_rbac_load)`` to ``@scrudful`` (the hook then reads the
+load's ``contexts_from`` and ``post_save_checked``), and a create
+``item_check(iri)`` (or ``item_check(iri, contexts_from=...)``) to
+``@scrudful_create`` (scrudful 0.8.0; ``crud_router`` does):
 
 .. code-block:: python
 
@@ -254,7 +256,7 @@ passes ``item_check(iri)`` to ``@scrudful`` or ``@scrudful_create`` (scrudful
    load_project = rbac_load(Project, IRI)
 
    @router.put("/{pk}/", response=ProjectOut)
-   @scrudful(load=load_project, **item_check(IRI), **validators)
+   @scrudful(load=load_project, **item_check(IRI, load=load_project), **validators)
    def replace_project(request, pk: str, obj):
        # The body is validated here, after the lookup and the preconditions.
        values = validate_body(request, ProjectIn, request_json(request))

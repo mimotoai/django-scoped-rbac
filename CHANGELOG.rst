@@ -251,11 +251,15 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   handler without ``save_checked`` may write a schema default there.
 
 * **Behaviour change (both front ends):** objects stored in a reserved context
-  are never listed or read, whatever the policy, a grant or condition in
-  ``"*"`` and a superuser's included (``access.exclude_reserved``, a filter of
-  the list's own query: an ``rbac_context`` starting with ``__`` or equal to
-  ``"*"``; only ``__SOME_CONTEXT__`` was excluded, and not for an unrestricted
-  policy).
+  are hidden, whatever the policy, a grant or condition in ``"*"`` and a
+  superuser's included: every detail request, for every method, answers 404
+  for one whose ``rbac_context`` is reserved, normalised or not (PUT, PATCH
+  and DELETE reached a row stored in ``__SOME_CONTEXT__``, where every grant is
+  also held: DRF's DELETE was a 204); lists exclude the plain forms in their own
+  query (``access.exclude_reserved``: an ``rbac_context`` starting with ``__``
+  or equal to ``"*"``). A context reserved only once normalised can be stored
+  only by writes that bypass both front ends (GitLab #47) and may then be
+  listed.
 
 * DRF: a detail lookup is narrowed by context only (no per-row condition, no
   ``conditional_list_too_large`` on a single-object GET) whenever
@@ -276,10 +280,24 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * ninja: ``rbac_load`` checks a PATCH that writes contexts (by default its
   ``rbac_context``, only if it has one) in them, after the object check, as
   DRF's post-save check does; reserved ones are a 400. Pass
-  ``post_save_checked=True`` to ``rbac_load`` and ``item_check`` from an
-  operation that saves with ``save_checked`` to answer in DRF's exact order
-  (``crud_router`` does): a PUT without ``rbac_context`` then keeps the object's
-  and a PATCH's destination is checked after the body's validation.
+  ``post_save_checked=True`` to ``rbac_load`` from an operation that saves with
+  ``save_checked`` to answer in DRF's exact order (``crud_router`` does): a PUT
+  without ``rbac_context`` then keeps the object's and a PATCH's destination is
+  checked after the body's validation. ``item_check(iri, load=load)`` reads the
+  load's ``contexts_from`` and ``post_save_checked`` (one source for both).
+
+* **The contexts_from contract (both front ends):** every ``contexts_from``
+  (``IsAuthorized``'s and a serializer's, ninja's ``contexts_from=``) returns
+  the contexts the body writes, or ``None`` when it writes none; the default
+  (``access.body_contexts``) returns ``None`` for a body without
+  ``rbac_context``. One rule (``access.request_contexts``) then decides: a
+  POST writing none is checked in ``""``, a PUT in ``""`` (``rbac_load`` alone)
+  or as keeping the object's context (DRF, ``crud_router``), a PATCH writing
+  none has no destination check, a PATCH writing contexts is checked in them.
+  A list, as adopters' serializer ``contexts_from`` returned before, is the
+  contexts written. A serializer's ``contexts_from`` gets ``{}`` for a JSON
+  string, number or null body, as in ninja (a list body is still passed as it
+  is, for bulk creates).
 
 * The default contexts of a PUT's or POST's request-level check
   (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
