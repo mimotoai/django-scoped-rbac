@@ -481,11 +481,23 @@ deliberate consequence of that decision, the same on both front ends; grant
 ``http.POST`` / ``http.PUT`` on ``rbac.RoleAssignment`` accordingly.
 
 **Models without an rbac_context column** (contexts only from ``rbac_contexts``,
-e.g. relations) are scoped per object: a list evaluates each object in any one of
-its contexts (``contexts_for``; at most ``CONDITIONAL_LIST_MAX_ROWS`` objects, as
-for conditional grants), a detail lookup leaves the object check to decide that
-one object; an unrestricted policy (a superuser, a grant in ``"*"``) lists every
-object.
+e.g. relations) are scoped per object: a list reads each object's contexts
+(``contexts_for``) and keeps it if any one of them grants the list outright,
+without evaluating anything; only objects whose grant needs a condition evaluated
+count against ``CONDITIONAL_LIST_MAX_ROWS``. A detail lookup leaves the object
+check to decide that one object. An object's reserved contexts (``__``-prefixed,
+``"*"``, normalised or not) grant nothing, in lists and object checks alike
+(``access.usable_contexts``): an object whose only contexts are reserved has none,
+so only a superuser may read or act on it (404 to everyone else), and only a
+superuser's list includes it, even under a grant in every context.
+
+``contexts_for`` is called once per object, so the view's queryset should
+prefetch the relations it reads (``prefetch_related("tags")``) and
+``rbac_contexts`` should read the prefetched rows, or a list costs a query per
+object. Read them only if they came from the instance's own database
+(``row._state.db == self._state.db``), else query that database: a read router
+may send a prefetch to a replica, which cannot see the write a post-save check is
+checking (the test model ``ExampleTaggedContextsModel`` does this).
 
 Objects stored in a reserved context are hidden, whatever the policy (a grant or
 condition in ``"*"``, a superuser's):

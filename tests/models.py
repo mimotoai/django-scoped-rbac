@@ -96,8 +96,19 @@ class ExampleTaggedContextsModel(ScopedRbacTestModel, models.Model):
 
     @property
     def rbac_contexts(self):
-        # Read from the database this instance came from, not the read router's.
+        # A prefetch (the viewset's get_queryset) saves a query per object when
+        # listing, but only tags read from this instance's database count: a
+        # read router may have sent the prefetch elsewhere (e.g. a replica that
+        # lacks this request's writes). Else read from this instance's database.
+        prefetched = getattr(self, "_prefetched_objects_cache", {}).get("tags")
+        if prefetched is not None:
+            tags = list(prefetched)
+            if tags and all(tag._state.db == self._state.db for tag in tags):
+                return [tag.ctx for tag in tags]
         return [tag.ctx for tag in self.tags.using(self._state.db)]
+
+    def to_cel(self):
+        return {"id": self.pk}
 
 
 class ExampleCachedContextsModel(ScopedRbacTestModel, models.Model):

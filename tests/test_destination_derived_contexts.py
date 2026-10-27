@@ -470,3 +470,31 @@ def test_a_reserved_context_beside_a_granted_one_grants_nothing(user):
     response = client_for(user).get(TAGGED_URL.format(target.pk))
 
     assert response.status_code == 404, response.content
+
+
+@pytest.mark.parametrize("condition", [None, "true"])
+@pytest.mark.django_db
+def test_a_per_object_list_with_prefetched_contexts_reads_no_row_twice(user, condition):
+    # The viewset prefetches the tags its rbac_contexts read: listing 2 or 6
+    # objects (outright or by a condition) costs the same number of queries.
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    grant(user, {"http.GET": [TAGGED]}, "A")
+    if condition is None:
+        grant(user, {"http.GET": [f"{TAGGED}/list"]}, "A")
+    else:
+        grant(user, {"http.GET": {f"{TAGGED}/list": {"condition": condition}}}, "A")
+    client = client_for(user)
+    url = TAGGED_URL.format("").rstrip("/") + "/"
+
+    def queries_listing(n):
+        while ExampleTaggedContextsModel.objects.count() < n:
+            tagged("A", "B")
+        with CaptureQueriesContext(connection) as captured:
+            response = client.get(url)
+        assert response.status_code == 200, response.content
+        assert response.json()["count"] == n
+        return len(captured)
+
+    assert queries_listing(2) == queries_listing(6)

@@ -755,9 +755,14 @@ def filter_authorized(
     are not candidates and do not count.
     """
     scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
-    if scope.unrestricted:
+    if scope.unrestricted and has_context_column(queryset.model):
         return exclude_reserved(queryset)
-    if not (scope.outright or scope.conditional or scope.conditional_anywhere):
+    if not (
+        scope.unrestricted
+        or scope.outright
+        or scope.conditional
+        or scope.conditional_anywhere
+    ):
         return queryset.none()
     if not has_context_column(queryset.model):
         return _filter_per_object(
@@ -801,13 +806,22 @@ def _filter_per_object(queryset, policy, permission, request, contexts_for, scop
     only objects whose grant needs a condition evaluated (each object the
     resource of its conditions) count against ``CONDITIONAL_LIST_MAX_ROWS``
     (`ConditionalListTooLarge` past it). ``contexts_for`` is called once per
-    object: a ``get_queryset`` should prefetch the relations it reads.
+    object: a ``get_queryset`` should prefetch the relations it reads. As
+    :func:`may_act_on`, an object with no usable contexts is listed to
+    superusers only, even by a grant in every context.
     """
+    if scope.unrestricted:
+        user = request_user(request)
+        if user is not None and user.is_superuser:
+            return queryset
     max_rows = conditional_list_max_rows()
     allowed_pks = []
     evaluated = 0
     for obj in queryset.iterator(chunk_size=_CANDIDATE_CHUNK_SIZE):
         contexts = usable_contexts(contexts_for(obj))
+        if contexts and scope.unrestricted:
+            allowed_pks.append(obj.pk)
+            continue
         if any(context in scope.outright for context in contexts):
             allowed_pks.append(obj.pk)
             continue

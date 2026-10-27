@@ -60,6 +60,46 @@ def test_may_act_on_no_contexts_is_superuser_only(user, superuser):
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("reserved", [SOME_CONTEXT, "*", "__x", "\uff0a"])
+def test_may_act_on_ignores_reserved_contexts(user, superuser, reserved):
+    # Every grant is also held in SOME_CONTEXT: an object's reserved context
+    # must not grant; with only reserved contexts it has none (superusers only).
+    grant(user, {"http.GET": [EXAMPLE]}, "A")
+    obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+    perm = Permission("http.GET", EXAMPLE)
+    assert not access.may_act_on(request_for(user), perm, obj, [reserved])
+    assert access.may_act_on(request_for(user), perm, obj, [reserved, "A"])
+    assert access.may_act_on(request_for(superuser), perm, obj, [reserved])
+
+
+@pytest.mark.django_db
+def test_an_unrestricted_per_object_list_drops_objects_without_usable_contexts(
+    user, superuser
+):
+    # As may_act_on: an object with no usable contexts is a superuser's only,
+    # even to a policy granting the list in every context.
+    from .helpers import TAGGED, tagged
+    from .models import ExampleTaggedContextsModel
+
+    kept = tagged("A")
+    tagged()
+    tagged("__x")
+    tagged(SOME_CONTEXT)
+    perm = Permission("http.GET", f"{TAGGED}/list")
+
+    def listed(who):
+        return access.filter_authorized(
+            ExampleTaggedContextsModel.objects.all(),
+            access.ALLOWED,
+            perm,
+            request=request_for(who),
+        )
+
+    assert [o.pk for o in listed(user)] == [kept.pk]
+    assert listed(superuser).count() == 4
+
+
+@pytest.mark.django_db
 def test_filter_authorized_matches_rbac_filter_today(user):
     for context in ("ctx1", "ctx2"):
         ExampleAccessControlledModel.objects.create(name=context, rbac_context=context)
