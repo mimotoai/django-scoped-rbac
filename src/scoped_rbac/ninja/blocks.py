@@ -471,7 +471,9 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
     The destination of a PATCH that writes contexts, after the lookup and the
     object check (where DRF's post-save check of the new ``rbac_context``
     comes): the contexts the body writes (by default its ``rbac_context``, only
-    if it has one: a PATCH without it keeps the object's), reserved ones
+    if it has one: a PATCH without it keeps the object's; with a
+    ``contexts_from`` of your own, its contexts unless they are those of an
+    empty body, i.e. the PATCH writes no context field), reserved ones
     refused (400), else one of them must allow the method, with the object as
     the PATCH would leave it as the resource. A body that cannot be read is
     not checked here: nothing is written from it (a typed body parameter has
@@ -481,11 +483,17 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
         content = request_content(request)
     except ninja_errors.HttpError:
         return
-    if contexts_from is default_contexts_from and "rbac_context" not in content:
-        return
-    contexts = list(contexts_from(content))
-    if not contexts:
-        return
+    if contexts_from is default_contexts_from:
+        if "rbac_context" not in content:
+            return
+        contexts = list(contexts_from(content))
+    else:
+        # A PATCH writes contexts when its contexts differ from an empty
+        # body's: a contexts_from naming "" (or anything) for a body without
+        # context fields does not check a PATCH that moves nothing.
+        contexts = list(contexts_from(content))
+        if not contexts or contexts == list(contexts_from({})):
+            return
     resource = {**access.cel_mapping(request, obj), **content}
     access.authorize_request(
         request, permission, contexts, resource, list_request=False
@@ -671,8 +679,12 @@ def save_checked(
 
     `written_contexts` (default: the object's ``rbac_context`` and
     ``rbac_contexts``, plus ``contexts_for(obj)`` when it is not the default)
-    are the contexts checked for being reserved. Returns what the save created,
-    or the saved object as read back (through `queryset` when given).
+    are the contexts checked for being reserved. `save` saves: for a create it
+    returns what it created (an instance, or several); for an update the saved
+    instance, or ``None`` for `instance` itself (``save=obj.save``). Returns
+    what the save created, or the saved object as read back (through
+    `queryset` when given). An update's move of ``rbac_context`` is told from
+    the stored row, so changing `instance` before the call is checked too.
     """
     resolve_user(request)
     permission = _permission(request, iri)

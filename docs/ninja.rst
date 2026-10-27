@@ -258,9 +258,10 @@ passes ``item_check(iri)`` to ``@scrudful`` or ``@scrudful_create`` (scrudful
    def replace_project(request, pk: str, obj):
        # The body is validated here, after the lookup and the preconditions.
        values = validate_body(request, ProjectIn, request_json(request))
-       return save_checked(
-           request, IRI, instance=obj, save=lambda: update(obj, values)
-       )
+       for name, value in values.items():  # only the fields the body gives
+           setattr(obj, name, value)
+       # save returns the saved instance, or None for obj itself (obj.save)
+       return save_checked(request, IRI, instance=obj, save=obj.save)
 
 ``item_check`` returns ``{"before": ...}``, and both front ends then answer in this
 order:

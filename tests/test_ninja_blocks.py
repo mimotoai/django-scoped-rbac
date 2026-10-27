@@ -1216,3 +1216,48 @@ def test_save_checked_create_needs_its_rbac_context(user, granted, allowed):
         with pytest.raises(access.AccessDenied):
             create()
     assert ExampleBothContextsModel.objects.exists() is allowed
+
+
+def test_save_checked_accepts_a_save_returning_none(user):
+    # save=obj.save returns None: the instance is what was saved.
+    grant(user, {"http.PATCH": [EXAMPLE]}, "A")
+    obj = make("a", "A")
+    request = RequestFactory().patch("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+    obj.name = "b"
+
+    saved = save_checked(request, EXAMPLE, instance=obj, save=obj.save)
+
+    assert saved.name == "b"
+    obj.refresh_from_db()
+    assert obj.name == "b"
+
+
+@pytest.mark.parametrize("granted, allowed", [(["A"], False), (["A", "B"], True)])
+def test_save_checked_sees_a_move_made_before_it_was_called(user, granted, allowed):
+    # The handler moved the column before save_checked: the move is told from
+    # the stored row, not from the instance save_checked received, so the new
+    # rbac_context B must allow it (its rbac_contexts, ctx_a A, are granted).
+    from .helpers import BOTH_CONTEXTS
+    from .models import ExampleBothContextsModel
+
+    for context in granted:
+        grant(user, {"http.PATCH": [BOTH_CONTEXTS]}, context)
+    obj = ExampleBothContextsModel.objects.create(rbac_context="A", ctx_a="A")
+    request = RequestFactory().patch("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+    obj.rbac_context = "B"
+
+    def save():
+        obj.save()
+        return obj
+
+    if allowed:
+        save_checked(request, BOTH_CONTEXTS, instance=obj, save=save)
+    else:
+        with pytest.raises(access.AccessDenied):
+            save_checked(request, BOTH_CONTEXTS, instance=obj, save=save)
+    obj.refresh_from_db()
+    assert obj.rbac_context == ("B" if allowed else "A")

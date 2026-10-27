@@ -9,7 +9,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models, transaction
 from django.db.models import Q, QuerySet
 
@@ -252,6 +252,26 @@ def is_saved_instance(instance):
 
 
 _NO_RBAC_CONTEXT = object()
+
+
+def _stored_column(instance: models.Model, db: str):
+    """`instance`'s ``rbac_context`` as stored in `db` (the row's), when it is a
+    model field; else the instance's (e.g. a property), or `_NO_RBAC_CONTEXT`
+    when it has none."""
+    try:
+        field = instance._meta.get_field("rbac_context")
+    except FieldDoesNotExist:
+        field = None
+    if field is not None and getattr(field, "concrete", False):
+        stored = (
+            type(instance)
+            ._base_manager.using(db)
+            .filter(pk=instance.pk)
+            .values_list(field.attname, flat=True)
+        )
+        for value in stored:
+            return value
+    return getattr(instance, "rbac_context", _NO_RBAC_CONTEXT)
 
 
 def may_act_in(request, permission: Permission, context: str, resource=None) -> bool:
@@ -704,12 +724,25 @@ class SaveCheck:
         return result
 
     def update(
-        self, instance: models.Model, save: Callable[[], models.Model], *, db: str
+        self,
+        instance: models.Model,
+        save: Callable[[], models.Model | None],
+        *,
+        db: str,
     ) -> models.Model:
+        """
+        Run `save` (which saves `instance` and returns the saved instance, or
+        ``None`` for `instance` itself, e.g. ``instance.save``) and check the
+        persisted copy. A move of the ``rbac_context`` column is told from the
+        stored row, read on `db` before the save, so a change made to
+        `instance` before this call is checked as a move too.
+        """
         pk_before = instance.pk
-        column_before = getattr(instance, "rbac_context", _NO_RBAC_CONTEXT)
         with transaction.atomic(using=db):
+            column_before = _stored_column(instance, db)
             saved = save()
+            if saved is None:
+                saved = instance
             if saved.pk != pk_before:
                 raise PrimaryKeyChanged()
             persisted = self._persisted(saved, db)

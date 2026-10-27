@@ -60,6 +60,25 @@ def patch_plain(request, pk: str, payload: ExamplePatch, obj):
     return obj
 
 
+def defaulting_contexts(body):
+    """A contexts_from that names "" for a body without context fields."""
+    return [body.get("rbac_context", ""), *body.get("rbac_contexts", [])]
+
+
+load_defaulting = rbac_load(
+    ExampleAccessControlledModel, EXAMPLE, contexts_from=defaulting_contexts
+)
+
+
+@router.patch("/defaulting/{pk}/", response=ExampleOut)
+@scrudful(load=load_defaulting)
+def patch_defaulting(request, pk: str, payload: ExamplePatch, obj):
+    for name, value in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, name, value)
+    obj.save()
+    return obj
+
+
 @router.put("/async/{pk}/", response=ExampleOut)
 @scrudful(load=load)
 async def put_async(request, pk: str, payload: ExampleIn, obj):
@@ -621,3 +640,20 @@ def test_a_reserved_context_is_refused_before_the_save(user, item, route, contex
     response = put(user, route, item, json.dumps({**INTO_B, "rbac_context": context}))
 
     assert_refused(response, item, 400, "reserved_rbac_context")
+
+
+@pytest.mark.parametrize(
+    "body, status", [({"name": "x"}, 200), ({"rbac_context": "B"}, 403)]
+)
+def test_a_patch_writing_no_context_is_not_destination_checked(user, body, status):
+    # A contexts_from of the adopter's own names "" for a body without context
+    # fields: a PATCH that writes none (its contexts are those of an empty
+    # body) moves nothing, so it is not checked in them.
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = patch(user, "defaulting", item, body)
+
+    assert response.status_code == status, response.content
+    item.refresh_from_db()
+    assert item.rbac_context == "A"
