@@ -25,6 +25,7 @@ from typing import Any
 import pydantic
 from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
+from django.contrib.auth import SESSION_KEY, get_user_model
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
@@ -88,13 +89,15 @@ def resolve_user(request) -> None:
       without the middleware).
 
     Whichever it is, an inactive user (``is_active`` false) is the anonymous
-    user, as DRF's authentication has it. When it is the session's user
-    object (however it arrives: the session, an auth returning
-    ``request.user``, a hook returning it), as
-    DRF's ``SessionAuthentication`` does, a request with an unsafe method by
-    an authenticated (active) user must pass Django's CSRF check, else
-    ``AccessDenied`` (403, ``"CSRF Failed: <reason>"``): ninja's views are
-    CSRF-exempt, and a cookie alone must not authorize a write.
+    user, as DRF's authentication has it. When it is the session's
+    authenticated user (same model and primary key, however obtained), as
+    DRF's ``SessionAuthentication`` does, a request with an unsafe method must
+    pass Django's CSRF check, else ``AccessDenied`` (403, ``"CSRF Failed:
+    <reason>"``): ninja's views are CSRF-exempt, and a cookie alone must not
+    authorize a write. A request an auth or hook resolved that carries a
+    credential a browser does not send on its own (an ``Authorization``
+    header, an ``APIKeyHeader`` / ``APIKeyQuery`` parameter of the path's auth)
+    is not checked.
 
     The hook is called once per request: the user it gives is kept, so every
     check of the request (including the post-save re-check) sees the same user
@@ -124,24 +127,50 @@ def resolve_user(request) -> None:
         # no grants, and no exemption from the CSRF check.
         user = AnonymousUser()
     request.user = user
-    if session or _is_same_user(user, session_user):
+    if session or (
+        _is_session_user(request, user, session_user)
+        and not _has_non_cookie_credential(request)
+    ):
         _enforce_session_csrf(request)
     if session:
         return
     setattr(request, _RESOLVED_USER_ATTR, request.user)
 
 
-def _is_same_user(user, session_user) -> bool:
-    """Whether `user` is the session's authenticated user object itself (the
-    one Django's middleware set, which ``django_auth``, an auth callable
-    returning ``request.user`` and a ``NINJA_USER`` hook ``lambda r: r.user``
-    all return): not a user a token authenticated, though it be the same user,
-    as DRF checks CSRF only when ``SessionAuthentication`` authenticated."""
-    return (
-        session_user is not None
-        and getattr(session_user, "is_authenticated", False)
-        and user is session_user
-    )
+def _is_session_user(request, user, session_user) -> bool:
+    """Whether `user` is the session's authenticated user: the same model and
+    primary key as the session's (its stored user id, else the middleware's
+    ``request.user``), however `user` was obtained (``request.user``,
+    ``request.auser()``, read again)."""
+    if not getattr(user, "is_authenticated", False):
+        return False
+    meta = getattr(user, "_meta", None)
+    if meta is None or meta.concrete_model is not get_user_model()._meta.concrete_model:
+        return False
+    session = getattr(request, "session", None)
+    session_pk = session.get(SESSION_KEY) if session is not None else None
+    if session_pk is None:
+        if session_user is None or not getattr(session_user, "is_authenticated", False):
+            return False
+        session_pk = session_user.pk
+    return str(user.pk) == str(session_pk)
+
+
+def _has_non_cookie_credential(request) -> bool:
+    """Whether `request` carries a credential a browser does not send on its
+    own, as a cookie: an ``Authorization`` header, or the header or query
+    parameter of an ``APIKeyHeader`` / ``APIKeyQuery`` among the path's auth
+    objects."""
+    if request.META.get("HTTP_AUTHORIZATION"):
+        return True
+    from ninja.security import APIKeyHeader, APIKeyQuery
+
+    for auth in _path_auth_callbacks(request):
+        if isinstance(auth, APIKeyHeader) and request.headers.get(auth.param_name):
+            return True
+        if isinstance(auth, APIKeyQuery) and request.GET.get(auth.param_name):
+            return True
+    return False
 
 
 class _CSRFCheck(CsrfViewMiddleware):
@@ -1138,16 +1167,20 @@ def _add_challenge(request, response) -> None:
     """Give a 401 `response` the challenge of the first auth object of the
     operation `request` reached, as DRF answers with its first authenticator's
     ``authenticate_header``; none without one."""
-    match = getattr(request, "resolver_match", None)
-    by_method = getattr(getattr(match, "func", None), _AUTH_ATTR, None) or {}
-    # A method the path does not serve (a 405 refused by authentication): the
-    # challenge of its first operation, whose auth refused it.
-    callbacks = by_method.get(request.method) or next(
-        (found for found in by_method.values() if found), ()
-    )
+    callbacks = _path_auth_callbacks(request)
     header = auth_challenge(callbacks[0]) if callbacks else None
     if header:
         response["WWW-Authenticate"] = header
+
+
+def _path_auth_callbacks(request):
+    """The auth objects of the operation of the request's path and method (a
+    method the path does not serve, a 405: its first operation's)."""
+    match = getattr(request, "resolver_match", None)
+    by_method = getattr(getattr(match, "func", None), _AUTH_ATTR, None) or {}
+    return by_method.get(request.method) or next(
+        (found for found in by_method.values() if found), ()
+    )
 
 
 def _with_challenge(handler):
