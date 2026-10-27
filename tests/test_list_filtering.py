@@ -807,7 +807,7 @@ def test_objects_in_reserved_contexts_are_never_listed_or_read(
     from .semantic.exchanges import call
 
     grant(user, definition, grant_context)
-    for context in ("A", "__x", "*", "\u200b__y"):
+    for context in ("A", "__x", "*", "__SOME_CONTEXT__"):
         ExampleAccessControlledModel.objects.create(name="ok", rbac_context=context)
     hidden = ExampleAccessControlledModel.objects.get(rbac_context="__x")
 
@@ -826,3 +826,20 @@ def test_objects_in_reserved_contexts_are_never_listed_or_read(
     # every detail request).
     conditional_only = grant_context == "*" and isinstance(definition["http.GET"], dict)
     assert read.status == (403 if conditional_only else 404), read
+
+
+@pytest.mark.django_db
+def test_excluding_reserved_contexts_adds_no_query(django_assert_num_queries):
+    # The exclusion is part of the list's (or lookup's) own query: no query of
+    # its own, no scan of the table.
+    from scoped_rbac import access
+
+    for context in ("A", "__x", "*"):
+        ExampleAccessControlledModel.objects.create(name="n", rbac_context=context)
+
+    with django_assert_num_queries(0):
+        queryset = access.exclude_reserved(ExampleAccessControlledModel.objects.all())
+    with django_assert_num_queries(1):
+        contexts = sorted(queryset.values_list("rbac_context", flat=True))
+
+    assert contexts == ["A"]

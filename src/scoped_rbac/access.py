@@ -320,7 +320,9 @@ def body_contexts(content) -> list:
     return _listed(content.get("rbac_context", DEFAULT_CONTEXT))
 
 
-def request_contexts(method: str, content, contexts, *, default: bool):
+def request_contexts(
+    method: str, content, contexts, *, default: bool, put_keeps_context: bool = True
+):
     """
     The contexts and resource of a PUT's or POST's request-level check:
     `contexts`, from the body (``contexts_from``), with the body as the
@@ -330,10 +332,13 @@ def request_contexts(method: str, content, contexts, *, default: bool):
     the object's current contexts, its destination only if it writes one. A
     PUT writes a context when its body has an ``rbac_context`` (`default`: the
     contexts come from :func:`body_contexts`), or, with a ``contexts_from`` of
-    your own, when that names any. A POST keeps the ``""`` default.
+    your own, when that names any. A POST keeps the ``""`` default, and so
+    does a PUT when not `put_keeps_context` (an operation whose handler may
+    write a schema default for an omitted ``rbac_context`` and that has no
+    post-save check: ninja's ``rbac_load`` alone).
     """
     resource = content if isinstance(content, Mapping) else {}
-    if method == "PUT":
+    if method == "PUT" and put_keeps_context:
         if default:
             writes = isinstance(content, Mapping) and "rbac_context" in content
         else:
@@ -626,12 +631,13 @@ def scope_by_context(
 
 def exclude_reserved(queryset: QuerySet) -> QuerySet:
     """
-    `queryset` without the objects stored in a reserved context
-    (:func:`is_reserved_context`, the predicate writes are refused by): those
-    whose ``rbac_context`` starts with ``__`` or is ``"*"`` in SQL, and those
-    whose context is reserved only once normalised (whitespace, invisible or
-    compatibility characters), found among the contexts that are not plain
-    printable ASCII (one query, usually empty).
+    `queryset` without the objects stored in a reserved context, as a filter of
+    its own query (no query of its own): an ``rbac_context`` starting with
+    ``__`` or equal to ``"*"``. A context reserved only once normalised (see
+    :func:`is_reserved_context`, e.g. ``"\\u200b__x"`` or ``"\\uff0a"``) is not
+    matched here: both front ends refuse to write one (before and after the
+    save), so it is stored only by writes that bypass them (the ORM, the admin,
+    fixtures).
     """
     try:
         queryset.model._meta.get_field("rbac_context")
@@ -639,18 +645,9 @@ def exclude_reserved(queryset: QuerySet) -> QuerySet:
         # Contexts not stored in a column (e.g. from relations) cannot be
         # filtered here; writes into reserved contexts are refused anyway.
         return queryset
-    queryset = queryset.exclude(rbac_context__startswith=RESERVED_CONTEXT_PREFIX)
-    queryset = queryset.exclude(rbac_context=_ANY_CONTEXT)
-    unusual = (
-        queryset.exclude(rbac_context__regex=r"^[!-~]*$")
-        .order_by()
-        .values_list("rbac_context", flat=True)
-        .distinct()
+    return queryset.exclude(rbac_context__startswith=RESERVED_CONTEXT_PREFIX).exclude(
+        rbac_context=_ANY_CONTEXT
     )
-    reserved = [context for context in unusual if is_reserved_context(context)]
-    if reserved:
-        queryset = queryset.exclude(rbac_context__in=reserved)
-    return queryset
 
 
 def written_contexts(instance) -> list[str]:

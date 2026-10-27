@@ -303,6 +303,7 @@ def _item_request(
     iri: str,
     contexts_from: Callable[[Mapping], Sequence[str]],
     content: Mapping | None,
+    post_save_checked: bool,
 ) -> tuple[Permission, list[str], Mapping | None]:
     """
     The request-level check of an item or create request on resource type
@@ -310,9 +311,10 @@ def _item_request(
     contexts, resource)`` for :func:`access.authorize_request`. A PUT or POST
     is checked in ``contexts_from(content)`` with `content` as the resource
     (its JSON object, ``{}`` for a body that is not one, so a condition fails
-    closed), but a PUT that writes no context in ``SOME_CONTEXT`` without a
-    resource (:func:`access.request_contexts`); any other method in
-    ``SOME_CONTEXT``,
+    closed); with `post_save_checked` (the operation saves with
+    :func:`save_checked`), a PUT that writes no context in ``SOME_CONTEXT``
+    without a resource, as it keeps the object's (:func:`access.request_contexts`);
+    any other method in ``SOME_CONTEXT``,
     without a resource. The one implementation :func:`rbac_load` and
     :func:`item_check` share.
     """
@@ -323,6 +325,7 @@ def _item_request(
             content,
             contexts_from(content),
             default=contexts_from is default_contexts_from,
+            put_keeps_context=post_save_checked,
         )
         return permission, contexts, resource
     return permission, [SOME_CONTEXT], None
@@ -332,6 +335,7 @@ def item_check(
     iri: str,
     *,
     contexts_from: Callable[[Mapping], Sequence[str]] = default_contexts_from,
+    post_save_checked: bool = False,
 ) -> dict[str, Callable[..., None]]:
     """
     The hook of an item or create operation on resource type `iri`, as the
@@ -356,11 +360,11 @@ def item_check(
         def replace_project(request, pk: str, obj):
             ...
 
-    `contexts_from` is that of :func:`rbac_load` (the same check: pass the
-    same). ``rbac_load`` and :func:`authorize_write` still make the check, so an
-    operation without the hook is checked too, after the throttles. Its errors
-    are the ``AccessError`` family, which :func:`install_error_handlers`
-    answers.
+    `contexts_from` and `post_save_checked` are those of :func:`rbac_load`
+    (the same check: pass the same). ``rbac_load`` and :func:`authorize_write`
+    still make the check, so an operation without the hook is checked too,
+    after the throttles. Its errors are the ``AccessError`` family, which
+    :func:`install_error_handlers` answers.
     """
 
     def before(request, **path_params) -> None:
@@ -370,7 +374,7 @@ def item_check(
             body = request_json(request)
             content = body if isinstance(body, dict) else {}
         permission, contexts, resource = _item_request(
-            request, iri, contexts_from, content
+            request, iri, contexts_from, content, post_save_checked
         )
         access.authorize_request(
             request, permission, contexts, resource, list_request=False
@@ -387,7 +391,7 @@ def rbac_load(
     contexts_from: Callable[[Mapping], Sequence[str]] = default_contexts_from,
     queryset: QuerySet | None = None,
     lookup: str = "pk",
-    check_patch_destination: bool = True,
+    post_save_checked: bool = False,
 ) -> Callable[..., models.Model]:
     """
     A scrudful ``load`` callable ``(request, **params)`` for item operations on
@@ -413,20 +417,24 @@ def rbac_load(
     answers it, not with a 404 or 403 for a committed write. Any other load in
     the request is checked as usual.
 
-    A PATCH that writes contexts (by default its ``rbac_context``) is also
-    checked in them, after the object check, as DRF's post-save check of the
-    new ``rbac_context`` is; reserved ones are refused (400). An operation that
-    saves with :func:`save_checked`, which checks the destination after the
-    save as DRF does (after the body's validation), may pass
-    ``check_patch_destination=False`` to answer in DRF's exact order
-    (``crud_router`` does); without ``save_checked``, keep it.
+    Without a post-save check (the default, ``post_save_checked=False``: the
+    operation does not save with :func:`save_checked`), what is written is
+    checked before the save: a PUT that omits ``rbac_context`` in the default
+    ``""`` (its handler may write a schema default), and a PATCH that writes
+    contexts (by default its ``rbac_context``) in them, after the object check
+    (reserved ones 400). An operation that saves with :func:`save_checked`
+    (which validates with ``exclude_unset`` and checks where the object lands,
+    against the stored row) passes ``post_save_checked=True`` to answer in DRF's
+    exact order: a PUT that writes no context keeps the object's, and a PATCH's
+    destination is checked after the body's validation (``crud_router`` does).
+    Pass the same to :func:`item_check`.
     """
 
     def load(request, **params):
         resolve_user(request)
         content = request_content(request) if _reads_body(request) else None
         permission, contexts, resource = _item_request(
-            request, iri, contexts_from, content
+            request, iri, contexts_from, content, post_save_checked
         )
 
         def fetch():
@@ -454,7 +462,7 @@ def rbac_load(
                 contexts=contexts,
                 resource=resource,
             )
-            if check_patch_destination and request.method == "PATCH":
+            if not post_save_checked and request.method == "PATCH":
                 _check_patch_destination(request, permission, contexts_from, obj)
         except access.AccessError:
             if _saved_through(request, load, params):

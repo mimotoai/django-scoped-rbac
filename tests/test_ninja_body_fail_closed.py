@@ -538,8 +538,9 @@ def test_form_rbac_contexts_do_not_open_the_default_gate(user, item, settings):
         ({"name": "x", "rbac_contexts": ["A"]}, 200),
         ({"name": "x", "rbac_contexts": ["B", "A"]}, 200),
         ({"name": "x", "rbac_contexts": ["B"]}, 403),
-        # Writes no context: the PUT keeps the object's (A), checked as a PATCH.
-        ({"name": "x"}, 200),
+        # Writes no context: rbac_load alone (post_save_checked=False) refuses
+        # it (an empty list), as its handler might write a default context.
+        ({"name": "x"}, 403),
     ],
 )
 def test_a_contexts_from_naming_rbac_contexts_lets_any_one_pass(user, body, status):
@@ -657,3 +658,20 @@ def test_a_patch_writing_no_context_is_not_destination_checked(user, body, statu
     assert response.status_code == status, response.content
     item.refresh_from_db()
     assert item.rbac_context == "A"
+
+
+@pytest.mark.parametrize("route", ["plain", "async"])
+def test_a_put_omitting_rbac_context_is_checked_in_the_default_on_rbac_load(
+    user, route
+):
+    # rbac_load alone: the handler writes the payload's default rbac_context
+    # ("") for a body that omits it, so the PUT is checked in "" (no grant
+    # there: 403, nothing moved), not as keeping the object's context.
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = put(user, route, item, json.dumps({"name": "x"}))
+
+    assert response.status_code == 403, response.content
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("A", "a")

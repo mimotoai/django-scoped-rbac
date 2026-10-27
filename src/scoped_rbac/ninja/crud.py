@@ -297,16 +297,17 @@ def crud_router(
         contexts_for=contexts_for,
         contexts_from=contexts_from,
         queryset=queryset,
-        # save_checked checks a PATCH's destination after the body's
-        # validation, as DRF's post-save check does.
-        check_patch_destination=False,
+        # Every write saves with save_checked (exclude_unset, the stored row):
+        # a PUT without rbac_context keeps the object's, and a PATCH's
+        # destination is checked after the body's validation, as in DRF.
+        post_save_checked=True,
     )
 
     # The request-level check of the item and create operations, before the
     # throttles as in DRF (a PUT's or POST's body read first: one that is not
     # JSON is a 415 or 400 before the rest). load and authorize_write check
     # again (fail closed).
-    check = item_check(iri, contexts_from=contexts_from)
+    check = item_check(iri, contexts_from=contexts_from, post_save_checked=True)
 
     def save(request, obj, values):
         return save_checked(
