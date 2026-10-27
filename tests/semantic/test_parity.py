@@ -328,7 +328,8 @@ LISTED_CONTEXT_STATUSES = {
     # Reads of a model without an rbac_context column, per object.
     "multi-list-in-a": 200,
     "multi-list-none": 403,
-    "multi-list-outright-under-cap": 200,
+    "multi-list-at-limit": 200,
+    "multi-list-over-limit": 400,
     "multi-list-conditional-at-limit": 200,
     "multi-list-conditional-over-limit": 400,
     "multi-get-multi_ab-in-a": 200,
@@ -349,6 +350,11 @@ LISTED_CONTEXT_STATUSES = {
     "aliased-delete-deletable-as-model": 403,
     "aliased-patch": 200,
     "aliased-put": 200,
+    # A custom contexts_for on a column model: lists as the detail decides.
+    "folder-list-in-a": 200,
+    "folder-get-in-a": 404,
+    "folder-list-in-b": 200,
+    "folder-get-in-b": 200,
 }
 
 
@@ -372,6 +378,18 @@ def test_an_update_answers_with_the_annotations_of_the_saved_object(
             CASES_BY_ID[f"aliased-{name}"], front_end, user, clock, monkeypatch
         )
         assert json.loads(exchange.body)["name_length"] == name_length, front_end
+
+
+@pytest.mark.parametrize("label, listed", [("in-a", 0), ("in-b", 1)])
+@pytest.mark.django_db
+def test_a_custom_contexts_for_lists_what_the_detail_shows(
+    label, listed, user, clock, monkeypatch
+):
+    for front_end in FRONT_ENDS:
+        exchange = run(
+            CASES_BY_ID[f"folder-list-{label}"], front_end, user, clock, monkeypatch
+        )
+        assert json.loads(exchange.body)["count"] == listed, (front_end, exchange)
 
 
 MULTI_CASES = [c for c in CASES if c.id.startswith("multi-")]

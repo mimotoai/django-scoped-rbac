@@ -184,7 +184,7 @@ def crud_router(
     schema_in: type[Schema],
     schema_out: type[Schema],
     schema_patch: type[Schema] | None = None,
-    contexts_for: Callable[[models.Model], Sequence[str]] = access.object_contexts,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
     contexts_from: Callable[[Mapping], Sequence[str]] | None = None,
     queryset: QuerySet | None = None,
     url_name: str,

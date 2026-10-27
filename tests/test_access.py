@@ -73,30 +73,26 @@ def test_may_act_on_ignores_reserved_contexts(user, superuser, reserved):
 
 
 @pytest.mark.django_db
-def test_an_unrestricted_per_object_list_drops_objects_without_usable_contexts(
-    user, superuser
+def test_an_unrestricted_per_object_list_is_neither_filtered_nor_capped(
+    user, monkeypatch
 ):
-    # As may_act_on: an object with no usable contexts is a superuser's only,
-    # even to a policy granting the list in every context.
+    # Unrestricted (a grant in every context), a list has no per-object path:
+    # nothing is read per object, and the cap does not apply.
     from .helpers import TAGGED, tagged
     from .models import ExampleTaggedContextsModel
 
-    kept = tagged("A")
-    tagged()
-    tagged("__x")
-    tagged(SOME_CONTEXT)
-    perm = Permission("http.GET", f"{TAGGED}/list")
+    with_max_rows(monkeypatch, 1)
+    for contexts in (("A",), (), ("__x",), (SOME_CONTEXT,)):
+        tagged(*contexts)
 
-    def listed(who):
-        return access.filter_authorized(
-            ExampleTaggedContextsModel.objects.all(),
-            access.ALLOWED,
-            perm,
-            request=request_for(who),
-        )
+    listed = access.filter_authorized(
+        ExampleTaggedContextsModel.objects.all(),
+        access.ALLOWED,
+        Permission("http.GET", f"{TAGGED}/list"),
+        request=request_for(user),
+    )
 
-    assert [o.pk for o in listed(user)] == [kept.pk]
-    assert listed(superuser).count() == 4
+    assert listed.count() == 4
 
 
 @pytest.mark.django_db

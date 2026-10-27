@@ -409,7 +409,7 @@ def rbac_load(
     model: type[models.Model],
     iri: str,
     *,
-    contexts_for: Callable[[models.Model], Sequence[str]] = access.object_contexts,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
     contexts_from: Callable[[Mapping], Sequence[str] | None] = default_contexts_from,
     queryset: QuerySet | None = None,
     lookup: str = "pk",
@@ -429,7 +429,10 @@ def rbac_load(
        field is the `lookup` path parameter; for GET and HEAD, `queryset` is first
        narrowed by context (:func:`access.scope_queryset`), as ``RbacFilter``
        does for a detail request. Missing (or a malformed value): 404;
-    3. :func:`access.check_object_access` in ``contexts_for(obj)``.
+    3. :func:`access.check_object_access` in ``contexts_for(obj)`` (default
+       :func:`access.object_contexts`). A `contexts_for` given is custom: the
+       lookup of step 2 is then not narrowed by the ``rbac_context`` column
+       (lists filter per object with it, :func:`list_check`).
 
     scrudful calls it again after a 2xx PUT or PATCH, for the validators of
     what was written. When that object (this load's, with the same path
@@ -464,7 +467,11 @@ def rbac_load(
             rows = model._base_manager.all() if queryset is None else queryset.all()
             if request.method in ("GET", "HEAD"):
                 rows = access.scope_queryset(
-                    rows, access.policy_for(request), permission, one_object=True
+                    rows,
+                    access.policy_for(request),
+                    permission,
+                    one_object=True,
+                    contexts_for=contexts_for,
                 )
             else:
                 # Missing to every method, as to GET (scope_queryset).
@@ -487,7 +494,7 @@ def rbac_load(
                 request,
                 permission,
                 fetch,
-                contexts_for,
+                contexts_for or access.object_contexts,
                 contexts=contexts,
                 resource=resource,
                 written=written,
@@ -683,7 +690,7 @@ def authorize_write(
 def _written_contexts(contexts_for):
     def written_contexts(instance):
         contexts = access.written_contexts(instance)
-        if contexts_for is not access.object_contexts:
+        if contexts_for is not None:
             contexts.extend(contexts_for(instance))
         return contexts
 
@@ -734,7 +741,7 @@ def save_checked(
     instance: models.Model | None,
     save: Callable[[], Any],
     model: type[models.Model] | None = None,
-    contexts_for: Callable[[models.Model], Sequence[str]] = access.object_contexts,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
     written_contexts: Callable[[models.Model], Sequence[str]] | None = None,
     queryset: QuerySet | None = None,
 ) -> Any:
@@ -757,7 +764,7 @@ def save_checked(
       (``AccessDenied``, :func:`access.recheck_saved`).
 
     `written_contexts` (default: the object's ``rbac_context`` and
-    ``rbac_contexts``, plus ``contexts_for(obj)`` when it is not the default)
+    ``rbac_contexts``, plus ``contexts_for(obj)`` when one is given)
     are the contexts checked for being reserved. `save` saves: for a create it
     must return what it created (an instance, or several; anything else, e.g.
     ``None`` from ``save=obj.save``, is rolled back with a ``TypeError``); for
@@ -773,7 +780,7 @@ def save_checked(
         request,
         written_contexts=written_contexts or _written_contexts(contexts_for),
         recheck=lambda obj, ctx: access.recheck_saved(
-            request, permission, obj, contexts_for(obj), ctx
+            request, permission, obj, (contexts_for or access.object_contexts)(obj), ctx
         ),
         queryset=queryset,
     )

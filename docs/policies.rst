@@ -481,15 +481,24 @@ deliberate consequence of that decision, the same on both front ends; grant
 ``http.POST`` / ``http.PUT`` on ``rbac.RoleAssignment`` accordingly.
 
 **Models without an rbac_context column** (contexts only from ``rbac_contexts``,
-e.g. relations) are scoped per object: a list reads each object's contexts
-(``contexts_for``) and keeps it if any one of them grants the list outright,
-without evaluating anything; only objects whose grant needs a condition evaluated
-count against ``CONDITIONAL_LIST_MAX_ROWS``. A detail lookup leaves the object
-check to decide that one object. An object's reserved contexts (``__``-prefixed,
+e.g. relations), **and any model with a custom contexts_for**, are scoped per
+object, so that a list shows what a detail request shows: a list reads each
+object's contexts (``contexts_for``) and keeps it if any one of them grants the
+list, outright or by a condition evaluated with the object as the resource. Every
+object it examines counts against ``CONDITIONAL_LIST_MAX_ROWS`` (a 400
+``conditional_list_too_large`` past it); only an unrestricted policy (a grant in
+``"*"``, a superuser's) lists without the per-object path, unlimited. A large list
+needs an ``rbac_context`` column and the default contexts, or an unrestricted
+grant. A detail lookup is not narrowed by context: the object check decides that
+one object. A ``contexts_for`` is custom when it is declared: DRF, an
+``IsAuthorized`` subclass that overrides ``contexts_for``; ninja, a
+``contexts_for=`` passed to ``crud_router``, ``rbac_load``, ``list_check`` or
+``authorized_list``. With the default contexts a model with the column is
+filtered by it in SQL. An object's reserved contexts (``__``-prefixed,
 ``"*"``, normalised or not) grant nothing, in lists and object checks alike
 (``access.usable_contexts``): an object whose only contexts are reserved has none,
-so only a superuser may read or act on it (404 to everyone else), and only a
-superuser's list includes it, even under a grant in every context.
+so only a superuser may read or act on it (404 to everyone else); no list but
+an unrestricted one includes it.
 
 ``contexts_for`` is called once per object, so the view's queryset should
 prefetch the relations it reads (``prefetch_related("tags")``) and

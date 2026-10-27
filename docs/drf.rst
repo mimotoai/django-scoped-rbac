@@ -204,7 +204,11 @@ Validators
 ``contexts_for``
    A method of the permission class, taking the object (default
    ``access.object_contexts``: the model's ``rbac_contexts``, else ``[rbac_context]``).
-   Subclass ``IsAuthorized`` and set it in ``permission_classes``.
+   Subclass ``IsAuthorized`` and set it in ``permission_classes``. Overriding it
+   makes the list filter per object in those contexts (``RbacFilter``) and the
+   detail lookup unnarrowed by the ``rbac_context`` column, as the object check
+   reads them, so a list never shows an object its detail hides (see
+   ``CONDITIONAL_LIST_MAX_ROWS``).
 
 Pagination
    ``pagination_class`` (default ``rest.RbacPagination``: scrudful's

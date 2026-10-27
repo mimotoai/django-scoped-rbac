@@ -1094,8 +1094,8 @@ TOO_LARGE = problems.problem(
     400,
     code="conditional_list_too_large",
     detail=(
-        "This list needs a condition checked on more objects than the configured "
-        "limit; narrow it or ask for an unconditional grant."
+        "This list needs checking object by object on more objects than the "
+        "configured limit; narrow it or ask for an unconditional grant."
     ),
 )
 

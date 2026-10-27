@@ -1890,22 +1890,23 @@ for label, grants in (
             "GET",
             MULTIS + "{" + row + "}/",
         )
-# Rows granted outright do not count against the cap; rows whose grant needs a
-# condition do.
-case(
-    "multi-list-outright-under-cap",
-    _multi_rows(("A", _READ_MULTI)),
-    "GET",
-    MULTIS,
-    settings={"CONDITIONAL_LIST_MAX_ROWS": 1},
-)
+# Listed per object, every row counts against the cap (3 rows), outright
+# grants included.
+for cap, label in ((3, "at-limit"), (2, "over-limit")):
+    case(
+        f"multi-list-{label}",
+        _multi_rows(("A", _READ_MULTI)),
+        "GET",
+        MULTIS,
+        settings={"CONDITIONAL_LIST_MAX_ROWS": cap},
+    )
 _READ_MULTI_IF = {
     "http.GET": {
         _MULTI: {"condition": "context_2 != 'D'"},
         f"{_MULTI}/list": {"condition": "context_2 != 'D'"},
     }
 }
-for cap, label in ((2, "at-limit"), (1, "over-limit")):
+for cap, label in ((3, "at-limit"), (2, "over-limit")):
     case(
         f"multi-list-conditional-{label}",
         _multi_rows(("A", _READ_MULTI_IF)),
@@ -1966,6 +1967,39 @@ for label, grants, method, row, body in (
         method,
         ALIASED + ("" if row is None else "{" + row + "}/"),
         json=body,
+    )
+
+# A model with an rbac_context column and a custom contexts_for (its folder's
+# context; tests/folder_example.py): lists and detail requests decide by the
+# same contexts, per object. The doc's column says "A", its folder moved to "B".
+FOLDER_DOCS = "example/folder-docs/"
+_FOLDER_DOC = "rbac.FolderDoc"
+_READ_FOLDER_DOCS = {"http.GET": [_FOLDER_DOC, f"{_FOLDER_DOC}/list"]}
+
+
+def _folder_docs(*contexts):
+    def setup(user):
+        names = world()(user)
+        for context in contexts:
+            grant(user, _READ_FOLDER_DOCS, context)
+        from ..models import ExampleDerivedContextModel, ExampleFolder
+
+        folder = ExampleFolder.objects.create(ctx="A")
+        doc = ExampleDerivedContextModel.objects.create(name="moved", folder=folder)
+        ExampleFolder.objects.filter(pk=folder.pk).update(ctx="B")
+        names["folder_doc"] = doc.pk
+        return names
+
+    return setup
+
+
+for label, contexts in (("in-a", ["A"]), ("in-b", ["B"])):
+    case(f"folder-list-{label}", _folder_docs(*contexts), "GET", FOLDER_DOCS)
+    case(
+        f"folder-get-{label}",
+        _folder_docs(*contexts),
+        "GET",
+        FOLDER_DOCS + "{folder_doc}/",
     )
 
 CASES_BY_ID = {c.id: c for c in CASES}

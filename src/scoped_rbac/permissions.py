@@ -62,6 +62,16 @@ def drf_error(exc, request=None):
     return AccessAPIError(exc)
 
 
+def custom_contexts_for(permission):
+    """`permission`'s ``contexts_for`` if its class overrides
+    ``IsAuthorized.contexts_for`` (the explicit signal of contexts other than
+    the object's own), else ``None``."""
+    method = getattr(type(permission), "contexts_for", None)
+    if method is None or method is IsAuthorized.contexts_for:
+        return None
+    return permission.contexts_for
+
+
 def view_permission(request, view) -> policy.Permission:
     """The request's action on the view's resource type
     (``view.resource_type_iri_for(request)``): every DRF check, request or

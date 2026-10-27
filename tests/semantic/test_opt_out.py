@@ -259,7 +259,7 @@ def test_uniform_errors_off_conditional_list_too_large(mounts, user, monkeypatch
         assert not is_problem(exchange)
         assert exchange.body == {
             "detail": (
-                "This list needs a condition checked on more objects than the "
+                "This list needs checking object by object on more objects than the "
                 "configured limit; narrow it or ask for an unconditional grant."
             )
         }

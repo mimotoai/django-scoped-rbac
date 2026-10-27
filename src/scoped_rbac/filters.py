@@ -11,6 +11,7 @@ from rest_framework.filters import BaseFilterBackend
 from .access import ConditionalListTooLarge, exclude_reserved, scope_queryset
 from .permissions import (  # noqa: F401  (AccessAPIError re-exported)
     AccessAPIError,
+    custom_contexts_for,
     http_action_iri_for,
     policy_for,
 )
@@ -59,12 +60,13 @@ class RbacFilter(BaseFilterBackend):
     @staticmethod
     def contexts_for(view):
         """The ``contexts_for`` of `view`'s first ``IsAuthorized`` (or
-        subclass), for a model without an ``rbac_context`` column, whose list
-        is filtered per object; ``None`` (``access.object_contexts``)
-        without one."""
+        subclass) if its class overrides ``IsAuthorized.contexts_for``: the
+        list is then filtered per object in those contexts, and a detail lookup
+        is not narrowed by the ``rbac_context`` column, as the object check
+        reads them. ``None`` (the default contexts) otherwise."""
         leaves = getattr(view, "_rbac_permissions", None)
         for leaf in leaves() if leaves is not None else ():
-            return leaf.contexts_for
+            return custom_contexts_for(leaf)
         return None
 
     @staticmethod
