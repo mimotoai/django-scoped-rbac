@@ -374,14 +374,26 @@ CSRF exemption.
 Consequences:
 
 * **Session-cookie APIs**: ninja's views are CSRF-exempt, so a cookie alone would
-  authorize a write. When the user is the session's, an unsafe request by an
-  authenticated user must pass Django's CSRF check, as DRF's ``SessionAuthentication``
-  enforces it: 403 ``"CSRF Failed: <reason>"``.
-* A ``NINJA_USER`` hook that returns the session's user (``lambda r: r.user``)
-  **bypasses that CSRF check**. Don't.
+  authorize a write. When the user is the session's, however it arrives (the
+  session itself, an auth callable returning ``request.user``, a ``NINJA_USER``
+  hook returning it), an unsafe request by an authenticated user must pass
+  Django's CSRF check, as DRF's ``SessionAuthentication`` enforces it: 403
+  ``"CSRF Failed: <reason>"``.
 * **API-key auth** (a ninja auth class whose ``request.auth`` is not a user) without a
-  ``NINJA_USER`` hook authorizes as the anonymous user: set the hook to map the key to
-  a user.
+  ``NINJA_USER`` hook authorizes as the anonymous user, never as the session's
+  user whose cookie the request may also carry: set the hook to map the key to a
+  user.
+* **An API with auth requires it.** ``NinjaAPI(auth=...)`` (or an operation's
+  ``auth``) refuses a request none of its auth objects authenticates before
+  scoped-rbac sees it: a 401, so anonymous grants
+  (``POLICY_FOR_UNAUTHENTICATED``) never apply there, and a hidden or missing
+  object answers 401, not 404. DRF's authentication classes (e.g.
+  ``BasicAuthentication``) let such a request through as the anonymous user.
+  To answer as DRF, mount the API without ``auth`` and let ``NINJA_USER`` find
+  the user, returning ``None`` (anonymous) when there is none, or end the auth
+  list with a callable accepting every request, e.g.
+  ``auth=[HttpBasicAuth(), lambda request: True]``: a request it accepts has a
+  ``request.auth`` that is not a user, so it is anonymous.
 * ninja's ``django_auth`` has its own CSRF check, whose failure detail differs
   ("CSRF check Failed"): use it on a route, and its message is the one sent.
 

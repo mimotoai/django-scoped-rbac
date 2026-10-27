@@ -1,8 +1,12 @@
 """
-The 401 challenge (``WWW-Authenticate``) of each front end for the same
-configuration: HTTP Basic authentication on both (DRF's ``BasicAuthentication``,
-ninja's ``HttpBasicAuth``) sends ``Basic realm="api"``; session authentication
-(the parity suite's setup) sends none.
+The 401 challenge (``WWW-Authenticate``) of each front end with HTTP Basic
+authentication (DRF's ``BasicAuthentication``, ninja's ``HttpBasicAuth``):
+``Basic realm="api"``; session authentication (the parity suite's setup) sends
+none. The configurations differ in one way: ninja's ``auth=Basic()`` requires
+the credentials (an anonymous request is a 401 before any check), where DRF's
+``BasicAuthentication`` lets an anonymous request through, to the anonymous
+grants. Ending ninja's auth list with a callable that accepts every request
+(``auth=[Basic(), lambda request: True]``) is DRF's configuration.
 """
 
 import base64
@@ -38,7 +42,7 @@ class Basic(HttpBasicAuth):
 
 
 drf_router = scoped_rbac.urls.OpenRouter()
-drf_router.register(r"examples", BasicViewSet, basename="basic-example")
+drf_router.register(r"examples", BasicViewSet, basename="exampleaccesscontrolledmodel")
 
 api = NinjaAPI(
     urls_namespace="www-authenticate-ninja",
@@ -48,6 +52,16 @@ api = NinjaAPI(
 )
 api.add_router("examples/", worked_example.ninja_router())
 install_error_handlers(api)
+
+# DRF's BasicAuthentication: anonymous requests reach the anonymous grants.
+open_api = NinjaAPI(
+    urls_namespace="www-authenticate-open",
+    default_router=ScrudfulRouter(),
+    docs_url=None,
+    auth=[Basic(), lambda request: True],
+)
+open_api.add_router("examples/", worked_example.ninja_router())
+install_error_handlers(open_api)
 
 # Two routers on one path, each with its own auth: GET Basic, POST session.
 basic_get = Router()
@@ -73,6 +87,7 @@ urlpatterns = [
     path("semantic/", include("scoped_rbac.semantic_urls")),
     path("drf/", include(drf_router.urls)),
     path("ninja/", api.urls),
+    path("open/", open_api.urls),
     path("twin/", twin_api.urls),
 ]
 
@@ -143,3 +158,19 @@ def test_each_url_pattern_gets_its_own_operations_challenge():
 
     assert twin.status_code == drf.status_code == 401, twin.content
     assert twin["WWW-Authenticate"] == drf["WWW-Authenticate"] == 'Basic realm="api"'
+
+
+def test_an_anonymous_request_reaches_the_anonymous_grants_as_configured():
+    # The test settings' POLICY_FOR_UNAUTHENTICATED grants GET on the worked
+    # example in "": DRF's Basic authentication and ninja's auth list ending
+    # with an accept-all callable let the anonymous request through to it;
+    # ninja's auth=Basic() alone requires credentials (401).
+    from .models import ExampleAccessControlledModel
+
+    obj = ExampleAccessControlledModel.objects.create(name="a", rbac_context="")
+    statuses = {
+        mount: Client().get(f"/{mount}/examples/{obj.pk}/").status_code
+        for mount in ("drf", "open", "ninja")
+    }
+
+    assert statuses == {"drf": 200, "open": 200, "ninja": 401}
