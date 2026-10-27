@@ -864,8 +864,8 @@ def scope_by_context(
 
 def has_context_column(model) -> bool:
     """Whether `model` stores its context in a concrete ``rbac_context`` field
-    (a column, which querysets can filter on); a model with only ``rbac_contexts`` (e.g. from
-    relations) is scoped per object."""
+    (a column, which querysets can filter on); a model with only
+    ``rbac_contexts`` (e.g. from relations) is scoped per object."""
     return _context_column(model) is not None
 
 
