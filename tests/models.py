@@ -51,6 +51,10 @@ class ExampleWithMultipleContexts(ScopedRbacTestModel, models.Model):
     def rbac_contexts(self):
         return [self.context_1, self.context_2]
 
+    def to_cel(self):
+        """The fields conditions read."""
+        return {"context_1": self.context_1, "context_2": self.context_2}
+
 
 class ExampleFolder(ScopedRbacTestModel, models.Model):
     """Holds the context for `ExampleDerivedContextModel`; not access controlled."""

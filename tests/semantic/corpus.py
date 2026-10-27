@@ -1890,13 +1890,29 @@ for label, grants in (
             "GET",
             MULTIS + "{" + row + "}/",
         )
+# Rows granted outright do not count against the cap; rows whose grant needs a
+# condition do.
 case(
-    "multi-list-over-limit",
+    "multi-list-outright-under-cap",
     _multi_rows(("A", _READ_MULTI)),
     "GET",
     MULTIS,
-    settings={"CONDITIONAL_LIST_MAX_ROWS": 2},
+    settings={"CONDITIONAL_LIST_MAX_ROWS": 1},
 )
+_READ_MULTI_IF = {
+    "http.GET": {
+        _MULTI: {"condition": "context_2 != 'D'"},
+        f"{_MULTI}/list": {"condition": "context_2 != 'D'"},
+    }
+}
+for cap, label in ((2, "at-limit"), (1, "over-limit")):
+    case(
+        f"multi-list-conditional-{label}",
+        _multi_rows(("A", _READ_MULTI_IF)),
+        "GET",
+        MULTIS,
+        settings={"CONDITIONAL_LIST_MAX_ROWS": cap},
+    )
 
 
 CASES_BY_ID = {c.id: c for c in CASES}

@@ -474,9 +474,19 @@ def _flattened(contexts):
             yield context
 
 
+def usable_contexts(contexts: Iterable[str]) -> list[str]:
+    """`contexts` without the reserved ones (:func:`is_reserved_context`): an
+    object's context of ``__SOME_CONTEXT__`` (where every grant is also held),
+    ``"*"`` or ``__x`` grants nothing. Every object check and the per-object
+    list path read an object's contexts through it."""
+    return [c for c in contexts if not is_reserved_context(c)]
+
+
 def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) -> bool:
-    """True if `permission` is allowed on `obj` in any of `contexts`. An object with
-    no contexts is granted by no role; only superusers may act on it."""
+    """True if `permission` is allowed on `obj` in any of `contexts` that is not
+    reserved (:func:`usable_contexts`). An object with no (usable) contexts is
+    granted by no role; only superusers may act on it."""
+    contexts = usable_contexts(contexts)
     if not contexts:
         user = request_user(request)
         return bool(user is not None and user.is_superuser)
@@ -751,7 +761,12 @@ def filter_authorized(
         return queryset.none()
     if not has_context_column(queryset.model):
         return _filter_per_object(
-            queryset, policy, permission, request, contexts_for or object_contexts
+            queryset,
+            policy,
+            permission,
+            request,
+            contexts_for or object_contexts,
+            scope,
         )
     # Objects stored in a reserved context are never listed.
     queryset = exclude_reserved(queryset)
@@ -777,27 +792,35 @@ def filter_authorized(
     return queryset.filter(Q(rbac_context__in=scope.outright) | Q(pk__in=allowed_pks))
 
 
-def _filter_per_object(queryset, policy, permission, request, contexts_for):
-    """`queryset` restricted to the objects `permission` is allowed on in any
-    one of their contexts (``contexts_for``, reserved ones never allowing),
-    each object the resource of its conditions: for a model without an
-    ``rbac_context`` column, which no query can scope. At most
-    ``CONDITIONAL_LIST_MAX_ROWS`` objects are evaluated
-    (`ConditionalListTooLarge` with more)."""
+def _filter_per_object(queryset, policy, permission, request, contexts_for, scope):
+    """
+    `queryset` restricted to the objects `permission` is allowed on in any one
+    of their usable contexts (``contexts_for``, :func:`usable_contexts`), for a
+    model without an ``rbac_context`` column, which no query can scope. An
+    object in a context granting it outright is kept without evaluation;
+    only objects whose grant needs a condition evaluated (each object the
+    resource of its conditions) count against ``CONDITIONAL_LIST_MAX_ROWS``
+    (`ConditionalListTooLarge` past it). ``contexts_for`` is called once per
+    object: a ``get_queryset`` should prefetch the relations it reads.
+    """
     max_rows = conditional_list_max_rows()
     allowed_pks = []
-    bounded = queryset[: max_rows + 1]
-    for count, obj in enumerate(
-        bounded.iterator(chunk_size=_CANDIDATE_CHUNK_SIZE), start=1
-    ):
-        if count > max_rows:
+    evaluated = 0
+    for obj in queryset.iterator(chunk_size=_CANDIDATE_CHUNK_SIZE):
+        contexts = usable_contexts(contexts_for(obj))
+        if any(context in scope.outright for context in contexts):
+            allowed_pks.append(obj.pk)
+            continue
+        conditional = [
+            c for c in contexts if scope.conditional_anywhere or c in scope.conditional
+        ]
+        if not conditional:
+            continue
+        evaluated += 1
+        if evaluated > max_rows:
             raise ConditionalListTooLarge()
         resource = cel_resource(request, obj)
-        if any(
-            not is_reserved_context(context)
-            and policy.should_allow(permission, context, resource)
-            for context in contexts_for(obj)
-        ):
+        if any(policy.should_allow(permission, c, resource) for c in conditional):
             allowed_pks.append(obj.pk)
     return queryset.filter(pk__in=allowed_pks)
 

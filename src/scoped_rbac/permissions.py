@@ -118,7 +118,7 @@ class IsAuthorized(permissions.BasePermission):
         """
         if not hasattr(view, "resource_type_iri_for"):
             return _deny_unconfigured(request, view)
-        contexts = self.contexts_for(obj)
+        contexts = access.usable_contexts(self.contexts_for(obj))
         if not contexts:
             # An object with no contexts is granted by no role; only superusers
             # may act on it (access.may_act_on: a None user is anonymous).

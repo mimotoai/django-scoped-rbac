@@ -328,7 +328,9 @@ LISTED_CONTEXT_STATUSES = {
     # Reads of a model without an rbac_context column, per object.
     "multi-list-in-a": 200,
     "multi-list-none": 403,
-    "multi-list-over-limit": 400,
+    "multi-list-outright-under-cap": 200,
+    "multi-list-conditional-at-limit": 200,
+    "multi-list-conditional-over-limit": 400,
     "multi-get-multi_ab-in-a": 200,
     "multi-get-multi_ab-in-b": 200,
     "multi-get-multi_cd-in-a": 404,

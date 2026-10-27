@@ -441,3 +441,32 @@ def test_an_object_without_contexts_is_denied_to_a_none_user():
     view = SimpleNamespace(resource_type_iri_for=lambda request: TAGGED)
 
     assert IsAuthorized().has_object_permission(request, view, tagged()) is False
+
+
+@pytest.mark.parametrize("method", ["get", "delete"])
+@pytest.mark.parametrize("tags", [["__SOME_CONTEXT__"], ["*"], ["__x"]])
+@pytest.mark.django_db
+def test_an_object_whose_contexts_are_all_reserved_has_none(user, method, tags):
+    # A reserved context of an object grants nothing (every grant is also held
+    # in __SOME_CONTEXT__): with only reserved contexts it has none, hidden
+    # from a non-superuser (404), and not listed.
+    grant(user, {"http.GET": [TAGGED, f"{TAGGED}/list"], "http.DELETE": [TAGGED]}, "A")
+    target = tagged(*tags)
+
+    response = getattr(client_for(user), method)(TAGGED_URL.format(target.pk))
+
+    assert response.status_code == 404, response.content
+    assert ExampleTaggedContextsModel.objects.filter(pk=target.pk).exists()
+    listed = client_for(user).get(TAGGED_URL.format("").rstrip("/") + "/")
+    assert listed.status_code == 200, listed.content
+    assert listed.json()["count"] == 0
+
+
+@pytest.mark.django_db
+def test_a_reserved_context_beside_a_granted_one_grants_nothing(user):
+    grant(user, {"http.GET": [TAGGED]}, "B")
+    target = tagged("*", "A")
+
+    response = client_for(user).get(TAGGED_URL.format(target.pk))
+
+    assert response.status_code == 404, response.content
