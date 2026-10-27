@@ -65,9 +65,11 @@ def drf_error(exc, request=None):
 def custom_contexts_for(permission):
     """`permission`'s ``contexts_for`` if its class overrides
     ``IsAuthorized.contexts_for`` (the explicit signal of contexts other than
-    the object's own), else ``None``."""
+    the object's own: an override, even one returning ``super()``'s, opts
+    into per-object listing), else ``None``. ``access.object_contexts``
+    itself is the default."""
     method = getattr(type(permission), "contexts_for", None)
-    if method is None or method is IsAuthorized.contexts_for:
+    if method in (None, IsAuthorized.contexts_for, access.object_contexts):
         return None
     return permission.contexts_for
 

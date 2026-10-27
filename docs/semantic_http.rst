@@ -197,10 +197,11 @@ psycopg: 65 535). A list granted outright is not limited. The limit counts the
 rows of the conditional contexts (of every context, for a condition in ``"*"``)
 before any other filter of the list (a search, a page): for large contexts, grant
 the list outright (without a condition) or raise the limit. A list filtered per
-object (a model without an ``rbac_context`` column, or a custom ``contexts_for``)
-counts every object it examines, outright grants included: only an unrestricted
-grant (in ``"*"``, a superuser's) is not limited there, so a large list of such a
-model needs the column and the default contexts, or an unrestricted grant. The system check
+object (a model without an ``rbac_context`` column or with ``rbac_contexts`` of its
+own, or a custom ``contexts_for``)
+counts every object it examines, outright grants and a grant in ``"*"``
+included: only a superuser's list is not limited there, so a large list of such a
+model needs the column and the default contexts. The system check
 ``scoped_rbac.E003`` fails at startup unless the setting is a positive ``int``. On
 both front ends the request-level check comes first, then the limit, then the
 ``page`` / ``page_size`` parameters. Models used in

@@ -73,26 +73,102 @@ def test_may_act_on_ignores_reserved_contexts(user, superuser, reserved):
 
 
 @pytest.mark.django_db
-def test_an_unrestricted_per_object_list_is_neither_filtered_nor_capped(
-    user, monkeypatch
+def test_only_a_superusers_per_object_list_is_unfiltered_and_uncapped(
+    user, superuser, monkeypatch
 ):
-    # Unrestricted (a grant in every context), a list has no per-object path:
-    # nothing is read per object, and the cap does not apply.
+    # A superuser lists everything, unlimited. Anyone else, even with a grant
+    # in every context, is listed per object as detail requests decide (an
+    # object without usable contexts is a 404, so not listed), every examined
+    # row counting against the cap.
     from .helpers import TAGGED, tagged
     from .models import ExampleTaggedContextsModel
 
-    with_max_rows(monkeypatch, 1)
-    for contexts in (("A",), (), ("__x",), (SOME_CONTEXT,)):
+    grant(user, {"http.GET": [f"{TAGGED}/list", TAGGED]}, "*")
+    kept = tagged("A")
+    for contexts in ((), ("__x",), (SOME_CONTEXT,)):
         tagged(*contexts)
+    perm = Permission("http.GET", f"{TAGGED}/list")
 
-    listed = access.filter_authorized(
-        ExampleTaggedContextsModel.objects.all(),
-        access.ALLOWED,
-        Permission("http.GET", f"{TAGGED}/list"),
-        request=request_for(user),
+    def listed(who):
+        request = request_for(who)
+        return access.filter_authorized(
+            ExampleTaggedContextsModel.objects.all(),
+            access.policy_for(request),
+            perm,
+            request=request,
+        )
+
+    assert [o.pk for o in listed(user)] == [kept.pk]
+    with_max_rows(monkeypatch, 1)
+    assert listed(superuser).count() == 4
+    with pytest.raises(access.ConditionalListTooLarge):
+        listed(user)
+
+
+@pytest.mark.parametrize("granted, listed", [("A", False), ("B", True)])
+@pytest.mark.django_db
+def test_a_model_defining_rbac_contexts_lists_as_its_detail_decides(
+    user, granted, listed
+):
+    # The column says "A", rbac_contexts (what the object checks read) "B".
+    from .helpers import BOTH_CONTEXTS
+    from .models import ExampleBothContextsModel
+
+    grant(user, {"http.GET": [f"{BOTH_CONTEXTS}/list", BOTH_CONTEXTS]}, granted)
+    obj = ExampleBothContextsModel.objects.create(rbac_context="A", ctx_a="B")
+    request = request_for(user)
+    policy = access.policy_for(request)
+    rows = ExampleBothContextsModel.objects.all()
+
+    in_list = access.filter_authorized(
+        rows, policy, Permission("http.GET", f"{BOTH_CONTEXTS}/list"), request=request
+    )
+    lookup = access.scope_queryset(
+        rows, policy, Permission("http.GET", BOTH_CONTEXTS), one_object=True
     )
 
-    assert listed.count() == 4
+    assert in_list.filter(pk=obj.pk).exists() is listed
+    # The lookup is not narrowed by the column: the object check decides.
+    assert lookup.filter(pk=obj.pk).exists()
+    assert (
+        access.may_read(request, BOTH_CONTEXTS, obj, access.object_contexts(obj))
+        is listed
+    )
+
+
+@pytest.mark.django_db
+def test_passing_object_contexts_is_the_default(user, monkeypatch):
+    # contexts_for=access.object_contexts is the default (None): a column
+    # model is listed by the column, uncapped for grants outright.
+    with_max_rows(monkeypatch, 2)
+    grant(user, {"http.GET": [f"{EXAMPLE}/list"]}, "A")
+    for n in range(3):
+        ExampleAccessControlledModel.objects.create(name=str(n), rbac_context="A")
+    request = request_for(user)
+
+    listed = access.authorized_list(
+        request,
+        ExampleAccessControlledModel.objects.all(),
+        Permission("http.GET", f"{EXAMPLE}/list"),
+        contexts_for=access.object_contexts,
+    )
+
+    assert listed.count() == 3
+
+
+def test_a_permission_whose_contexts_for_is_object_contexts_is_default():
+    from scoped_rbac.permissions import IsAuthorized, custom_contexts_for
+
+    class Explicit(IsAuthorized):
+        contexts_for = staticmethod(access.object_contexts)
+
+    class Custom(IsAuthorized):
+        def contexts_for(self, obj):
+            return ["x"]
+
+    assert custom_contexts_for(IsAuthorized()) is None
+    assert custom_contexts_for(Explicit()) is None
+    assert custom_contexts_for(Custom()) is not None
 
 
 @pytest.mark.django_db

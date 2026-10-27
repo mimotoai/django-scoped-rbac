@@ -583,12 +583,16 @@ def scope_queryset(
     `queryset` restricted for a GET or HEAD request: by context only
     (`scope_by_context`) when looking up one object whose condition an object
     check then decides (`one_object`), else per object (`filter_authorized`).
-    A `contexts_for` given is a custom one: the lookup is then not narrowed by
-    the ``rbac_context`` column, and a list is filtered per object.
+    A custom `contexts_for` (:func:`non_default_contexts_for`), or a model
+    listed per object (:func:`listed_per_object`): the lookup is then not
+    narrowed by the ``rbac_context`` column, and a list is filtered per object.
     """
     if one_object:
         return scope_by_context(
-            queryset, policy, permission, per_object=contexts_for is not None
+            queryset,
+            policy,
+            permission,
+            per_object=non_default_contexts_for(contexts_for) is not None,
         )
     return filter_authorized(
         queryset, policy, permission, request=request, contexts_for=contexts_for
@@ -689,13 +693,41 @@ _CANDIDATE_CHUNK_SIZE = 2000
 required by ``QuerySet.iterator()`` after ``prefetch_related()``."""
 
 
+def non_default_contexts_for(contexts_for):
+    """`contexts_for` as the list filters take it: ``None`` for the default
+    contexts (``None`` or :func:`object_contexts` itself, the column or the
+    model's ``rbac_contexts``), else a list of one or more ``contexts_for``,
+    every one of which must allow an object (DRF's ``&``-ed permissions)."""
+    if contexts_for is None or contexts_for is object_contexts:
+        return None
+    if callable(contexts_for):
+        return [contexts_for]
+    return list(contexts_for)
+
+
+def listed_per_object(queryset: QuerySet) -> bool:
+    """Whether `queryset`'s model is listed per object with the default
+    contexts: it has no ``rbac_context`` column, or it defines its own
+    ``rbac_contexts`` (a class attribute such as a property, or an annotation
+    of `queryset`), which :func:`object_contexts` then reads instead of the
+    column, so no query on the column can tell what a detail request shows."""
+    model = queryset.model
+    return (
+        not has_context_column(model)
+        or getattr(model, "rbac_contexts", None) is not None
+        or "rbac_contexts" in getattr(queryset.query, "annotations", {})
+    )
+
+
 def filter_authorized(
     queryset: QuerySet,
     policy: RootPolicy,
     permission: Permission,
     *,
     request=None,
-    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
+    contexts_for: Callable[[models.Model], Sequence[str]]
+    | Sequence[Callable[[models.Model], Sequence[str]]]
+    | None = None,
 ) -> QuerySet:
     """
     `queryset` restricted to the objects `policy` may grant `permission` on (#5):
@@ -704,9 +736,11 @@ def filter_authorized(
     with the object as the resource (as object checks do). It stays one queryset,
     so pagination and ``count()`` see only the authorized objects.
 
-    With the default contexts (`contexts_for` ``None``) a model with an
-    ``rbac_context`` column is filtered by it in SQL. A custom `contexts_for`
-    (the same an object check uses), or a model without the column, is
+    With the default contexts (`contexts_for` ``None`` or
+    :func:`object_contexts`) a model with an ``rbac_context`` column and no
+    ``rbac_contexts`` of its own is filtered by the column in SQL. Any other
+    (a custom `contexts_for`, the same an object check uses, or several, each
+    of which must allow an object; a model :func:`listed_per_object`) is
     filtered per object (:func:`_filter_per_object`), so that a list shows
     what a detail request shows.
 
@@ -714,22 +748,29 @@ def filter_authorized(
     one by one (:func:`scoped_rbac.conf.conditional_list_max_rows`): with more
     it raises `ConditionalListTooLarge`. Filtered in SQL, only the candidates of
     a conditional grant count (those granted outright do not); filtered per
-    object, every object does, unless the policy is unrestricted (nothing is
-    filtered then). Such large lists need an ``rbac_context`` column and the
-    default contexts, or an unrestricted grant.
+    object, every object examined does, unless the user is a superuser (whose
+    list is not filtered). Such large lists need an ``rbac_context`` column and
+    the default contexts.
     """
     scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
-    if scope.unrestricted:
+    contexts_fors = non_default_contexts_for(contexts_for)
+    per_object = contexts_fors is not None or listed_per_object(queryset)
+    if scope.unrestricted and (not per_object or _is_superuser(request)):
         return exclude_reserved(queryset)
-    if not (scope.outright or scope.conditional or scope.conditional_anywhere):
+    if not (
+        scope.unrestricted
+        or scope.outright
+        or scope.conditional
+        or scope.conditional_anywhere
+    ):
         return queryset.none()
-    if contexts_for is not None or not has_context_column(queryset.model):
+    if per_object:
         return _filter_per_object(
             exclude_reserved(queryset),
             policy,
             permission,
             request,
-            contexts_for or object_contexts,
+            contexts_fors or [object_contexts],
             scope,
         )
     # Objects stored in a reserved context are never listed.
@@ -756,18 +797,39 @@ def filter_authorized(
     return queryset.filter(Q(rbac_context__in=scope.outright) | Q(pk__in=allowed_pks))
 
 
-def _filter_per_object(queryset, policy, permission, request, contexts_for, scope):
+def _is_superuser(request) -> bool:
+    user = request_user(request)
+    return bool(user is not None and user.is_superuser)
+
+
+def _filter_per_object(queryset, policy, permission, request, contexts_fors, scope):
     """
-    `queryset` restricted to the objects `permission` is allowed on in any one
-    of their usable contexts (``contexts_for``, :func:`usable_contexts`), for a
-    model without an ``rbac_context`` column, which no query can scope, or for
-    a custom ``contexts_for``. Every object counts against
+    `queryset` restricted to the objects `permission` is allowed on, for each
+    of `contexts_fors`, in any one of the usable contexts it gives
+    (:func:`usable_contexts`): an object with none is not listed, as its
+    detail is a 404. Every object examined counts against
     ``CONDITIONAL_LIST_MAX_ROWS`` (`ConditionalListTooLarge` past it); one in
     a context granting it outright is kept without evaluation, the others
-    evaluated with the object as the resource of their conditions.
+    evaluated with the object as the resource of their conditions. Each
     ``contexts_for`` is called once per object: a ``get_queryset`` should
     prefetch the relations it reads.
     """
+
+    def allowed(obj, contexts, resource):
+        contexts = usable_contexts(contexts)
+        if not contexts:
+            return False
+        if scope.unrestricted or any(c in scope.outright for c in contexts):
+            return True
+        conditional = [
+            c for c in contexts if scope.conditional_anywhere or c in scope.conditional
+        ]
+        if not conditional:
+            return False
+        if not resource:
+            resource.append(cel_resource(request, obj))
+        return any(policy.should_allow(permission, c, resource[0]) for c in conditional)
+
     max_rows = conditional_list_max_rows()
     allowed_pks = []
     # One more than the limit tells a list over it, without reading the rest.
@@ -777,17 +839,10 @@ def _filter_per_object(queryset, policy, permission, request, contexts_for, scop
     ):
         if count > max_rows:
             raise ConditionalListTooLarge()
-        contexts = usable_contexts(contexts_for(obj))
-        if any(context in scope.outright for context in contexts):
-            allowed_pks.append(obj.pk)
-            continue
-        conditional = [
-            c for c in contexts if scope.conditional_anywhere or c in scope.conditional
-        ]
-        if not conditional:
-            continue
-        resource = cel_resource(request, obj)
-        if any(policy.should_allow(permission, c, resource) for c in conditional):
+        resource = []  # the object's CEL resource, built once if needed
+        if all(
+            allowed(obj, contexts_for(obj), resource) for contexts_for in contexts_fors
+        ):
             allowed_pks.append(obj.pk)
     return queryset.filter(pk__in=allowed_pks)
 
@@ -803,14 +858,15 @@ def scope_by_context(
     `queryset` restricted, by context only, to the objects `policy` may grant
     `permission` on: for a request for one object, whose condition (if any) is then
     decided by the object check, so no condition is evaluated per row. With
-    `per_object` (a custom ``contexts_for``) or no ``rbac_context`` column, it
-    is not narrowed by context: the object check decides. Objects
+    `per_object` (a custom ``contexts_for``) or a model
+    :func:`listed_per_object`, it is not narrowed by context: the object check
+    decides. Objects
     stored in a reserved context (`SOME_CONTEXT`, any ``__``-prefixed one, ``*``)
     are always excluded. With a grant or a condition that applies in every
     context nothing else is; otherwise only the contexts that grant `permission`
     outright or may grant it by a condition are kept (none if there are none).
     """
-    if per_object or not has_context_column(queryset.model):
+    if per_object or listed_per_object(queryset):
         # Without a column, or with a custom contexts_for, the lookup is not
         # narrowed by context: the object check decides that one object in its
         # contexts (contexts_for). Reserved column rows stay missing.

@@ -250,9 +250,9 @@ overrides ``get_object`` without calling ``super()``, or has no top-level
 slower but fails closed. A ``get_queryset()`` that calls ``filter_queryset`` runs
 inside the lookup and gets the context-only scope; derive data from an unfiltered
 queryset with ``access.filter_authorized`` instead. Filtering for GET and HEAD
-uses the ``rbac_context`` column, so for a model whose ``rbac_contexts`` differ
-from that column a GET may answer 404 where a write is decided on
-``rbac_contexts``.
+uses the ``rbac_context`` column only for a model whose object checks read it
+(no ``rbac_contexts`` of its own, the default ``contexts_for``); other models are
+scanned per object (see *Models listed per object* below).
 
 Listing and reading an object are different permissions (e.g. ``http.GET`` on
 ``app.Thing/list`` and on ``app.Thing``). A grant of only the list permission in any
@@ -480,25 +480,31 @@ exists is not, which tells an assigner which primary keys exist. This is a
 deliberate consequence of that decision, the same on both front ends; grant
 ``http.POST`` / ``http.PUT`` on ``rbac.RoleAssignment`` accordingly.
 
-**Models without an rbac_context column** (contexts only from ``rbac_contexts``,
-e.g. relations), **and any model with a custom contexts_for**, are scoped per
-object, so that a list shows what a detail request shows: a list reads each
-object's contexts (``contexts_for``) and keeps it if any one of them grants the
-list, outright or by a condition evaluated with the object as the resource. Every
-object it examines counts against ``CONDITIONAL_LIST_MAX_ROWS`` (a 400
-``conditional_list_too_large`` past it); only an unrestricted policy (a grant in
-``"*"``, a superuser's) lists without the per-object path, unlimited. A large list
-needs an ``rbac_context`` column and the default contexts, or an unrestricted
-grant. A detail lookup is not narrowed by context: the object check decides that
-one object. A ``contexts_for`` is custom when it is declared: DRF, an
-``IsAuthorized`` subclass that overrides ``contexts_for``; ninja, a
-``contexts_for=`` passed to ``crud_router``, ``rbac_load``, ``list_check`` or
-``authorized_list``. With the default contexts a model with the column is
-filtered by it in SQL. An object's reserved contexts (``__``-prefixed,
-``"*"``, normalised or not) grant nothing, in lists and object checks alike
-(``access.usable_contexts``): an object whose only contexts are reserved has none,
-so only a superuser may read or act on it (404 to everyone else); no list but
-an unrestricted one includes it.
+**Models listed per object**: a model without an rbac_context column (contexts
+only from ``rbac_contexts``, e.g. relations), a model with the column that also
+defines its own ``rbac_contexts`` (a class attribute such as a property, or a
+queryset annotation: ``access.listed_per_object``), which the object checks read
+instead of the column, and any model with a custom ``contexts_for``. Their lists
+show exactly what a detail request shows: a list reads each object's contexts
+(``contexts_for``) and keeps it if any one of them grants the list, outright
+without evaluation or by a condition evaluated with the object as the resource;
+an object with no usable contexts is not listed (its detail is a 404). The scan
+is exact, and every object it examines counts against
+``CONDITIONAL_LIST_MAX_ROWS`` (a 400 ``conditional_list_too_large`` past it),
+also under a grant in every context (``"*"``); only a superuser's list is not
+scanned (nor limited). A large table needs an ``rbac_context`` column and the
+default contexts, listed in SQL. A detail lookup is not narrowed by context: the
+object check decides that one object. A ``contexts_for`` is custom when it is
+declared: DRF, an ``IsAuthorized`` subclass that overrides ``contexts_for``
+(even one that only returns ``super()``'s: overriding it opts into per-object
+listing); ninja, a ``contexts_for=`` other than ``access.object_contexts``
+passed to ``crud_router``, ``rbac_load``, ``list_check`` or ``authorized_list``.
+With the default contexts a model with the column and no ``rbac_contexts`` of
+its own is filtered by the column in SQL. An object's reserved contexts
+(``__``-prefixed, ``"*"``, normalised or not) grant nothing, in lists and object
+checks alike (``access.usable_contexts``): an object whose only contexts are
+reserved has none, so only a superuser may read, act on or list it (404 to
+everyone else).
 
 ``contexts_for`` is called once per object, so the view's queryset should
 prefetch the relations it reads (``prefetch_related("tags")``) and

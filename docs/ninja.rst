@@ -185,11 +185,14 @@ Queryset
    writes, and save with ``save_checked``, see
    :ref:`writes-contexts-and-conditions`);
    ``contexts_for=`` takes
-   an object and gives its contexts (default ``access.object_contexts``), any one
-   of which suffices for the object checks and the post-save check of a create or
-   an update. Given, it is custom: the list filters per object in those contexts
-   and the detail lookup is not narrowed by the ``rbac_context`` column, so a list
-   never shows an object its detail hides (see ``CONDITIONAL_LIST_MAX_ROWS``).
+   an object and gives its contexts, any one of which suffices for the object
+   checks and the post-save check of a create or an update. The default,
+   ``None``, is the object's own contexts: its ``rbac_contexts`` if the model
+   defines them, else its ``rbac_context`` column (``access.object_contexts``;
+   passing ``access.object_contexts`` is the same as the default). Any other is
+   custom: the list filters per object in those contexts and the detail lookup is
+   not narrowed by the ``rbac_context`` column, so a list never shows an object
+   its detail hides (see ``CONDITIONAL_LIST_MAX_ROWS``).
 
 Error entity
    Problem details (``problems.problem_entity()``) are installed by

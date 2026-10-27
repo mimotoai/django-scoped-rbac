@@ -430,7 +430,8 @@ def rbac_load(
        narrowed by context (:func:`access.scope_queryset`), as ``RbacFilter``
        does for a detail request. Missing (or a malformed value): 404;
     3. :func:`access.check_object_access` in ``contexts_for(obj)`` (default
-       :func:`access.object_contexts`). A `contexts_for` given is custom: the
+       :func:`access.object_contexts`, which passed is the default too). Any
+       other `contexts_for` is custom: the
        lookup of step 2 is then not narrowed by the ``rbac_context`` column
        (lists filter per object with it, :func:`list_check`).
 
@@ -688,7 +689,7 @@ def authorize_write(
 
 
 def _written_contexts(contexts_for):
-    extra = () if contexts_for is None else (contexts_for,)
+    extra = access.non_default_contexts_for(contexts_for) or ()
     return lambda instance: access.written_contexts(instance, extra)
 
 
