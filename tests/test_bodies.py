@@ -118,12 +118,33 @@ def test_a_utf8_body_is_not_read_twice(monkeypatch, encoding, reads):
     assert len(calls) == reads
 
 
-def test_same_compares_any_depth_json_loads_parses():
-    deep = "[" * 3000 + "]" * 3000
-    import json
+def _nested(depth):
+    # Built without json.loads, whose own depth limit depends on the Python
+    # version (3.11's C decoder honours the recursion limit, 3.12's doesn't).
+    value = []
+    for _ in range(depth - 1):
+        value = [value]
+    return value
 
-    assert bodies._same(json.loads(deep), json.loads(deep))
-    assert not bodies._same(json.loads(deep), json.loads("[" * 2999 + "]" * 2999))
+
+def test_same_compares_any_depth():
+    assert bodies._same(_nested(3000), _nested(3000))
+    assert not bodies._same(_nested(3000), _nested(2999))
+
+
+@pytest.mark.parametrize("depth", [900, 3000, 100000])
+def test_a_deeply_nested_body_is_read_or_refused_never_an_error(depth):
+    # Whatever layer the interpreter's depth limit stops (json.loads on 3.11
+    # past ~1000 levels, on 3.12 and 3.13 past ~100000), the answer is the
+    # parsed value or a parse error (400), never a RecursionError (500).
+    body = b"[" * depth + b"]" * depth
+    for encoding in ("utf-8", "latin-1"):
+        try:
+            assert bodies._same(bodies.decode_json(body, encoding), _nested(depth))
+        except ValueError:
+            pass
+        parsed = parse(RbacJSONParser(), body, encoding)
+        assert parsed[0] == "ParseError" or bodies._same(parsed, _nested(depth))
 
 
 def test_a_body_nested_too_deeply_is_a_parse_error():
