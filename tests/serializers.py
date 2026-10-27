@@ -6,6 +6,8 @@ from django.db.models.query import QuerySet
 from rest_framework import serializers
 from rest_framework.reverse import reverse
 
+from scoped_rbac import access
+
 from .models import (
     ExampleAccessControlledModel,
     ExampleBothContextsModel,
@@ -156,6 +158,13 @@ class ExampleAccessControlledModelSerializer(
             ).hexdigest()
 
 
+def multiple_contexts_written(item):
+    """The contexts one ExampleWithMultipleContexts body writes: its
+    context_1 and context_2 (those it has), or None."""
+    contexts = [item[key] for key in ("context_1", "context_2") if key in item]
+    return contexts or None
+
+
 class ExampleWithMultipleContextsSerializer(
     EnvelopeItemSerializer, serializers.HyperlinkedModelSerializer
 ):
@@ -199,12 +208,8 @@ class ExampleWithMultipleContextsSerializer(
                 f"examplewithmutiplecontexts-list {datetime.now()}".encode()
             ).hexdigest()
 
-    @classmethod
-    def contexts_from(self, obj):
-        return [
-            obj.get("context_1", ""),
-            obj.get("context_2", ""),
-        ]
+    # The contexts a body (or each object of a list body) writes, or None.
+    contexts_from = staticmethod(access.contexts_of_each(multiple_contexts_written))
 
 
 class ExampleDerivedContextModelSerializer(serializers.ModelSerializer):

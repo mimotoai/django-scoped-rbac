@@ -1,4 +1,8 @@
+from collections.abc import Mapping
+
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+from django.core.signals import setting_changed
 from django.utils.module_loading import import_string
 
 DEFAULTS = {
@@ -7,6 +11,11 @@ DEFAULTS = {
     "POLICY_FOR_UNAUTHENTICATED": "scoped_rbac.policy.POLICY_FALSE",
     "CEL_FUNCTIONS": None,
     "OPERATORS": None,
+    "UNIFORM_ERRORS": True,
+    "USER_IRI": "scoped_rbac.iris.default_user_iri",
+    "USER_FROM_IRI": "scoped_rbac.iris.default_user_from_iri",
+    "NINJA_USER": None,
+    "CONDITIONAL_LIST_MAX_ROWS": 10_000,
 }
 
 
@@ -100,6 +109,70 @@ def operators():
     return scoped_rbac_settings().operators
 
 
+def uniform_errors_enabled(front_end):
+    """Whether ``front_end`` (``"drf"`` or ``"ninja"``) serves the uniform
+    problem-details errors. ``SCOPED_RBAC["UNIFORM_ERRORS"]`` is ``True`` (the
+    default), ``False`` or a dict ``{"drf": bool, "ninja": bool}`` (a missing key
+    is ``True``)."""
+    return scoped_rbac_settings().uniform_errors(front_end)
+
+
+def conditional_list_max_rows():
+    """The most objects a list evaluates a conditional grant on, one by one:
+    ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]``, a positive ``int`` (default
+    10 000). A list with more candidates is a 400
+    ``conditional_list_too_large`` (see
+    :class:`scoped_rbac.access.ConditionalListTooLarge`), rather than evaluating
+    them all and passing their keys to the database in one query (past the
+    database's limit on query parameters, a 500). Keep it below that limit
+    (SQLite: 32 766, 999 before 3.32; PostgreSQL with psycopg: 65 535). It
+    counts the rows of the conditional contexts before any other filter of the
+    list: for large contexts, grant the list outright (without a condition) or
+    raise it. The system check ``scoped_rbac.E003`` checks it at startup. For
+    example:
+
+    .. code-block:: python
+
+       SCOPED_RBAC = {
+           "CONDITIONAL_LIST_MAX_ROWS": 2_000,
+       }
+    """
+    return scoped_rbac_settings().conditional_list_max_rows()
+
+
+def user_iri_hook():
+    """The function ``(request, user) -> str`` giving a user's IRI:
+    ``SCOPED_RBAC["USER_IRI"]``, a callable or the dotted path of one. The default
+    gives ``urn:scoped-rbac:user:<pk>``. For example:
+
+    .. code-block:: python
+
+       SCOPED_RBAC = {
+           "USER_IRI": "myapp.users.user_iri",
+           "USER_FROM_IRI": "myapp.users.user_from_iri",
+       }
+    """
+    return scoped_rbac_settings().hook("USER_IRI")
+
+
+def user_from_iri_hook():
+    """The function ``(request, iri) -> User | None`` finding the user an IRI
+    names (``None`` when it names none): ``SCOPED_RBAC["USER_FROM_IRI"]``, a
+    callable or the dotted path of one. The default parses
+    ``urn:scoped-rbac:user:<pk>``. Set it together with ``USER_IRI``."""
+    return scoped_rbac_settings().hook("USER_FROM_IRI")
+
+
+def ninja_user_hook():
+    """The function ``(request) -> User`` by which the ninja front end resolves the
+    request's user (e.g. from ``request.auth``): ``SCOPED_RBAC["NINJA_USER"]``, a
+    callable or the dotted path of one, or ``None`` (the default; see
+    :func:`scoped_rbac.ninja.resolve_user`). A hook returning the session's user
+    (e.g. ``lambda request: request.user``) bypasses the CSRF check that
+    ``resolve_user`` makes for the session's user."""
+    return scoped_rbac_settings().hook("NINJA_USER")
+
+
 class Settings:
     """Lazy loading and resolution of `scoped_rbac` settings."""
 
@@ -112,6 +185,7 @@ class Settings:
         self._cel_functions = None
         self._cel_environment = None
         self._operators = None
+        self._hooks = {}
 
     @property
     def policy_for_unauthenticated(self):
@@ -147,7 +221,12 @@ class Settings:
         if self._cel_environment is None:
             from scoped_rbac.cel import new_environment
 
-            self._cel_environment = new_environment(self.cel_functions)
+            try:
+                self._cel_environment = new_environment(self.cel_functions)
+            except (TypeError, ValueError, ImportError) as exc:
+                raise ImproperlyConfigured(
+                    f'SCOPED_RBAC["CEL_FUNCTIONS"] cannot be registered: {exc}'
+                ) from exc
         return self._cel_environment
 
     @property
@@ -156,6 +235,37 @@ class Settings:
             self._operators = self.resolve_dict_setting("OPERATORS")
             self._operators.update(REGISTERED_OPERATORS)
         return self._operators
+
+    def hook(self, key):
+        """The callable of setting `key` (the last source's value, else the
+        default), with a dotted path imported."""
+        if key not in self._hooks:
+            value = DEFAULTS[key]
+            for source in self.sources:
+                value = source.get(key, value)
+            if isinstance(value, str):
+                value = import_string(value)
+            self._hooks[key] = value
+        return self._hooks[key]
+
+    def conditional_list_max_rows(self):
+        value = DEFAULTS["CONDITIONAL_LIST_MAX_ROWS"]
+        for source in self.sources:
+            value = source.get("CONDITIONAL_LIST_MAX_ROWS", value)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ImproperlyConfigured(
+                'SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"] must be a positive int, '
+                f"not {value!r}"
+            )
+        return value
+
+    def uniform_errors(self, front_end):
+        value = True
+        for source in self.sources:
+            value = source.get("UNIFORM_ERRORS", value)
+        if isinstance(value, dict):
+            return bool(value.get(front_end, True))
+        return bool(value)
 
     @property
     def sources(self):
@@ -201,14 +311,37 @@ class Settings:
         for source in self.sources:
             value = source.get(setting_key, {})
             if isinstance(value, str):
-                value = import_string(value)
+                try:
+                    value = import_string(value)
+                except ImportError as exc:
+                    raise ImproperlyConfigured(
+                        f'SCOPED_RBAC["{setting_key}"] names {value!r}, which '
+                        f"cannot be imported: {exc}"
+                    ) from exc
             if callable(value):
                 value = value()
+            if not isinstance(value, Mapping):
+                raise ImproperlyConfigured(
+                    f'SCOPED_RBAC["{setting_key}"] must be a mapping (or the dotted '
+                    f"path of one, or a callable returning one), not {value!r}"
+                )
             result.update(value)
         return result
 
 
 RESOLVED_SETTINGS = None
+
+
+def _settings_changed(setting, **kwargs):
+    """Resolve the settings again when ``SCOPED_RBAC`` changes
+    (``override_settings``): a new :class:`Settings` object, which also clears
+    what is computed from it (``scoped_rbac.models.checked_policy``)."""
+    global RESOLVED_SETTINGS
+    if setting == "SCOPED_RBAC":
+        RESOLVED_SETTINGS = None
+
+
+setting_changed.connect(_settings_changed)
 
 
 def scoped_rbac_settings():

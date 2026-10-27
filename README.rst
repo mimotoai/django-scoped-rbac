@@ -6,7 +6,9 @@ django_scoped_rbac
    :target: https://gitlab.com/openteams/django-scoped-rbac/-/pipelines
 
 A rich and flexible Django application for role-based access control within
-distinct access control scopes supporting Django Rest Framework.
+distinct access control scopes, serving `Semantic HTTP 0.1
+<https://gitlab.com/dcharbon/semantic-http-spec>`_ through two first-class front ends:
+Django REST framework and django-ninja, which answer the same request the same way.
 
 Motivation
 ----------
@@ -82,14 +84,65 @@ experience.
 Installation
 ============
 
-Requires Python 3.11+, Django 5.2+ and Django REST Framework 3.15+.
+Requires Python 3.11+ and Django 5.2+. Install a front end, or both:
 
 .. code-block:: shell
 
-   uv add django-scoped-rbac   # or: pip install django-scoped-rbac
+   uv add 'django-scoped-rbac[drf]'     # Django REST framework 3.15+
+   uv add 'django-scoped-rbac[ninja]'   # django-ninja 1.7.x
+   # or: pip install 'django-scoped-rbac[drf,ninja]'
 
-Add ``"scoped_rbac"`` to ``INSTALLED_APPS`` and configure policies with the
-``SCOPED_RBAC`` setting.
+Add ``"scoped_rbac"`` to ``INSTALLED_APPS``, configure policies with the
+``SCOPED_RBAC`` setting, and include ``scoped_rbac.semantic_urls`` once, which serves
+the JSON Schemas and JSON-LD contexts that responses link to:
+
+.. code-block:: python
+
+   path("api/semantic/", include("scoped_rbac.semantic_urls"))
+
+The guides (``docs/drf.rst``, ``docs/ninja.rst``, ``docs/semantic_http.rst``) have a
+worked ``Project`` example for each front end and the full contract.
+
+Upgrading from 0.10
+-------------------
+
+0.11 is a breaking release. Check each item (``CHANGELOG.rst`` has the details):
+
+* Install the DRF extra: ``django-scoped-rbac[drf]`` (DRF is optional now). The
+  ``[ninja]`` extra needs django-ninja 1.7.x; both need scrudful 0.8 (``>=0.8,<0.9``).
+* ninja: a list operation of your own passes ``scrudful_list(**list_check(iri,
+  queryset))`` and returns ``checked_list(request)``, so it checks before the
+  throttles and filters after them, before its ``page`` / ``page_size``, as DRF
+  does (``crud_router`` does this for you).
+* ninja: an item or create operation of your own passes
+  ``**item_check(iri, load=its_rbac_load)`` (a create: ``**item_check(iri)``) to
+  ``@scrudful`` / ``@scrudful_create``, so its request-level check comes before
+  the throttles, as in DRF, and validates its body in the handler, not as a typed
+  parameter (``crud_router`` does this for you).
+* Include ``scoped_rbac.semantic_urls`` once in the URLconf. Without it the system
+  check ``scoped_rbac.E002`` fails, which stops ``manage.py`` commands.
+* Set ``REST_FRAMEWORK["EXCEPTION_HANDLER"] = "scoped_rbac.rest.exception_handler"``
+  for RFC 9457 problem details (an unauthenticated denial is a 401).
+* Clients: lists use the scrud envelope (``content``, not ``results``); PUT, PATCH and
+  DELETE need ``If-Match`` or ``If-Unmodified-Since`` (428); ETags issued by 0.10 no
+  longer match (412): refetch before writing.
+* Role and RoleAssignment have new shapes: ``{"url", "rbac_context", "definition"}``
+  and ``{"url", "rbac_context", "user", "role"}``, where ``role`` is the role's
+  absolute IRI on the serving front end and ``user`` an IRI (default
+  ``urn:scoped-rbac:user:<pk>``, see ``SCOPED_RBAC["USER_IRI"]``), not a pk or a
+  ``user-detail`` link.
+* Request bodies are JSON only (415 otherwise; override ``parser_classes`` to accept
+  forms), and responses are JSON whatever ``Accept`` or ``?format=`` asks for: DRF's
+  browsable API is off on scoped-rbac's views (set ``renderer_classes`` and
+  ``content_negotiation_class`` to bring it back).
+* ``IsAuthorized`` denies views with no resource type IRI: non-RBAC DRF views need
+  ``permission_classes = [AllowAny]`` (use ``scoped_rbac.urls.OpenRouter`` for an open
+  API root).
+* An object the user cannot read is a 404 for every method, the anonymous user
+  included.
+* Mounting the DRF viewsets more than once (or beside the ninja front end): give each
+  mount a URL namespace and use ``NamespaceVersioning``, so that ``url``,
+  ``Location`` and ``href`` are reversed under the mount a request came through.
 
 
 Conditional policy expressions

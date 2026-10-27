@@ -31,19 +31,20 @@ def root_of(*json_policies):
 @pytest.mark.parametrize(
     "json_policies, contexts",
     [
-        # As in 0.9.2: no restriction for allow-all, nothing, or only conditions.
+        # No restriction for allow-all.
         ([True], None),
         ([True, {"ctx1": True}], None),
-        ([], None),
-        ([False], None),
-        # 0.9.2 restricted an empty object, which grants nothing, to no contexts.
-        ([{}], None),
-        ([{}, {}], None),
-        ([CONDITION], None),
-        ([CONDITION, {"condition": {"operator": "istrue"}}], None),
-        # As in 0.9.2: a root with context grants is restricted to their contexts,
-        # whatever its top-level conditions.
-        ([{"ctx1": {"GET": ["Thing"]}, "ctx2": False}], {"ctx1", "ctx2"}),
+        # Nothing granted, or only top-level conditions, lists no contexts (#5;
+        # 0.9.2 and 0.10 left these unrestricted).
+        ([], set()),
+        ([False], set()),
+        ([{}], set()),
+        ([{}, {}], set()),
+        ([CONDITION], set()),
+        ([CONDITION, {"condition": {"operator": "istrue"}}], set()),
+        # A root with context grants is restricted to the contexts that grant the
+        # permission (#5), whatever its top-level conditions.
+        ([{"ctx1": {"GET": ["Thing"]}, "ctx2": False}], {"ctx1"}),
         ([CONDITION, {"ctx1": True}], {"ctx1"}),
         ([{"ctx1": True}, CONDITION, ["ctx2"]], {"ctx1", "ctx2"}),
         # 0.9.2 left a root that was only a set of contexts unrestricted.
@@ -64,7 +65,7 @@ def test_get_contexts_for_a_deprecated_empty_policy_dict():
     with pytest.deprecated_call():
         empty = PolicyDict({})
 
-    assert RootPolicy().add_policy(empty).get_contexts_for(GET_THING) is None
+    assert RootPolicy().add_policy(empty).get_contexts_for(GET_THING) == []
 
 
 def test_a_deprecated_policy_set_default_is_a_context_grant():
@@ -81,7 +82,7 @@ def test_a_deprecated_policy_set_default_is_a_context_grant():
 
 @pytest.mark.parametrize("lone", [Expression("a == 1"), Operator({"operator": "x"})])
 def test_get_contexts_for_a_lone_condition_root(lone):
-    assert RootPolicy().add_policy(lone).get_contexts_for(GET_THING) is None
+    assert RootPolicy().add_policy(lone).get_contexts_for(GET_THING) == []
 
 
 def test_sum_policies_copies_context_grants_to_some_context():
@@ -210,28 +211,31 @@ def test_get_contexts_for_an_outright_entry_beside_a_conditional_one(default):
 
 
 @pytest.mark.parametrize(
-    "any_context",
+    "any_context, contexts",
     [
-        {"GET": ["Other"]},
-        {"PUT": True},
+        ({"GET": ["Other"]}, []),
+        ({"PUT": True}, []),
         # An operator that raises if it is called.
-        {"GET": [{"operator": "unregistered"}]},
-        {"GET": {"Thing": {"condition": "true"}}},
-        [{"GET": "true"}],
-        CONDITION,
-        {"*": {"Other": True}},
+        ({"GET": [{"operator": "unregistered"}]}, ["ctx1"]),
+        ({"GET": {"Thing": {"condition": "true"}}}, ["ctx1"]),
+        ([{"GET": "true"}], ["ctx1"]),
+        # In a context's entry this names an action "condition": not a condition.
+        (CONDITION, []),
+        ({"*": {"Other": True}}, []),
     ],
     ids=repr,
 )
 def test_get_contexts_for_ignores_other_or_conditional_any_context_grants(
-    any_context,
+    any_context, contexts
 ):
-    """Otherwise "*" is ignored, as top-level conditions are (filtering fails
-    closed), and no condition is evaluated."""
+    """Otherwise "*" does not leave lists unrestricted, as top-level conditions do
+    not (filtering fails closed), and no condition is evaluated. A named context is
+    listed only if the permission may be granted in it (#5), here only by a
+    conditional grant in "*"."""
     with_context = root_of({"ctx1": {"PUT": True}, "*": any_context})
     alone = root_of({"*": any_context})
 
-    assert with_context.get_contexts_for(GET_THING) == ["ctx1"]
+    assert with_context.get_contexts_for(GET_THING) == contexts
     assert alone.get_contexts_for(GET_THING) == []
 
 
@@ -272,16 +276,16 @@ def test_get_contexts_for_lists_every_named_context():
     contexts = {f"c{i}": True if i % 2 else {"GET": ["Thing"]} for i in range(WIDE)}
     sum_policies(root, policy_from_json(contexts))
 
-    assert root.get_contexts_for(GET_THING) == [*contexts, SOME_CONTEXT]
+    assert root.get_contexts_for(GET_THING) == sorted([*contexts, SOME_CONTEXT])
 
 
-def test_get_contexts_for_a_round_tripped_policy_may_be_stricter():
-    """In the wire format top-level conditions are under "*"."""
+def test_get_contexts_for_a_round_tripped_policy_with_top_level_conditions():
+    """In the wire format top-level conditions are under "*": as strict (#5)."""
     root = root_of(CONDITION)
 
     copy = RootPolicy.from_json(root.to_json())
 
-    assert root.get_contexts_for(GET_THING) is None
+    assert root.get_contexts_for(GET_THING) == []
     assert copy.get_contexts_for(GET_THING) == []
 
 

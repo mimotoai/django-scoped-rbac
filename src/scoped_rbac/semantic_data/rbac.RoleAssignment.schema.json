@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RoleAssignment",
+  "type": "object",
+  "properties": {
+    "url": {
+      "type": "string",
+      "format": "uri",
+      "readOnly": true,
+      "description": "The absolute detail URL. Read-only: omit it when writing."
+    },
+    "rbac_context": {
+      "type": "string"
+    },
+    "user": {
+      "type": "string",
+      "format": "iri-reference",
+      "description": "The IRI of the user."
+    },
+    "role": {
+      "type": "string",
+      "format": "iri-reference",
+      "description": "The detail URL of the role."
+    }
+  },
+  "required": [
+    "rbac_context",
+    "user",
+    "role"
+  ],
+  "additionalProperties": false
+}

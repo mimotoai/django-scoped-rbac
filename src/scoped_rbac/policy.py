@@ -101,6 +101,37 @@ class Explanation:
         }
 
 
+@dataclass(frozen=True)
+class ListScope:
+    """Where a permission may be granted, as :meth:`RootPolicy.list_scope` finds
+    from the shape of a policy, e.g. to filter a list.
+
+    - `unrestricted`: it is granted outright in any context (:data:`ANY`), or the
+      root allows all.
+    - `outright`: the named contexts in which it is granted outright.
+    - `conditional`: the named contexts in which a condition may grant it, but
+      which do not grant it outright.
+    - `conditional_anywhere`: a condition that applies in every context may grant
+      it: one on the root, or a grant through the :data:`ANY` context that is not
+      outright. ``False`` if `unrestricted`.
+    """
+
+    unrestricted: bool
+    outright: frozenset[str]
+    conditional: frozenset[str]
+    conditional_anywhere: bool
+
+
+class PolicyJSONError(ValueError):
+    """Policy JSON that is not a policy (a ``ValueError``; an ``Exception`` before
+    0.11.1, which callers catching ``Exception`` still catch)."""
+
+
+class _NotAResourceCondition(PolicyJSONError, NotImplementedError):
+    """An item of a list two levels down that is neither a resource name nor an
+    operator configuration: a ``NotImplementedError`` too, as in 0.9.2."""
+
+
 class Policy:
     """Base class of policies: :class:`PolicyNode` and the conditions
     :class:`Expression` and :class:`Operator`."""
@@ -452,6 +483,24 @@ class Expression(Condition):
         return cls(*_condition_parts(json_policy, str))
 
 
+class RequestResource:
+    """
+    An object as the conditions of one request read it: a CEL expression reads
+    `fields` (its ``to_cel()``, which may hold request-dependent values such as
+    a RoleAssignment's ``user`` and ``role`` IRIs), an operator function gets
+    `instance`, the object itself (as it always did).
+    """
+
+    __slots__ = ("instance", "fields")
+
+    def __init__(self, instance, fields):
+        self.instance = instance
+        self.fields = fields
+
+    def to_cel(self):
+        return self.fields
+
+
 class Operator(Condition):
     """A condition evaluated by a registered operator function (see
     :func:`scoped_rbac.conf.operators`), configured by a dict whose ``"operator"``
@@ -489,8 +538,10 @@ class Operator(Condition):
         return operators().get(self.operator_name)
 
     def evaluate_condition(self, resource):
-        # The operator gets a copy of the configuration, so that it cannot
-        # change the condition.
+        # The operator gets the object itself (not the fields CEL reads), and a
+        # copy of the configuration, so that it cannot change the condition.
+        if isinstance(resource, RequestResource):
+            resource = resource.instance
         return _decision(self.resolved_operator(resource, self.configuration))
 
     @property
@@ -619,8 +670,15 @@ class PolicyNode(Policy):
         return Explanation(decision, tuple(results))
 
     def _children_for(self, key):
-        """The children that match `key`: its own, then the one for any key."""
-        keys = (key,) if key == ANY else (key, ANY)
+        """The children that match `key`: its own, then the one for any key. An
+        unhashable key (e.g. a JSON object or list that a request body gives as
+        its context) has no child of its own: only the one for any key."""
+        try:
+            hash(key)
+        except TypeError:
+            keys = (ANY,)
+        else:
+            keys = (key,) if key == ANY else (key, ANY)
         return tuple(self.children[k] for k in keys if k in self.children)
 
     def _evaluate(self, keys, resource, evaluated):
@@ -652,6 +710,17 @@ class PolicyNode(Policy):
             return True
         return bool(keys) and any(
             child._grants_outright(keys[1:]) for child in self._children_for(keys[0])
+        )
+
+    def _may_grant(self, keys):
+        """True if `keys` reach, through the children for them (named or
+        :data:`ANY`), a node that allows all or has conditions, this node and the
+        intermediate ones included: conditions at every level apply to the resource,
+        as :meth:`_evaluate` evaluates them. No condition is evaluated."""
+        if self.allow_all or self.conditions:
+            return True
+        return bool(keys) and any(
+            child._may_grant(keys[1:]) for child in self._children_for(keys[0])
         )
 
     def sum_with(self, other_policy):
@@ -914,9 +983,9 @@ def _parsed_list(items, parse):
 
 
 def _policy_from_json(json_policy):
-    """Build a complete policy for a RBAC context. Raises ``TypeError`` for a key
-    that is not a str, and ``ValueError`` for one with a lone surrogate, naming its
-    place."""
+    """Build a complete policy for a RBAC context (``Policy`` in the grammar of
+    :func:`_action_policy_from_json`). Raises ``TypeError`` for a key that is not
+    a str, and ``ValueError`` for one with a lone surrogate, naming its place."""
     if isinstance(json_policy, bool):
         return policy_from_bool(json_policy)
     elif isinstance(json_policy, str):
@@ -928,22 +997,37 @@ def _policy_from_json(json_policy):
     elif isinstance(json_policy, dict):
         return _dict(_parsed(json_policy.items(), _action_policy_from_json))
     else:
-        raise Exception(f"Invalid policy content {json_policy}")
+        raise PolicyJSONError(f"Invalid policy content {_short(json_policy)}")
 
 
 def _action_policy_from_json(json_policy):
-    """The structure of an RBAC action policy in something like BNF:
+    """The structure of policy JSON in something like BNF, as the parser reads
+    it (the names are those of a settings default, whose top keys are contexts;
+    a role definition's are actions, one level up):
     ```
-    ActionPolicy: Bool | Condition | String::ActionName | ActionPolicyList | ActionPolicyDict
-    ActionPolicyList: [ (String::ActionName | ActionCondition)+ ]
-    ActionPolicyDict: { (String::ActionName: (Bool | Condition | String::ResourceName | ResourcePolicyList | ResourcePolicyDict))+ }
-    ActionCondition: { String::ActionName: String::Expr | Condition }
-    ResourcePolicyList: [ (String::ResourceName | ResourceCondition)+ ]
-    ResourcePolicyDict: { (String::ResourceName: (Bool | String::Expr))+ }
-    ResourceCondition: { String::ResourceName: String::Expr | OperatorConfig }
-    Condition: { 'condition': String::Expr | OperatorConfig, ['message': String] }
+    Policy: Bool | Condition | String::Key | ActionPolicyList |
+    { (String::Key: ActionPolicy)* }
+    ActionPolicy: Bool | String::ActionName | ActionPolicyList | ActionPolicyDict
+    ActionPolicyList: [ (String::ActionName | ActionCondition)* ]
+    ActionCondition: { (String::ActionName: ConditionObject | Expr)* }
+    ActionPolicyDict: { (String::ActionName: (Bool | Condition |
+    String::ResourceName | ResourcePolicyList | ResourcePolicyDict))* }
+    ResourcePolicyList: [ (String::ResourceName | ResourceCondition)* ]
+    ResourcePolicyDict: { (String::ResourceName: (Bool | Expr))* }
+    ResourceCondition: OperatorConfig |
+    { (String::ResourceName: ConditionObject | OperatorConfig | Expr)* },
+    without a 'condition' key
+    Condition: { 'condition': Expr | OperatorConfig, ['message': String], ... }
+    ConditionObject: { 'condition': Expr | OperatorConfig, ['message': String] }
     OperatorConfig: { 'operator': String::OperatorName, additionalProperties... }
+    Expr: String::CEL
     ```
+    A ``Policy``, ``ActionPolicyDict`` or ``Condition`` object with a
+    ``'condition'`` key is a ``Condition`` (whatever its other keys); an
+    ``ActionPolicy`` object is an ``ActionPolicyDict`` even with one (its key
+    ``'condition'`` names an action). Where the grammar wants an ``Expr``,
+    another JSON value is kept as an invalid condition, which raises when it is
+    evaluated (issue #17); so is a ``'condition'`` value that is neither.
     """
     if isinstance(json_policy, bool):
         return policy_from_bool(json_policy)
@@ -954,13 +1038,13 @@ def _action_policy_from_json(json_policy):
     elif isinstance(json_policy, dict):
         return _policy_from_action_policy_dict(json_policy)
     else:
-        raise Exception(f"Invalid policy content {json_policy}")
+        raise PolicyJSONError(f"Invalid policy content {_short(json_policy)}")
 
 
 def _policy_from_action_policy_list(policy_list):
     """
     ```
-    ActionPolicyList: [ (String::ActionName | ActionCondition)+ ]
+    ActionPolicyList: [ (String::ActionName | ActionCondition)* ]
     ```
     """
 
@@ -976,7 +1060,8 @@ def _policy_from_action_policy_list(policy_list):
 def _policy_from_action_policy_dict(policy_dict):
     """
     ```
-    ActionPolicyDict: { (String::ActionName: (Bool | Condition | String::ResourceName | ResourcePolicyList | ResourcePolicyDict))+ }
+    ActionPolicyDict: { (String::ActionName: (Bool | Condition |
+    String::ResourceName | ResourcePolicyList | ResourcePolicyDict))* }
     ```
     """
 
@@ -992,7 +1077,7 @@ def _policy_from_action_policy_dict(policy_dict):
         elif isinstance(x, dict):
             return _policy_from_resource_policy_dict(x)
         else:
-            raise Exception(f"Invalid action policy dictionary value {x}")
+            raise PolicyJSONError(f"Invalid action policy dictionary value {_short(x)}")
 
     return _dict(_parsed(policy_dict.items(), as_policy))
 
@@ -1000,7 +1085,7 @@ def _policy_from_action_policy_dict(policy_dict):
 def _policy_from_action_condition(action_condition):
     """
     ```
-    ActionCondition: { String::ActionName: String::Expr | Condition }
+    ActionCondition: { (String::ActionName: ConditionObject | Expr)* }
     ```
     """
 
@@ -1009,13 +1094,18 @@ def _policy_from_action_condition(action_condition):
             return _policy_from_condition(value)
         return Expression(value)
 
+    if not isinstance(action_condition, dict):
+        raise TypeError(
+            "An action list item must be an action name or an object, not "
+            f"{_short(action_condition)}"
+        )
     return _dict(_parsed(action_condition.items(), as_condition))
 
 
 def _policy_from_resource_policy_list(policy_list):
     """
     ```
-    ResourcePolicyList: [ (String::ResourceName | ResourceCondition)+ ]
+    ResourcePolicyList: [ (String::ResourceName | ResourceCondition)* ]
     ```
     """
 
@@ -1031,7 +1121,7 @@ def _policy_from_resource_policy_list(policy_list):
 def _policy_from_resource_policy_dict(policy_dict):
     """
     ```
-    ResourcePolicyDict: { (String::ResourceName: (Bool | String::Expr))+ }
+    ResourcePolicyDict: { (String::ResourceName: (Bool | Expr))* }
     ```
     """
 
@@ -1047,21 +1137,42 @@ def _policy_from_resource_policy_dict(policy_dict):
 def _policy_from_resource_condition(resource_condition):
     """
     ```
-    ResourceCondition: { String::ResourceName: String::Expr | OperatorConfig }
+    ResourceCondition: OperatorConfig |
+    { (String::ResourceName: ConditionObject | OperatorConfig | Expr)* },
+    without a 'condition' key
     ```
+    An object with ``"operator"`` is an operator configuration (a condition);
+    an object with ``"condition"`` (a condition object, whose keys would
+    otherwise name resource types ``"condition"`` and ``"message"``) is not a
+    ``ResourceCondition``; any other object maps resource names (checked as
+    every key is) to their condition: a condition object, an operator
+    configuration, or else an expression (a CEL string; another value is an
+    invalid condition, issue #17). What is not a ``ResourceCondition`` raises a
+    ``PolicyJSONError`` that is also a ``NotImplementedError``, as in 0.9.2.
     """
-    if isinstance(resource_condition, str):
-        return _dict(
-            {key: Expression(value) for key, value in resource_condition.items()}
-        )
-    elif isinstance(resource_condition, dict) and "operator" in resource_condition:
+
+    def as_condition(value):
+        if isinstance(value, dict) and "operator" in value:
+            return Operator(value)
+        if _is_condition_object(value):
+            return _policy_from_condition(value)
+        return Expression(value)
+
+    if isinstance(resource_condition, dict) and "operator" in resource_condition:
         return Operator(resource_condition)
+    if isinstance(resource_condition, dict) and "condition" not in resource_condition:
+        return _dict(_parsed(resource_condition.items(), as_condition))
+    raise _NotAResourceCondition(
+        "A resource list item must be a resource name, an object mapping resource "
+        "names to conditions (without a 'condition' key) or an operator "
+        f"configuration, not {_short(resource_condition)}"
+    )
 
 
 def _policy_from_condition(condition):
     """
     ```
-    Condition: { 'condition': String::Expr | OperatorConfig, ['message': String] }
+    Condition: { 'condition': Expr | OperatorConfig, ['message': String], ... }
     ```
     A value that is neither (which the grammar does not allow, issue #17) is kept
     as an Expression, which fails when it is evaluated.
@@ -1183,35 +1294,63 @@ class RootPolicy:
         For a policy whose conditions are plain :class:`Expression` and
         :class:`Operator` instances, it evaluates and explains every request as the
         original did, and :meth:`to_json` is a fixpoint (a subclass of either is
-        read back as its base condition). Its
-        :meth:`get_contexts_for` may differ, either way: top-level conditions are
-        under :data:`ANY` in the wire format (so a policy of only those is no
-        longer unrestricted), and contexts whose entries grant nothing are left out
-        (so a policy naming only those becomes unrestricted). Raises
+        read back as its base condition). Its :meth:`list_scope` and
+        :meth:`get_contexts_for` may differ in one way: contexts whose entries
+        grant nothing are left out of the wire format, so they are no longer
+        listed as conditional where a condition applies in every context. Raises
         ``ValueError`` if `wire` is not in that format."""
         root = cls()
         root.policy = _node_from_wire(wire, ())
         return root
 
+    def list_scope(self, permission, *, exclude=()):
+        """The :class:`ListScope` of `permission`: where it may be granted, from the
+        shape of the policy alone (no condition is evaluated). Each named context
+        is classified as :meth:`should_allow` matches it: through its own entry,
+        the :data:`ANY` context's, and the conditions of the root. Contexts in
+        `exclude` (e.g. ``SOME_CONTEXT``) are left out of both sets; a single
+        string is one context."""
+        if isinstance(exclude, str):
+            exclude = (exclude,)
+        root = self.policy
+        keys = tuple(permission)
+        unrestricted = root._grants_outright((ANY, *keys))
+        outright, conditional = set(), set()
+        for context in root.children:
+            if context == ANY or context in exclude:
+                continue
+            if root._grants_outright((context, *keys)):
+                outright.add(context)
+            elif root._may_grant((context, *keys)):
+                conditional.add(context)
+        return ListScope(
+            unrestricted=unrestricted,
+            outright=frozenset(outright),
+            conditional=frozenset(conditional),
+            conditional_anywhere=not unrestricted and root._may_grant((ANY, *keys)),
+        )
+
     def get_contexts_for(self, permission):
         """The contexts a GET list for `permission` is restricted to, or ``None``
-        for no restriction.
+        for no restriction (issue #5).
 
-        - ``None`` if the policy allows everything, has no context grants at all
-          (e.g. only top-level conditions; issue #5), or grants `permission` in
-          any context (:data:`ANY`) without conditions.
-        - Otherwise the named contexts (including ``__SOME_CONTEXT__``), which may
-          be none. Top-level conditions and conditional or other grants in any
-          context are ignored, so filtering fails closed.
+        - ``None`` if the policy allows everything or grants `permission` in any
+          context (:data:`ANY`) without conditions.
+        - Otherwise, sorted, the named contexts (including ``__SOME_CONTEXT__``)
+          in which `permission` may be granted, outright or by a condition (see
+          :meth:`list_scope`), which may be none. A condition that applies in
+          every context (top-level, or in :data:`ANY`) does not leave the list
+          unrestricted, so filtering fails closed.
+
+        With such a condition, objects in contexts not named in the policy are
+        not in the returned list, though the condition may grant the permission
+        on them: use :meth:`list_scope` (its ``conditional_anywhere``) to find
+        them.
         """
-        # FIXME Named contexts are not filtered by `permission` (issue #5).
-        root = self.policy
-        if root.allow_all or not root.children:
+        scope = self.list_scope(permission)
+        if scope.unrestricted:
             return None
-        any_context = root.children.get(ANY)
-        if any_context is not None and any_context._grants_outright(tuple(permission)):
-            return None
-        return [context for context in root.children if context != ANY]
+        return sorted(scope.outright | scope.conditional)
 
 
 WIRE_DEPTH = 3

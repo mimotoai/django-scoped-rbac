@@ -4,6 +4,991 @@ scoped_rbac Change Log
 
 .. current developments
 
+v0.11.1
+====================
+
+Semantic HTTP release. The branch carries version 0.11.0; CI's publish job bumps
+the patch version, so 0.11.1 is the first release published with these changes.
+scoped-rbac now serves Semantic HTTP 0.1 through scrudful 0.8 from two first-class
+front ends, Django REST framework and django-ninja, which answer the same request the
+same way; see the design document
+``docs/superpowers/specs/2026-10-25-semantic-http-drf-ninja-design.md`` and the new
+*Semantic HTTP*, *Django REST framework front end* and *django-ninja front end*
+documentation pages. It is a breaking release: read **Changed** before upgrading.
+
+**Added:**
+
+* ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]`` (default 10 000,
+  ``scoped_rbac.conf.conditional_list_max_rows()``): the most objects a list
+  evaluates a conditional grant on, one by one. A list with more candidates is a
+  400 ``conditional_list_too_large`` problem, the same from both front ends
+  (``scoped_rbac.access.ConditionalListTooLarge``; in DRF, raised by
+  ``RbacFilter`` as ``scoped_rbac.filters.AccessAPIError``). Keep it below the
+  database's limit on query parameters.
+
+* System check ``scoped_rbac.E003``: ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]``
+  must be a positive ``int``. The limit counts the rows of the conditional
+  contexts before any other filter of the list: for large contexts, grant the list
+  outright or raise it.
+
+* ``scoped_rbac.ninja.list_check(iri, queryset)`` and ``checked_list(request)``:
+  ``list_check`` gives a list operation its two hooks
+  (``scrudful_list(**list_check(...))``, scrudful 0.8.0): ``before``, the
+  request-level check, after authentication and before ninja's throttles, and
+  ``after_throttles``, the per-object filter (with the conditional-list limit),
+  after the throttles and before the ``page`` / ``page_size`` errors. That is
+  DRF's order in both front ends: authentication, the check, the throttles, the
+  filter and its limit, the parameters. A request the check refuses uses no
+  throttle quota; one the limit refuses does, and a throttled request evaluates
+  no condition. The operation returns ``checked_list(request)``, the rows
+  ``after_throttles`` authorized (``RuntimeError`` when it did not run). ``crud_router``'s list uses them; an adopter's own list operation needs
+  them to answer as DRF. They replace ``authorize_before_parameters``, a run
+  decorator for ninja's ``decorate_view`` added earlier on this release's
+  branch, which needed ``install_error_handlers`` and is removed.
+
+* ``scoped_rbac.ninja.item_check(iri, *, contexts_from=...)``: the ``before``
+  hook of an item or create operation (``@scrudful(**item_check(...))``,
+  ``@scrudful_create(**item_check(...))``, scrudful 0.8.0), which makes the
+  request-level check where DRF's ``IsAuthorized`` makes it: after
+  authentication (and the CSRF check), before ninja's throttles. A PUT's or
+  POST's body is read for it as DRF reads ``request.data`` (415, 400
+  ``parse_error``). It shares its implementation with ``rbac_load``, which still
+  makes the check (an operation without the hook is checked after its
+  throttles). ``crud_router``'s item and create operations use it.
+
+* The list documents (``"<iri>.list"``) of a resource that registers none are
+  derived from the item's: the list envelope's schema when the item has a schema
+  (explicit or generated), its JSON-LD context when the item has a context (a
+  served one, or the URL of one you host). They are the documents scoped-rbac
+  ships for ``rbac.Role.list`` and ``rbac.RoleAssignment.list``. Before, the list
+  ``Link`` of an adopter's resource that registered no list documents was a 404.
+  A registered list document still wins, and a list derived from an explicit item
+  schema satisfies ``scoped_rbac.E001``.
+
+* ``scoped_rbac.models.checked_policy`` / ``is_valid_definition`` (and
+  ``INVALID_DEFINITION_MESSAGE``), ``scoped_rbac.filters.AccessAPIError`` (also ``scoped_rbac.rest.AccessAPIError``),
+  ``scoped_rbac.ninja.schemas.PolicyDefinition``, ``access.request_user``,
+  ``access.written_contexts``, ``access.check_not_reserved``,
+  ``access.persisted_copy``, ``models.model_etag`` / ``models.model_modified_at``
+  and ``semantic.cached_schema``: the shared implementations both front ends now
+  call.
+
+* System check ``scoped_rbac.E002``: when a front end serves a resource,
+  ``scoped_rbac.semantic_urls`` must be in the URLconf (every response links to its
+  views), else the check fails with "scoped_rbac.semantic_urls is not in the URLconf;
+  every Semantic HTTP response would fail".
+
+* Documentation: the guides *Semantic HTTP* (the shared contract), *Django REST
+  framework front end* and *django-ninja front end* (each with a worked ``Project``
+  example and every hook), and the pages for the resource envelope, paging, roles,
+  role assignments and their collections rewritten for the 0.1 shapes. The example
+  project mounts both front ends.
+
+* ``scoped_rbac.ninja.crud_router(*, model, iri, schema_in, schema_out, ...)``: the
+  ninja counterpart of ``AccessControlledModelViewSet``, a ``ScrudfulRouter``
+  serving a model's list, create, retrieve, replace, update and destroy with the
+  same responses as the DRF front end (validators, Links, ``Location``, the list
+  envelope, problem details). It authorizes before it validates, as DRF does: the
+  handlers read the JSON body themselves, check it (the raw body is the
+  resource of conditions), then validate it with the pydantic schema, so a body
+  that fails both is a 403 in both front ends. OpenAPI still documents the
+  typed body. Building it records that ninja serves the resource and registers
+  its schema (``schema=``, else the output schema's as ninja's generated one).
+  Also ``partial_schema``, ``validate_body``, ``detail_iri``, ``request_json``,
+  ``validation_error`` and ``field_error`` (a validator error carrying canonical
+  codes and messages).
+
+* ``scoped_rbac.ninja.api.router()``: scoped-rbac's own endpoints for ninja
+  (``roles/``, ``role-assignments/``, ``user-rbac-policy/``), as
+  ``scoped_rbac.urls`` serves them for DRF, with the shipped schemas, and
+  ``scoped_rbac.ninja.schemas``: the pydantic ``RoleIn`` / ``RolePatch`` /
+  ``RoleOut`` and ``RoleAssignmentIn`` / ``RoleAssignmentPatch`` /
+  ``RoleAssignmentOut``, whose ``CharField`` and ``IRIReference`` field types
+  accept exactly what the DRF serializers accept (``5`` is ``"5"``, whitespace is
+  trimmed) and report the same errors at the same paths.
+
+* ``install_error_handlers(api)`` also answers ninja's 405 (a method no
+  operation of the path serves) with the DRF front end's 405 problem, byte for
+  byte, answers an ``AccessDenied`` of the anonymous user with 401 as DRF does,
+  maps a 415 to ``unsupported_media_type``, and sends JSON as
+  ``application/json`` without a ``charset`` parameter, as DRF does. It must be
+  called before ``api.urls`` is read (``ImproperlyConfigured`` otherwise).
+  An API using ninja's own ``JSONRenderer`` (without ``json_dumps_params``) then
+  writes JSON as DRF's ``JSONRenderer`` does by default
+  (``scoped_rbac.ninja.DRFStyleJSONRenderer``: compact, UTF-8, ``NaN``
+  rejected, U+2028 and U+2029 escaped).
+
+* CSRF for the ninja front end: when ``resolve_user`` keeps the session's user
+  (no ``NINJA_USER`` hook, no user in ``request.auth``), an unsafe request of an
+  authenticated user must pass Django's CSRF check, as DRF's
+  ``SessionAuthentication`` enforces it (403 ``"CSRF Failed: <reason>"``).
+  ninja's views are CSRF-exempt, so a session cookie alone authorized writes.
+
+* ``AccessControlledModelViewSet`` registers its serializer's JSON schema
+  (``AutoSchema().map_serializer``) as DRF's generated schema of its resource
+  type; an explicitly registered schema still wins. ``semantic.shipped_schema(iri)``
+  reads a schema scoped-rbac ships. ``iris.register_role_detail_route`` names
+  the routes ``role_from_iri`` accepts.
+
+* ``scoped_rbac.ninja``: building blocks for django-ninja operations decorated
+  with ``scrudful.ninja``, over the access core, in the DRF front end's order of
+  checks (``pip install 'django-scoped-rbac[ninja]'``; DRF is not needed).
+  ``rbac_load(model, iri, ...)`` is an item operation's ``load`` (request-level
+  check, in the body's contexts for a PUT; lookup, scoped by context for GET and
+  HEAD; object check: 403 or 404 as in DRF); ``authorized_list(request,
+  queryset, iri)`` is a list handler's queryset; ``authorize_write(request, iri,
+  contexts, resource=None)`` authorizes a body's contexts; ``save_checked(request,
+  iri, *, instance, save, ...)`` saves in a transaction and re-checks the saved
+  object (reserved context, primary key change, a move to a forbidden context),
+  rolling back on failure; ``install_error_handlers(api)`` answers errors as the
+  DRF front end's problem details (validation errors are 400 with ``errors`` keyed
+  by dotted field path and the canonical codes, not ninja's 422), or, with
+  ``UNIFORM_ERRORS`` off for ``"ninja"``, maps only the access errors to ninja's
+  ``{"detail": ...}``; ``resolve_user(request)`` picks the user to authorize. Also
+  ``request_content`` and ``default_contexts_from``.
+
+* The ``SCOPED_RBAC["NINJA_USER"]`` setting: a callable ``(request) -> User`` (or
+  its dotted path) giving the user the ninja building blocks authorize, e.g. from
+  ``request.auth``. Without it, ``request.auth`` is used when a ninja auth class
+  authenticated a user, else Django's ``request.user``. A hook returning the
+  session's user (e.g. ``lambda request: request.user``) bypasses the CSRF check
+  made for the session's user.
+
+* ``problems.error_problem(status, *, code=None, detail=None)``, the wording of
+  framework errors shared by both front ends (the reason phrase for 401, 405 and
+  ``parse_error``; the exception's message for 403 and 404), and
+  ``problems.PROBLEM_LINKS``. ``rest.PROBLEM_LINKS`` is now the same value.
+
+* ``scoped_rbac.access``: the order of authorization checks, shared by the front
+  ends. ``authorize_request(request, permission, contexts, resource=None, *,
+  list_request)`` is the request-level check (an undetermined decision passes only
+  for a list, which is filtered per object); ``authorized_list`` gates a list and
+  filters it per object; ``authorized_object`` gates, loads and then checks one
+  object (403 before any lookup for a user without the method anywhere; then 404
+  for a missing or unreadable object, 403 for a readable one);
+  ``scope_queryset`` picks context-only (one object) or per-object (list)
+  filtering; ``recheck_saved`` is the post-save check of one permission;
+  ``may_read`` tells a 403 from a 404. ``IsAuthorized``, ``RbacFilter`` and
+  ``AccessControlledAPIView`` call them, with no change in behaviour.
+
+* ``scoped_rbac.semantic``: the registry of the JSON Schemas and JSON-LD contexts
+  that responses link to (``register_schema``, ``register_context``, ``schema_for``,
+  ``context_for``, ``schema_link``, ``context_link``, ``link_options``), shared by
+  the DRF and ninja front ends, with shipped documents for ``rbac.Role``,
+  ``rbac.RoleAssignment``, ``rbac.Policy`` and the list variants. ``url`` is
+  ``readOnly`` in the Role and RoleAssignment schemas, which serve reads and writes
+  alike. ``scoped_rbac.semantic_urls`` serves them (``include`` it once), and the
+  system check ``scoped_rbac.E001`` flags a resource served by both front ends
+  without an explicitly registered schema. The vocabulary base of the
+  contexts is the one constant ``semantic.VOCABULARY``.
+
+* ``scoped_rbac.problems``: RFC 9457 problem details shared by the DRF and ninja
+  front ends (``problem``, ``from_access_error``, ``validation_problem``,
+  ``conditional_problem``, canonical validation codes and messages), and the
+  ``SCOPED_RBAC["UNIFORM_ERRORS"]`` setting (``True`` by default, ``False`` or
+  ``{"drf": bool, "ninja": bool}``) to opt out of them. A front end that opts out
+  answers its framework's native error bodies and media types: DRF's
+  ``{"detail": ...}`` / field-error dict, ninja's ``{"detail": ...}`` (validation
+  is ninja's 422), and scrudful's own ``{"detail": ...}`` for 400, 412 and 428 (no
+  problem error entity and no ``error_body_func``, so no problem Links either).
+  Statuses stay as decided (403/404, 401 for the anonymous), and Links,
+  validators and OPTIONS are kept (OPTIONS stops describing the errors as problem
+  details). DRF reads the setting per request; ninja when ``install_error_handlers``
+  runs and ``crud_router`` is built. Success JSON stays DRF-style on ninja.
+
+* ``scoped_rbac.access``: the framework-neutral authorization core (it imports no
+  web framework), shared by the DRF classes and other front ends. Public names:
+  ``policy_for``; the errors ``AccessError`` and its subclasses ``AccessDenied``,
+  ``ObjectNotFound``, ``ReservedContext`` and ``PrimaryKeyChanged`` (each with a
+  ``code`` and ``message``); ``SaveCheck`` (save in a transaction on the write
+  database, re-check the persisted copy, roll back by raising);
+  ``filter_authorized`` (per-object list filtering) and ``scope_by_context``
+  (context-only filtering for one object); ``may_act_in``, ``may_act_on``,
+  ``may_request``, ``check_object_access``; ``object_contexts``,
+  ``is_reserved_context`` and ``action_iri_for``. ``permissions.policy_for`` is
+  ``access.policy_for``.
+
+* ``scoped_rbac.urls.OpenRouter`` and ``OpenAPIRootView``: a ``DefaultRouter``
+  whose API root is open (``AllowAny``), for projects whose default permission class
+  is ``IsAuthorized`` (#13).
+
+* ``AccessControlledAPIView.defers_to_object_checks(request)``: a hook (default
+  ``False``; ``True`` for ``list`` with ``RbacFilter`` on
+  ``AccessControlledModelViewSet``) by which a view lets ``IsAuthorized`` pass an
+  undetermined GET or HEAD to its per-object checks (#5).
+
+* ``RootPolicy.list_scope(permission, *, exclude=())`` and ``ListScope``: from the
+  shape of the policy (no condition is evaluated), whether ``permission`` is
+  granted outright in any context (``unrestricted``), the named contexts that grant
+  it ``outright`` and those that may grant it by a condition (``conditional``), and
+  whether a condition that applies in every context may grant it
+  (``conditional_anywhere``). Contexts in ``exclude`` (e.g. ``SOME_CONTEXT``; a
+  single string is one context) are left out.
+
+* ``access.check_object_access(request, permission, obj, contexts)``: returns if
+  ``permission`` is allowed on ``obj``, else raises ``AccessDenied`` if the user may
+  read (``http.GET``) it and ``ObjectNotFound`` if not, for front ends without a
+  permission-class pipeline. ``AccessControlledAPIView.is_readable(request, obj)``
+  is its DRF counterpart, through the view's ``IsAuthorized`` permissions.
+
+**Changed:**
+
+* **Behaviour change (DRF):** ``scoped_rbac.urls`` registers no format-suffix
+  routes (``roles/1.json``, ``roles.json``) and no API root
+  (``scoped-rbac/``): both are a 404, as on ninja (on master they were served).
+  ``OpenRouter`` keeps ``DefaultRouter``'s routes for projects' own routers.
+
+* **Behaviour change (both front ends):** a create answers with the object read
+  back after the save through the view's queryset (annotations included), as an
+  update does: ``SaveCheck.create`` returns the copies it checked (the instance,
+  or a list), DRF's ``perform_create`` sets ``serializer.instance`` to it, and
+  ninja's ``crud_router`` create renders it (it rendered the saved instance,
+  without its annotations: a 500 after the commit). A write that moves the
+  object out of the queryset is read back through the base manager, without
+  the queryset's annotations (see the front ends' documentation).
+
+* **Behaviour change (ninja):** a method a path does not serve is answered
+  after the path's first operation's authentication (and the CSRF check) and
+  throttles, as DRF's ``initial()`` runs them: bad credentials are a 401 and a
+  throttled request a 429, not a 405. scrudful's automatic OPTIONS still
+  ignores ninja's ``auth`` (documented).
+
+* **Behaviour change (both front ends):** a body over Django's
+  ``DATA_UPLOAD_MAX_MEMORY_SIZE`` is a 413 ``request_too_large`` problem
+  (``problems.request_too_large_problem``; DRF's ``rest.RequestTooLarge``), the
+  same from both, not Django's HTML 400. Its title is RFC 9110's "Content Too
+  Large" on every Python (problem titles of 413, 414, 416 and 422 no longer
+  follow the interpreter's ``HTTPStatus`` phrase, which changed in 3.13).
+
+* DRF: ``IsAuthorized.contexts_from`` reads ``contexts_from`` on the view's
+  ``get_serializer_class()`` (when it has one), not only ``serializer_class``.
+
+* **Behaviour change (both front ends):** a model without an ``rbac_context``
+  column (contexts only from ``rbac_contexts``), a model with the column that
+  defines its own ``rbac_contexts`` (a class attribute such as a property, or
+  a queryset annotation: ``access.listed_per_object``), and any model with a
+  custom ``contexts_for``, is scoped per object, so that a list shows exactly
+  what a detail request shows: a list keeps the objects allowed in any one of
+  their usable contexts (``contexts_for``; none, none listed), a detail lookup
+  is not narrowed by context and is decided by the object check. Every object
+  the list examines counts against ``CONDITIONAL_LIST_MAX_ROWS`` (400
+  ``conditional_list_too_large`` past it, whose message now reads "This list
+  needs checking object by object on more objects than the configured limit;
+  ..."), a grant in ``"*"`` included; only a superuser's list is not scanned. A
+  large table of such a model needs the column and the default contexts. A
+  ``contexts_for`` is custom when declared: DRF, an ``IsAuthorized`` subclass
+  overriding it (``permissions.custom_contexts_for``; even an override
+  returning ``super()``'s opts in); ninja, ``contexts_for=`` given to
+  ``crud_router``, ``rbac_load``, ``list_check`` or ``authorized_list`` (their
+  default is now ``None``; passing ``access.object_contexts`` is the default
+  too, ``access.non_default_contexts_for``). DRF: when several
+  ``IsAuthorized`` must all pass (``permission_classes`` entries, operands of
+  ``&``) and one overrides ``contexts_for``, an object is listed only if every
+  one allows it, each in its own contexts, as its detail requires, and an
+  object they do not all allow to be read is a 404 on its detail too. The list
+  and the detail's visibility read one requirement of the permissions
+  (``AccessControlledAPIView.rbac_requirement``): every entry and ``&`` operand
+  required, a ``|`` met by either operand (``access.AnyOf``; a non-RBAC operand
+  offers no alternative), ``~`` requiring nothing; with an ``IsAuthorized`` in
+  it overriding ``contexts_for``, the detail lookup is not narrowed by the
+  column. With a custom
+  ``contexts_for`` a column model's list was filtered by the column while its
+  detail was decided by ``contexts_for``: a listed object could be a 404. Every
+  GET on a model without the column was a 500 (``FieldError``), also on master
+  through ``RbacFilter``. ``contexts_for`` is called once per object: prefetch
+  the relations it reads in the view's queryset (see *Models listed per
+  object* in the policies documentation).
+
+* **Behaviour change (both front ends):** an object's reserved contexts
+  (``__``-prefixed, ``__SOME_CONTEXT__`` included, under which every grant is
+  also held, or ``"*"``, normalised or not) grant nothing, in object checks and
+  per-object lists alike (``access.usable_contexts``, read by
+  ``access.may_act_on``, DRF's ``IsAuthorized.has_object_permission`` and the
+  per-object list filter): ``rbac_contexts`` of ``["__SOME_CONTEXT__"]`` made
+  an object readable by anyone with a grant anywhere. An object whose only
+  contexts are reserved has none: only a superuser may read or act on it (404
+  to everyone else), and only a superuser's list includes it.
+
+* **Behaviour change (both front ends):** a create's save must return what it
+  created (``access.SaveCheck.create``: DRF's ``perform_create``, ninja's
+  ``save_checked``): the saved instance, or a non-empty list, tuple or
+  ``QuerySet`` of saved instances (a ``many=True`` create). Anything else
+  (``None``, e.g. ``save_checked(..., instance=None, save=obj.save)``; an
+  empty result; a str, bytes, mapping, iterator or generator; a serializer
+  whose ``create()`` returns an unsaved instance) is rolled back with a
+  ``TypeError``: what was saved could not be checked, and was kept unchecked
+  (no reserved-context or post-save check). An update's save may still return
+  ``None`` for the instance itself.
+
+* **Behaviour change (DRF):** the object checks (``IsAuthorized``'s
+  ``has_object_permission`` and ``has_context_permission``, and
+  ``AccessControlledAPIView.is_readable``, which tells a 403 from a 404) name
+  the resource type as the request check, ``RbacFilter`` and ninja's router do:
+  ``view.resource_type_iri_for(request)`` (``permissions.view_permission``). On
+  master they used the object's ``resource_type.iri``: a view whose
+  ``resource_type_iri`` differs from its model's is now granted by its own IRI
+  only, and a model without ``resource_type`` is served instead of a 500.
+
+* **Behaviour change (DRF):** after an update, the response is the object read
+  back through ``get_queryset()`` after the save (its annotations reflecting the
+  update), as ninja's ``save_checked`` answers; it was the saved instance
+  refreshed on its concrete fields only, whose annotations were those from
+  before the update. ``serializer.instance`` is that copy after
+  ``perform_update``.
+
+* DRF: ``AccessControlledModelViewSet.get_success_headers(data=None, ...)``
+  keeps DRF's signature (``CreateModelMixin.create`` passes the response data;
+  this class's overrode it as ``(instance, request=None)``, so a subclass
+  passing ``serializer.data`` lost its ``Location``). The ``Location`` is that of
+  the object ``perform_create`` saved, whatever the argument (DRF's own answer
+  without one, e.g. ``many=True``); only a missing detail route
+  (``NoReverseMatch``) gives none, and any other error is raised instead of
+  swallowed. The class no longer overrides ``create``.
+
+* ``access.authorize_request(..., written=True)``: the contexts it is given are
+  refused when reserved (400) whatever the resource is (a mapping, a list, a
+  payload, ``None``); pass ``written=False`` only for the library's own
+  ``SOME_CONTEXT`` (any context, where nothing is written).
+  ``access.request_contexts`` returns ``(contexts, resource, written)``.
+
+* **Behaviour change (both front ends):** a create is also checked in the
+  created object's ``rbac_context`` column, as an update moving it is, besides
+  any one of its contexts (``contexts_for``): ``rbac_contexts`` ``["A"]`` with
+  ``rbac_context`` ``"C"`` and no grant in ``C`` is a 403 (it was created and
+  listed in ``C``). An update tells a move of the column from the stored row.
+
+* **Behaviour change (both front ends):** a PUT whose body writes no context
+  keeps the object's (DRF's ``ModelSerializer`` update, ninja's
+  ``exclude_unset``) and is checked as a PATCH: in ``SOME_CONTEXT`` at the
+  request level, then on the object's current contexts
+  (``access.request_contexts``). A user who may PUT only in ``A`` can PUT a role
+  in ``A`` without naming its ``rbac_context`` (it was a 403, checked in
+  ``""``). A POST keeps the ``""`` default. DRF: this is
+  ``AccessControlledModelViewSet``'s answer (``rbac_put_keeps_context = True``,
+  as its ``perform_update`` re-checks the saved object); ``IsAuthorized`` on
+  any other view (e.g. an ``AccessControlledAPIView`` with its own ``put``)
+  still checks a PUT that omits ``rbac_context`` in ``""``, unless the view
+  declares ``rbac_put_keeps_context = True``. ninja: this is
+  ``crud_router``'s answer (``post_save_checked=True``); ``rbac_load`` and
+  ``item_check`` by default still check a PUT that omits ``rbac_context`` in
+  ``""``, since a handler without ``save_checked`` may write a schema default
+  there.
+
+* **Behaviour change (both front ends):** objects stored in a reserved context
+  are hidden, whatever the policy, a grant or condition in ``"*"`` and a
+  superuser's included: every detail request, for every method, answers 404
+  for one whose ``rbac_context`` is reserved, normalised or not (PUT, PATCH
+  and DELETE reached a row stored in ``__SOME_CONTEXT__``, where every grant is
+  also held: DRF's DELETE was a 204); lists exclude the plain forms in their own
+  query (``access.exclude_reserved``: an ``rbac_context`` starting with ``__``
+  or equal to ``"*"``). A context reserved only once normalised can be stored
+  only by writes that bypass both front ends (GitLab #47) and may then be
+  listed.
+
+* DRF: a detail lookup is narrowed by context only (no per-row condition, no
+  ``conditional_list_too_large`` on a single-object GET) whenever
+  ``IsAuthorized``'s object check must pass, through ``&`` and both sides of
+  ``|`` too; ``IsAuthorized | X`` (``X`` may allow the object alone) and
+  ``~IsAuthorized`` keep the per-object filter, so that a hidden object stays a
+  404: a detail GET on such a view evaluates a condition per candidate and can
+  answer ``conditional_list_too_large``.
+
+* **Behaviour change (both front ends):** a PUT's or POST's body naming a
+  reserved context (``__``-prefixed, ``__SOME_CONTEXT__`` included, under which
+  every grant is also held, or ``"*"``) is refused at the request-level check,
+  before the permission check: a 400 ``reserved_rbac_context`` whatever the
+  user's grants (``access.authorize_request``). After a save, the reserved check
+  (400) comes before the permission check (403) for an update as for a create,
+  so a PATCH into ``__x`` or ``"*"`` is a 400 whatever the grants.
+
+* ninja: ``rbac_load`` checks a PATCH that writes contexts (by default its
+  ``rbac_context``, only if it has one) in them, after the object check, as
+  DRF's post-save check does; reserved ones are a 400. Pass
+  ``post_save_checked=True`` to ``rbac_load`` from an operation that saves with
+  ``save_checked`` to answer in DRF's exact order (``crud_router`` does): a PUT
+  without ``rbac_context`` then keeps the object's and a PATCH's destination is
+  checked after the body's validation. ``item_check(iri, load=load)`` reads the
+  load's ``contexts_from`` and ``post_save_checked`` (one source for both).
+
+* **The contexts_from contract (both front ends):** every ``contexts_from``
+  (``IsAuthorized``'s and a serializer's, ninja's ``contexts_from=``) returns
+  the contexts the body writes, or ``None`` when it writes none; the default
+  (``access.body_contexts``) returns ``None`` for a body without
+  ``rbac_context``. One rule (``access.request_contexts``) then decides: a
+  POST writing none is checked in ``""``, a PUT in ``""`` (``rbac_load`` alone)
+  or as keeping the object's context (DRF, ``crud_router``), a PATCH writing
+  none has no destination check, a PATCH writing contexts is checked in them.
+  A list, as adopters' serializer ``contexts_from`` returned before, is the
+  contexts written; a bare ``str`` is one context (not its characters), on
+  every path (``access.as_contexts``). A ``contexts_from`` gets ``{}`` for a
+  JSON string, number
+  or null body and a list body as it is (a bulk create), on both front ends
+  (ninja passed ``{}`` for a list); ``access.contexts_of_each(item_contexts)``
+  builds one that takes a list (the union of its objects' contexts, a
+  non-object item writing none). A ``contexts_from`` that raises on a body shape
+  it does not expect (``AttributeError``, ``TypeError``, ``KeyError``,
+  ``ValueError``) refuses the request (403, logged) on both front ends instead
+  of a 500 (``access.call_contexts_from``).
+
+* The default contexts of a PUT's or POST's request-level check
+  (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
+  the ninja ``default_contexts_from``) are one shared implementation,
+  ``scoped_rbac.access.body_contexts(content)``: the column the body writes,
+  its ``rbac_context`` (``""`` when absent), as before. New: a repeated (list)
+  ``rbac_context``, e.g. a form field given more than once, needs each of its
+  values (the object's one ``rbac_context`` may be any of them). A body's
+  ``rbac_contexts`` is not among them: a model with a writable multi-context
+  field names its contexts in a ``contexts_from`` of its own, where any one
+  allowed suffices (see *Writes: contexts and conditions* in the policies
+  documentation).
+
+* **Behaviour change (both front ends):** a create is checked after the save
+  as an update is, in the same transaction (403 and rolled back on denial):
+  the method must be allowed in any one of the contexts the created object
+  ends up in (``contexts_for(obj)``, as ``check_post_save_permissions`` and
+  ninja's ``save_checked`` read them), whatever the body named, with the saved
+  object as the resource of conditions. This is the owner's rule that an
+  unsafe write needs the permission in its destination. It covers a context
+  ``save()`` derives, contexts from relations (``rbac_contexts``, e.g. tags),
+  and a body whose ``rbac_contexts`` the serializer ignores (the object lands
+  in ``""``). **Adopters whose ``contexts_for`` derives a created object's
+  contexts** (e.g. from a parent, through an annotation of the view's
+  queryset) now need the create permission there too: a create a grant in the
+  body's context alone used to allow is now a 403. A model without contexts
+  (no ``rbac_context`` or ``rbac_contexts``, e.g. ``User``) is not checked; one
+  whose contexts are empty (e.g. a tagged object created without tags) is
+  denied to everyone but a superuser.
+
+* Conditional grants must hold for the saved object too (the post-save checks
+  evaluate them on it). ``RoleAssignment.cel_resource(request)`` gives
+  conditions its ``user`` and ``role`` IRIs as the API's bodies carry them, next
+  to ``to_cel()``'s ``rbac_context``, ``user_id`` and ``role_id``, so delegation
+  grants ("may assign role X", e.g. ``role.endsWith('/roles/7/')``) hold before
+  and after the save on both front ends; ``access.cel_resource`` is what object
+  checks and list filtering hand a condition.
+
+* **Behaviour change (DRF):** ``AccessControlledModelViewSet`` parses bodies with
+  ``scoped_rbac.rest.RbacJSONParser`` instead of DRF's ``JSONParser``. It refuses
+  (400 ``parse_error``) a body that its declared ``charset`` and ``json.loads``
+  of its bytes both read, as different values, e.g. UTF-8 sent as
+  ``charset=latin-1`` or ``cp1252``, which ``JSONParser`` read as mojibake; the
+  ninja front end refuses it too (the rule is ``scoped_rbac.bodies``, shared by
+  both). Every other body is parsed or refused as before. Give views of your
+  own that read a body ``parser_classes = [RbacJSONParser]`` to match.
+
+* A Role ``definition`` must be a policy whose conditions can be evaluated: a
+  JSON object that ``policy_from_json`` cannot read (``{"http.GET": 5}``), or with
+  a condition that is invalid (issue #17), a CEL expression that does not compile
+  in the settings' environment, or an operator that is not registered, is a 400
+  validation problem, ``definition``: ``invalid``, "Not a valid policy
+  definition.", from both front ends (POST, PUT and PATCH), checked by
+  ``scoped_rbac.models.checked_policy``. Such a role used to be saved, and then
+  failed requests of the users it was assigned to with a 500 (every request, or
+  those reaching the condition). A role already stored with such a definition
+  now grants nothing (fail closed) and is logged as an error (logger
+  ``scoped_rbac.access``, with the role's primary key), instead of failing its
+  holders' requests. Evaluating an invalid condition of a policy built otherwise
+  (``policy.py``) still raises, as before.
+
+* ``policy_from_json`` raises ``scoped_rbac.policy.PolicyJSONError`` (a
+  ``ValueError``) where it raised a bare ``Exception`` ("Invalid policy
+  content"), ``TypeError`` for an action list item that is not an object (was
+  ``AttributeError``), and for a resource list item that is neither a name nor an
+  operator configuration a ``PolicyJSONError`` that is also a
+  ``NotImplementedError``, as before. Code catching ``Exception`` is unaffected.
+
+* ``Role.as_policy`` goes through the same check as the front ends' writes and
+  ``policy_for`` (cached) and raises a ``ValueError`` naming the role for exactly
+  the definitions ``policy_for`` leaves out (it raised the parser's error, and
+  accepted invalid conditions). Checked role policies are kept across requests,
+  keyed by the definition's content, at most 1024, until the settings change.
+
+* A ``SCOPED_RBAC["OPERATORS"]`` or ``["CEL_FUNCTIONS"]`` dotted path that cannot
+  be imported is ``ImproperlyConfigured`` (was ``ImportError``), and the role
+  check lets configuration errors through rather than answering 400 or skipping
+  the role.
+
+* The shipped schemas and contexts are read and parsed once, DRF's generated
+  schema is built once per serializer class and ninja's once per
+  ``crud_router``; ``semantic.schema_for`` and ``context_for`` return copies, so a
+  caller cannot change the next response.
+
+* **Breaking:** ``AccessControlledModelViewSet`` and ``UserRbacPolicyView`` answer
+  JSON whatever the request asks for, as the ninja front end: their
+  ``renderer_classes`` is ``[JSONRenderer]`` and their ``content_negotiation_class``
+  the new ``scoped_rbac.rest.JSONOnlyNegotiation``, which ignores ``Accept`` and
+  ``?format=``, never answers 406 and picks the view's first JSON renderer (a
+  format-suffix URL still selects as DRF does). DRF's browsable API is off on
+  these views by default (``Accept: text/html`` and ``?format=api`` get JSON); set
+  both attributes on a subclass to bring it back. The URLs in responses
+  (``url``, ``role``, ``Location``, ``href``) no longer carry the ``?format=``
+  DRF copied from the request (``serializers.resource_reverse``).
+
+* ``django-ninja`` is pinned to 1.7.x in the ``ninja`` extra (and so in the dev
+  group): ``install_error_handlers`` relies on ninja internals, so each minor
+  release is vetted before the pin moves.
+
+* The package description mentions the django-ninja front end and Semantic HTTP.
+
+* **Breaking:** ``AccessControlledModelViewSet`` accepts JSON request bodies
+  only (``parser_classes = [JSONParser]``): a form, multipart or other body is a
+  415 ``unsupported_media_type``, as on the ninja front end (set
+  ``parser_classes`` to accept more). An empty body of any type is no body.
+
+* **Breaking:** an object the anonymous user may not read is a 404 for every
+  method, as for any user: ``check_object_permissions`` turns a
+  ``NotAuthenticated`` into a 404 like a ``PermissionDenied`` (it was a 401,
+  which told a hidden object from a missing one). A readable object's denial
+  stays 401.
+
+* **Breaking:** DRF is now an optional extra: install
+  ``django-scoped-rbac[drf]``. A ``ninja`` extra is added; ``scrudful`` is pinned
+  to 0.8 (``>=0.8,<0.9``). The ``ninja`` extra pins ``django-ninja>=1.7,<1.8``:
+  ``install_error_handlers`` relies on ninja internals, and scrudful's
+  ``scrudful_list(before=..., after_throttles=...)`` hooks, which
+  ``crud_router`` uses, are verified on ninja
+  1.7.0 and 1.7.1 only (scrudful raises ``ConfigError`` at startup on a ninja
+  whose per-operation checks differ).
+
+* **Breaking:** under scrudful 0.6 (and 0.7), conditional writes require preconditions: a
+  ``PATCH`` (like ``PUT``) on a Role endpoint now returns 428 unless it sends
+  ``If-Match`` or ``If-Unmodified-Since``. ETag values changed: they no longer
+  have the scrudful version appended, so previously issued ETags now fail with 412
+  and clients must refetch.
+
+* **Breaking:** canonical Role and RoleAssignment representations, with absolute
+  IRIs for references. A Role is ``{"url", "rbac_context", "definition"}`` and a
+  RoleAssignment ``{"url", "rbac_context", "user", "role"}``, in that key order;
+  writes take the same keys minus ``url`` (PATCH any subset). ``role`` is the
+  role's absolute detail URL on the serving front end (input must match the
+  request's scheme and host and resolve to a role detail route, else 400
+  ``{"role": ["Not a role of this API."]}``). ``user`` is no longer a link to a
+  ``user-detail`` route: it is the IRI given by the new
+  ``SCOPED_RBAC["USER_IRI"]`` setting (``(request, user) -> str``, a callable or
+  dotted path; default ``urn:scoped-rbac:user:<pk>``) and read back through
+  ``SCOPED_RBAC["USER_FROM_IRI"]`` (``(request, iri) -> User | None``; default
+  parses that URN), else 400 ``{"user": ["Not a user of this API."]}``. The
+  serializers are ``ModelSerializer``\ s without the ``etag``/``modified_at``
+  hidden fields: ``Role.save`` and ``RoleAssignment.save`` now set a fresh
+  ``etag`` (``uuid4().hex``) and ``modified_at`` on every save, overriding values
+  passed in. Both models are ordered by ``pk`` (migration ``0007``). New module
+  ``scoped_rbac.iris`` (``user_iri``, ``user_from_iri``, ``role_from_iri``,
+  ``absolute``, ``ROLE_DETAIL_URL_NAMES``), importable without DRF or ninja.
+
+* ``get_contexts_for`` returns only the contexts in which the permission may be
+  granted (#5), sorted: those granting it outright or by a condition, no longer
+  every context with any grant. A policy granting nothing, or with only top-level
+  conditions, now lists no contexts (``[]``) instead of being unrestricted
+  (``None``), so list filtering fails closed.
+
+* Breaking: list filtering keeps only the contexts where the specific list
+  permission may be granted; conditional grants are evaluated per object (lists may
+  shrink, or grow where a conditional ``*`` grant used to list nothing); HEAD lists
+  are filtered like GET (#5). ``filter_authorized``/``RbacFilter`` list the objects in
+  the contexts granting the permission outright plus each object (one query for the
+  candidates, one evaluation each) for which a condition grants it, with the object
+  as the resource, in one queryset, so pagination and ``count`` are correct.
+  Unless the list is unrestricted, objects stored in ``__SOME_CONTEXT__`` are not
+  listed. Only ``get_object`` lookups (``AccessControlledAPIView.get_object``) on a
+  view with a top-level ``IsAuthorized`` permission use the context-only scope (``access.scope_by_context``); the object's condition is
+  decided once, by the object check, not per row. Every other GET or HEAD queryset
+  is filtered per object, including a list whose URL has a keyword named like the
+  lookup and a detail action that lists objects with ``filter_queryset``.
+  Migration: a model listed under a field-conditional grant must define
+  ``to_cel()`` (returning the fields the conditions read), as object checks already
+  require; without it the list raises ``TypeError``.
+
+* Breaking: ``IsAuthorized.has_permission`` (which has no resource) passes an
+  ``UNDETERMINED`` decision, not only ``ALLOWED``, for a GET or HEAD to ``list`` on
+  an ``AccessControlledModelViewSet`` whose ``filter_backends`` include
+  ``RbacFilter``, which filters per object and fails closed. A user whose only list
+  grant is conditional on the objects' fields now gets 200 with the matching objects
+  instead of 403. ``DENIED`` is still 403. ``retrieve``, other actions, other views
+  and other methods are unchanged (403 for a conditional-only grant), unless a view
+  opts in with the new hook ``AccessControlledAPIView.defers_to_object_checks(request)``
+  (default ``False``; return ``True`` only if every object the request can expose is
+  checked per object afterwards and nothing, such as a validator or a conditional
+  response, answers before those checks). New keyword
+  ``access.may_request(..., allow_undetermined=False)``.
+
+* Breaking: ``IsAuthorized`` now denies (403) and logs an ERROR for a view that lacks
+  ``resource_type_iri_for`` (#13). Under ``DEFAULT_PERMISSION_CLASSES =
+  [IsAuthorized]``, DRF's API root, schema views and other non-RBAC views must set
+  ``permission_classes = [AllowAny]`` (or another class) explicitly. Migration: for
+  an open API root, register viewsets on ``scoped_rbac.urls.OpenRouter`` instead
+  of DRF's ``DefaultRouter``.
+
+* Breaking: a request on an object the user cannot read is 404 for every method (it
+  was 403 for writes, revealing that the object exists); an object the user can read
+  but not act on is 403. ``AccessControlledAPIView.check_object_permissions`` turns
+  an object ``PermissionDenied`` into ``Http404`` unless ``is_readable``; with no
+  ``IsAuthorized`` permission on the view it stays 403, as do ``NotAuthenticated``
+  and the post-save re-check (moving an object into a context the user may not
+  write).
+
+* **Breaking:** the DRF front end serves Semantic HTTP 0.1 through scrudful 0.8.
+  Every ``AccessControlledModelViewSet`` subclass is decorated with
+  ``scrudful_viewset`` when it is created, with a ``Meta`` that a ``Meta`` on the
+  subclass can override (``AccessControlledModelViewSet.scrudful_meta``):
+
+  - **Links:** 2xx responses carry the schema Link (``rel="describedby"``,
+    ``type="application/schema+json"``) and the JSON-LD context Link of the view's
+    resource type IRI (lists: ``"<iri>.list"``), pointing at
+    ``scoped_rbac.semantic_urls``, which must now be included in the URLconf.
+    ``UserRbacPolicyView`` links the ``rbac.Policy`` documents. A resource type IRI
+    containing ``/`` gets no default Links.
+  - **Conditional requests:** validators come from the object ``get_object()``
+    returns, after every authorization check, and default to the model's ``etag`` /
+    ``modified_at`` where it has them. PUT, PATCH and DELETE on such a model
+    (Role and RoleAssignment included) now return 428 without ``If-Match`` or
+    ``If-Unmodified-Since``; a 201 carries ``Location``, ``ETag`` and
+    ``Last-Modified`` (not for a ``many=True`` create). Migration: the validator
+    callbacks of a declared ``Meta`` now take the object (``etag_func(obj)``);
+    set ``object_validators = False`` on it to keep the
+    ``(view, request, **kwargs)`` form, which runs before authorization.
+  - **List envelope:** lists use scrudful's envelope (``count``, ``page_count``,
+    ``first``, ``previous``, ``next``, ``last``, ``content``: entries with
+    ``href``, ``etag``, ``last_modified``, ``link`` and ``content``) through
+    ``rest.RbacPagination``, with ``page`` (from 1) and ``page_size`` (100, at most
+    1000), in place of ``results``. A bad ``page``/``page_size`` is a 400 with the
+    canonical codes ``invalid``, ``min_value`` or ``max_value``.
+    ``DefaultPageNumberPagination`` is no longer the default.
+  - **Errors** are RFC 9457 problem details (``application/problem+json``, with
+    the problem-details schema and context Links) when ``REST_FRAMEWORK
+    ["EXCEPTION_HANDLER"]`` is the new ``"scoped_rbac.rest.exception_handler"``:
+    ``type``, ``title``, ``status``, ``detail`` and a ``code``
+    (``permission_denied``, ``not_found``, ``reserved_rbac_context``,
+    ``primary_key_changed``, ``not_authenticated``, ``method_not_allowed``,
+    ``parse_error``, ``precondition_required``, ...). Validation errors are 400
+    with ``errors: {"<dotted.path>": [{"code", "message"}]}`` (non-field errors
+    under ``""``), in scoped-rbac's own wording per canonical code; scoped-rbac's
+    own messages (e.g. "Not a role of this API.") are kept, with code ``invalid``.
+    Unauthenticated requests are 401 (DRF answered 403 with session
+    authentication). scrudful's 400/412/428 are problem details too.
+  - **OPTIONS** answers with the HTTP Schema Resource and needs no RBAC grant and
+    no authenticated user (it was RBAC-checked and could be 403). A method the
+    view does not serve is now 405 for every user (it could be 403).
+  - ``Allow`` is sent only on OPTIONS and 405 responses.
+
+  ``perform_create`` / ``perform_update`` raise the DRF equivalent (same ``code``)
+  of an ``access.AccessError`` from the save hooks. The stub ``list``, ``retrieve``,
+  ``update`` and ``delete`` overrides of ``AccessControlledModelViewSet`` are
+  removed (``delete`` made DRF list DELETE as allowed on list routes).
+
+**Fixed:**
+
+* ``authorize_write`` for a PATCH writing no context was a 400 (it took the
+  library's ``__SOME_CONTEXT__`` for a reserved context the body names), and a
+  reserved context passed with a list or payload resource (a bulk create) was
+  not refused: the refusal now follows where the contexts come from, not the
+  resource's type.
+
+* DRF answered 403 (401 anonymous) for an object stored in a context reserved
+  only once normalised, where ninja answered 404: the reserved check now comes
+  before the object permissions, a 404 on both.
+
+* **Security (ninja):** an auth callable returning the session's user
+  (``lambda request: request.user if request.user.is_authenticated else
+  None``) put it in ``request.auth``, so ``resolve_user`` skipped the session
+  CSRF check: a cookie alone authorized a write. Whenever the user is the
+  session's authenticated user (the same model and primary key, however
+  obtained: the session, ``django_auth``, ``request.user`` or
+  ``request.auser()`` in an auth, the user read again by an auth or a
+  ``NINJA_USER`` hook), an unsafe request must pass the CSRF check; a hook
+  returning ``request.user`` no longer bypasses it. It is decided by the auth
+  object that authenticated the request (recorded per operation), as DRF
+  decides by its authenticator: only a user an ``HttpBearer``,
+  ``HttpBasicAuth`` or ``APIKeyHeader`` authenticated is not checked (never
+  an ``APIKeyQuery``'s, even with a valid key: a cross-site form can add any
+  query parameter), even with the same user's session cookie, as DRF's
+  ``TokenAuthentication`` / ``BasicAuthentication`` before
+  ``SessionAuthentication``, provided its own credential is on the request (an
+  ``Authorization`` header of its scheme, its key header).
+  An ``Authorization`` header or a key that did not authenticate the request
+  (an ambient Basic gate, a key added to a URL), or such an auth that
+  authenticated without its credential (falling back to the session), exempts
+  nothing; an unknown authenticator is checked. The copy of ninja's
+  authentication loop that records the authenticator is installed only for
+  ninja 1.7.0's / 1.7.1's code (by the digest of its source); with any other,
+  a warning is logged once and every session user is CSRF-checked.
+
+* ninja: an auth whose ``request.auth`` is not a user (an API key, say), with
+  no ``NINJA_USER`` hook, authorized as the session's user whose cookie the
+  request also carried; it is the anonymous user, as documented. The
+  documentation now says that ``NinjaAPI(auth=...)`` requires authentication
+  (anonymous grants never apply, a hidden object is a 401), unlike DRF's
+  authentication classes, and how to configure it as DRF's (an auth list
+  ending with an accept-all callable).
+
+* Documented: deleting a Role deletes its assignments in every context, which
+  the delete does not check (a GitLab issue tracks it); ninja's ``TestClient``
+  sets no ``CONTENT_LENGTH`` / ``CONTENT_TYPE`` / ``REQUEST_METHOD``, so test
+  through Django's test ``Client`` or pass them.
+
+* ninja kept an inactive user, granting their roles: the session's (e.g. with
+  ``AllowAllUsersModelBackend``, also without a CSRF check), ``request.auth``'s
+  (``django_auth``, an auth class returning one) and the ``NINJA_USER``
+  hook's. Every inactive user ``resolve_user`` yields is the anonymous user
+  now, as with DRF's authentication.
+
+* The memo of passed request-level checks added on this branch is removed:
+  every check is evaluated (about 7 µs with a CEL condition; a write makes two
+  or three). It answered for the previous user after ``request.user`` changed,
+  and, keyed by the body's identity, for a body changed in place between two
+  checks, whose conditions were then not evaluated again. A ``contexts_from`` that raises on a body shape is logged at ERROR
+  with its traceback, naming the view or operation (still refused, 403).
+
+* A checked save reads its row once after the save (twice before: a refresh
+  and a fresh copy), besides the stored column read before an update.
+
+* An operator condition on a RoleAssignment got a dict instead of the instance
+  on this branch (an operator reading ``resource.user_id`` was a 500): operator
+  functions get the object, as before; CEL reads its fields
+  (``policy.RequestResource``).
+
+* DRF: ``IsAuthorized.has_permission`` raises an ``AccessError`` other than a
+  denial as its DRF exception (``permissions.drf_error``): a body naming a
+  reserved context is a 400 also without scoped-rbac's exception handler (it
+  was a 500). An object without contexts is denied to a ``None`` user
+  (``UNAUTHENTICATED_USER = None``) instead of a 500.
+
+* ninja: ``save_checked(save=obj.save)`` (a save returning ``None``) failed with
+  an ``AttributeError``; a handler that changed ``obj.rbac_context`` before
+  ``save_checked`` had the move unchecked; a PATCH through ``rbac_load`` with a
+  ``contexts_from`` naming ``""`` for a body without context fields was checked
+  in ``""`` though it moves nothing.
+
+* **Security:** a create's post-save check could use a policy first built after
+  the save, which included the grants the create itself made: with DRF's
+  ``AllowAll | IsAuthorized`` (whose OR short-circuits before the save), or a
+  ninja ``save_checked`` without an earlier check, a user without grants could
+  create a RoleAssignment of a role granting ``http.POST`` on RoleAssignments
+  for themself (201). ``access.SaveCheck`` now builds the request's policy before
+  any save, for creates as for updates.
+
+* **Security:** a body naming ``__SOME_CONTEXT__`` passed the request-level check
+  for anyone with the method anywhere (every grant is also held there), so an
+  ``rbac_load``-only ninja PUT saved an object in it; and a PATCH through
+  ``rbac_load`` alone did not check its destination. Both are refused now (see
+  **Changed**).
+
+* A body nested deeper than ``bodies._same`` could recurse (3000 levels, which
+  ``json.loads`` parses) was a 500 on every write, and one deeper than the
+  interpreter can parse (100000 levels) a 500 in both front ends; both are now a
+  400 ``parse_error`` on both front ends (``_same`` is iterative,
+  ``decode_json`` and ``RbacJSONParser`` answer a ``RecursionError`` as a parse
+  error).
+
+* ninja: after a ``save_checked`` write, every later ``rbac_load`` in the
+  request answered ``None`` on a failed lookup or check; only the load (with
+  the same path parameters) of the object saved is now excused, scrudful
+  loading it again for the validators.
+
+* A body is no longer read a second time when its charset is UTF-8 or ASCII
+  (``check_read_alike``: the readings cannot differ), and a RoleAssignment's
+  ``user`` and ``role`` IRIs are computed once per user and role in a request
+  rather than for every row of a conditional list.
+
+* ``page`` and ``page_size`` are read alike by both front ends: DRF's
+  ``RbacPagination`` used ``int()`` (``"1.0"`` was a 400 on DRF and page 1 on
+  ninja, ``"٣"`` page 3 on DRF and a 400 on ninja); it now reads them as pydantic's
+  lax ints, which ninja's parameters are. scrudful 0.7's ``ScrudfulPagination``
+  does this (and names both bad parameters in one 400); ``RbacPagination`` is
+  now that class with scoped-rbac's settings. A subclass should override
+  ``_parse_parameter``, not ``_integer``: with ``_integer`` overridden, the 400
+  names the first bad parameter only.
+
+* ninja's ``OPTIONS`` bodies and scrudful's own 400, 412 and 428 bodies are
+  written by the API's renderer (scrudful 0.7), so they are the bytes DRF sends.
+  scrudful 0.7 labels them, and the error entity's responses, with the
+  renderer's ``charset``; ``install_error_handlers`` drops a lone
+  ``charset=utf-8`` from a JSON ``Content-Type`` (from its exception handlers'
+  answers and from its URL patterns' responses), as it already did for ninja's
+  own responses, so both front ends send ``application/json`` and
+  ``application/problem+json`` without a ``charset`` (JSON defines none,
+  RFC 8259).
+
+* ninja's 401s now send the ``WWW-Authenticate`` challenge DRF sends for the same
+  configuration: the operation's first auth object's ``www_authenticate``, or
+  ``Basic realm="api"`` for ``HttpBasicAuth`` (``scoped_rbac.ninja.auth_challenge``);
+  none with session authentication, as before.
+
+* A ``SCOPED_RBAC["CEL_FUNCTIONS"]`` entry that cannot be registered (not
+  callable, no signature) or an ``OPERATORS`` value that is not a mapping made
+  every role with a condition grant nothing and every write of one a 400; it is
+  now ``ImproperlyConfigured``. ``SCOPED_RBAC`` changes (``override_settings``)
+  are now picked up: the resolved settings are reset. ``scoped_rbac.E003`` also
+  reports settings that cannot be imported.
+
+* The documented ``ResourceCondition`` form, an object in a list two levels down
+  mapping resource types to a condition (e.g. the settings default
+  ``{"ctx": {"http.GET": ["a", {"app.Thing": "owner == 'me'"}]}}``), could never
+  be parsed: ``_policy_from_resource_condition`` tested for a ``str`` and then
+  called ``.items()``, and an object without ``"operator"`` raised. It now grants
+  per the condition (a CEL string, a condition object or an operator
+  configuration); keys are checked as everywhere else. A condition object in
+  that list (an object with ``"condition"``) is still an error (a 400 on write),
+  not grants on resource types named ``"condition"`` and ``"message"``. The
+  grammar docstrings of ``scoped_rbac.policy`` describe what the parser reads.
+
+* A list with a grant conditional in every context (or in many objects'
+  contexts) evaluated every candidate row and passed every allowed primary key
+  in one ``pk__in`` query, a 500 past the database's limit on query parameters
+  (and slow long before): see ``CONDITIONAL_LIST_MAX_ROWS`` above.
+
+* A request without a ``user`` attribute (a ninja API mounted without Django's
+  authentication middleware, with no auth and no ``NINJA_USER`` hook) failed with
+  a 500 (``AttributeError``) in ``policy_for``. A missing or ``None`` user is the
+  anonymous user everywhere it is read, and its denials are 401, also from the
+  ninja error handlers when ``resolve_user`` did not run (they answered 403).
+
+* An ``access.AccessError`` raised by an adopter's own DRF code (a view calling
+  ``access.authorized_list`` or ``filter_authorized`` itself, say) was a 500:
+  ``scoped_rbac.rest.exception_handler`` now answers every subclass as the ninja
+  front end does (403, or 401 unauthenticated with the authenticator's
+  ``WWW-Authenticate`` challenge when it has one; 404; the 400s; another subclass
+  with its status, code and message).
+
+* A ninja list answered a bad ``page`` or ``page_size`` (400, or 422 with uniform
+  errors off) before its request-level check and the conditional-list limit;
+  DRF answers 401 / 403 / ``conditional_list_too_large`` first. ``crud_router``'s
+  list now answers in DRF's order (see ``list_check``): authentication, the
+  request-level check, ninja's throttles, the per-object filter and its
+  conditional-list limit, then the parameters. A request the check refuses uses
+  none of a throttle's quota; a throttled request is a 429 before any condition
+  is evaluated, however large its list. A ``crud_router`` list works through
+  ninja's ``TestClient(router)`` (without ``install_error_handlers``).
+
+* ninja item and create operations ran their throttles before the request-level
+  check: a throttled user without a grant got 429 where DRF answers 401 / 403,
+  and a throttled PUT or POST whose body is not JSON (or of another media
+  type) 429 where DRF answers 400 / 415. ``crud_router``'s operations now answer in DRF's
+  order (see ``item_check``): authentication, the check, the throttles, then
+  the lookup (404, 403), preconditions and validation. A throttled request for
+  a hidden object is a 429 in both, as DRF throttles before its lookup.
+
+* The DRF front end sent ``Allow`` on a 429 answering an OPTIONS request (the
+  ninja front end does not); ``Allow`` is now sent on an OPTIONS description
+  and a 405 only.
+
+* The ninja building blocks (``request_json``, ``request_content``, and so
+  ``item_check``, ``rbac_load`` and ``crud_router``) decoded a JSON body as
+  Python's ``json.loads`` decodes bytes: UTF-16 and UTF-32 detected, a UTF-8
+  byte-order mark skipped, the ``charset`` ignored. They now decode it as DRF's
+  ``JSONParser`` does: with the ``Content-Type``'s ``charset`` (one Python does
+  not know is ignored; a codec that is not a text encoding is a 400), else
+  ``DEFAULT_CHARSET``, then parse the text. So a body with a byte-order mark,
+  or in UTF-16 without that charset, is a 400 ``parse_error`` in both front
+  ends, and ``charset=latin-1`` is honoured in both. A body whose declared
+  ``charset`` reads it as another value than ninja's own parser does
+  (``json.loads`` of the bytes, which a typed payload parameter uses; e.g.
+  UTF-8 declared as latin-1) is a 400 ``parse_error`` in both front ends (see
+  ``RbacJSONParser`` under **Changed**), so that what is authorized is what is
+  validated.
+
+* **Security:** an adopter's ninja operation with a typed body parameter and
+  ``rbac_load`` alone (no ``item_check``, no ``save_checked``) could write a
+  body into a context it was not checked in: ``rbac_load`` authorized ``{}``
+  (the default context) where ninja's parser (``json.loads(request.body)``)
+  read the body: one with a byte-order mark, UTF-16, ``NaN``, a JSON part of a
+  multipart form, or, under ASGI, a body sent without ``Content-Length``
+  (chunked) or with ``Content-Length: 0``, which Django's ``ASGIRequest`` reads
+  anyway (a JSON body, or a urlencoded form, whose ``request.POST`` ninja's
+  ``Form`` parameters read). Now:
+
+  - ``request_content`` authorizes a form (urlencoded or multipart) by
+    ``request.POST``, the fields ``Form`` parameters read, whatever its
+    ``Content-Length``, a field given more than once as the list of every
+    value, each of which is authorized (see ``access.body_contexts`` under
+    **Changed**; a condition reads the list); any other body as
+    ``request_json`` reads it: 400 ``parse_error`` for a body DRF cannot read,
+    415 for another media type; ``{}`` only when DRF reads no body
+    (``Content-Length`` 0 or missing) or for a JSON value that is not an
+    object;
+  - ``install_error_handlers`` sets the API's parser to the new
+    ``scoped_rbac.ninja.RbacBodyParser``, whose ``parse_body`` returns what
+    ``request_json`` returns (and raises its 400 / 415, answered as such, not as
+    ninja's own 400), so a typed body parameter reads exactly the body that was
+    authorized (nothing, when ``Content-Length`` is 0 or missing). A JSON part
+    of a multipart form is a 415, as in DRF's JSON-only front end; form and
+    file parameters are read as before.
+  - **Breaking (ninja):** ``install_error_handlers`` raises
+    ``ImproperlyConfigured`` for an API with a parser of its own
+    (``NinjaAPI(parser=...)`` other than ninja's ``Parser``); subclass
+    ``RbacBodyParser`` instead.
+
+* A ninja 429 whose throttle's ``wait()`` was 0 sent ``Retry-After: 0``; as in
+  DRF, it now sends no ``Retry-After`` (a wait of 0.2 is ``Retry-After: 1`` in
+  both). A ``Retry-After`` an operation sets itself is kept.
+
+* A ninja 429 said ``"Too many requests."``; it now says what DRF's says
+  (``"Request was throttled."``, then ``"Expected available in N seconds."``
+  when the throttle gives a wait), so both front ends answer a throttled
+  request with the same problem.
+
+* A ninja PUT (or POST) whose body had no ``Content-Length`` (a chunked body) was
+  authorized against its content but validated and saved as ``{}``.
+  ``request_content`` now reads no body when ``Content-Length`` is 0 or missing,
+  as ``request_json`` and DRF's ``request.data`` do: the body authorized is the
+  body validated.
+
+* ``crud_router`` without ``queryset`` listed the default manager's rows but
+  looked up detail requests through the base manager, so GET, PUT, PATCH and
+  DELETE reached rows the default manager hides (a soft delete, say). The
+  default manager's queryset is now listed, looked up and read back alike, as
+  DRF's ``queryset``: a hidden row is a 404 identical to a missing one in both
+  front ends. ``rbac_load``'s second call after a ``save_checked`` write (for the
+  validators) now returns ``None`` when the write moved the object out of reach,
+  so the committed write is answered without validators, as DRF answers it, not
+  with a 404.
+
+* ``ruff`` skips the planning documents in ``docs/superpowers``, whose Python
+  code blocks failed CI's repository-wide ``ruff format --check``.
+
+* A POST or PUT whose body gives an ``rbac_context`` that is a JSON object or
+  list failed with a 500 (``TypeError: unhashable type``) in the request-level
+  check, in both front ends. Such a context now matches only grants in any
+  context (``"*"``): others get a 403, and the serializer's 400 follows for a
+  user granted everywhere.
+
+* The ninja front end now answers byte for byte as the DRF front end (the parity
+  suite, ``tests/semantic/test_parity.py``): its JSON is DRF's compact UTF-8
+  form, its access-error problems (401, 403, 404, reserved context) send
+  ``Access-Control-Expose-Headers: Link`` as its other problems do, and
+  ``crud_router``'s 204 has no ``Content-Type``. Known remaining difference,
+  from scrudful: the OPTIONS bodies and the 412 / 428 / 400 bodies of failed
+  preconditions that scrudful's ninja adapter writes are the same JSON in other
+  bytes (``json.dumps`` defaults).
+
+* A role IRI or a default user URN with a non-canonical integer primary key
+  (``01``, ``+1``, ``1_0``, a non-ASCII digit) no longer names the row: one row
+  has one IRI. ``iris.role_from_iri`` accepts only scoped-rbac's own role detail
+  views, not another app's route with the same name (``ROLE_DETAIL_URL_NAMES`` is
+  now a mapping of URL name to view predicate).
+
+* The DRF ``RoleSerializer`` rejects a ``definition`` that is not a JSON object
+  (400, ``invalid``), as the shipped ``rbac.Role`` schema says.
+
+* A POST or PUT whose JSON body is not an object (a list, a string, ``null``) no
+  longer fails with a 500 in ``IsAuthorized``: the default context is checked, a
+  condition fails closed (it has no fields to read), and the serializer's 400
+  follows.
+
+* ``scoped_rbac.ninja.request_content`` no longer fails on a body already read
+  as a form; it gives the form's fields.
+
+* A grant conditional on the fields of a ``Role`` or ``RoleAssignment`` (e.g. on
+  ``rbac.Role/list``) made list filtering fail with ``TypeError: CEL data must be
+  a mapping``. ``Role.to_cel()`` gives CEL ``rbac_context`` and ``definition``,
+  and ``RoleAssignment.to_cel()`` gives ``rbac_context``, ``user_id`` and
+  ``role_id``.
+
+* ``RoleViewSet`` and ``RoleAssignmentViewSet`` computed ``ETag`` and
+  ``Last-Modified`` with an unscoped lookup before authorization, so a 304 or 412
+  could reveal an object the user may not read (#14), and
+  ``RoleAssignmentViewSet``'s callbacks never ran. Hidden and missing objects now
+  answer identically for conditional requests too.
+
 v0.10.1
 ====================
 

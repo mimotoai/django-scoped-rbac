@@ -110,7 +110,7 @@ def test_simple_role_assignment(superuser, editor_user, not_authorized_user):
 
     # Update the resource
     # check that it failed
-    When.http.put(protected_resource_url, {})
+    When.http.put(protected_resource_url, {}, format="json")
     Then.http.status_code_is(403)
 
     # Delete the resource
@@ -235,15 +235,15 @@ def test_unauthenticated_user():
     Then.http.status_code_is(200)
 
     When.http.put(location, {"name": "bar"}, format="json")
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(401)
 
     When.http.delete(location)
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(401)
 
     When.http.get(reverse("exampleaccesscontrolledmodel-list"))
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(401)
     When.http.head(reverse("exampleaccesscontrolledmodel-list"))
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(401)
 
 
 @pytest.mark.django_db
@@ -323,9 +323,9 @@ def test_put_permissions(superuser, editor_user):
         HTTP_IF_UNMODIFIED_SINCE=last_modified,
         format="json",
     )
-    # Should be forbidden since the user isn't authorized to put in the
+    # Should be not found since the user can't read the resource in the
     # rbac_context for the resource state current in the server
-    Then.http.status_code_is(403)
+    Then.http.status_code_is(404)
 
     Given.http.force_authenticate(user=superuser.instance)
     And.assign_role(role_in_context2_url, editor_user, context2_name)

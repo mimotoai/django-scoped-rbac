@@ -110,15 +110,16 @@ def test_merging_roles_does_not_change_the_settings_default_policy(django_user_m
 
 
 def overridden_defaults(monkeypatch, **defaults):
-    """Replace `SCOPED_RBAC` settings `defaults` for a test. Resolved settings are
-    cached in `conf.RESOLVED_SETTINGS`, so the cache is cleared for the test and the
-    original restored afterwards."""
-    original = conf.RESOLVED_SETTINGS
+    """Replace `SCOPED_RBAC` settings `defaults` for a test. A change of
+    `SCOPED_RBAC` clears the resolved settings (`conf.RESOLVED_SETTINGS`), on
+    the way in and on the way out, so the test's settings are resolved for it and
+    the original ones again afterwards."""
+    original = conf.scoped_rbac_settings().sources
     with override_settings(SCOPED_RBAC={**settings.SCOPED_RBAC, **defaults}):
-        monkeypatch.setattr(conf, "RESOLVED_SETTINGS", None)
+        assert conf.RESOLVED_SETTINGS is None
         yield
-    monkeypatch.undo()
-    assert conf.RESOLVED_SETTINGS is original
+    assert conf.RESOLVED_SETTINGS is None
+    assert conf.scoped_rbac_settings().sources == original
 
 
 @pytest.fixture

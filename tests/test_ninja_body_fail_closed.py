@@ -1,0 +1,742 @@
+"""
+The body a ninja operation authorizes is the body it validates: an adopter's
+item operations that take a typed payload (which ninja's parser reads with
+``json.loads(request.body)``) and rely on ``rbac_load`` alone, without
+``item_check`` or ``save_checked``. A body DRF cannot read is refused with
+DRF's answer (400 ``parse_error``, 415), never authorized as ``{}``; a body
+whose declared charset reads it otherwise than ninja's parser is refused too.
+"""
+
+import functools
+import io
+import json
+
+import pytest
+from django.http import HttpResponse
+from django.test import Client
+from django.urls import path
+from ninja import File, Form, NinjaAPI, Schema, Status, UploadedFile
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from scrudful.ninja import ScrudfulRouter, scrudful
+
+from scoped_rbac import access
+from scoped_rbac.ninja import (
+    authorize_write,
+    default_contexts_from,
+    install_error_handlers,
+    rbac_load,
+    request_content,
+    save_checked,
+)
+
+from .helpers import EXAMPLE, MULTI, grant
+from .models import ExampleAccessControlledModel, ExampleWithMultipleContexts
+from .test_ninja_blocks import ExampleIn, ExampleOut, ExamplePatch, _updater
+
+pytestmark = [pytest.mark.urls(__name__), pytest.mark.django_db]
+
+load = rbac_load(ExampleAccessControlledModel, EXAMPLE)
+router = ScrudfulRouter()
+
+
+def _write(obj, payload):
+    obj.rbac_context = payload.rbac_context
+    obj.name = payload.name
+    obj.save()
+    return obj
+
+
+@router.put("/plain/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def put_plain(request, pk: str, payload: ExampleIn, obj):
+    return _write(obj, payload)
+
+
+@router.patch("/plain/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def patch_plain(request, pk: str, payload: ExamplePatch, obj):
+    for name, value in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, name, value)
+    obj.save()
+    return obj
+
+
+@access.contexts_of_each
+def defaulting_contexts(body):
+    """A contexts_from that names "" for a body without context fields."""
+    return [body.get("rbac_context", ""), *body.get("rbac_contexts", [])]
+
+
+load_defaulting = rbac_load(
+    ExampleAccessControlledModel, EXAMPLE, contexts_from=defaulting_contexts
+)
+
+
+@router.patch("/defaulting/{pk}/", response=ExampleOut)
+@scrudful(load=load_defaulting)
+def patch_defaulting(request, pk: str, payload: ExamplePatch, obj):
+    for name, value in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, name, value)
+    obj.save()
+    return obj
+
+
+@access.contexts_of_each
+def contract_contexts(body):
+    """A contexts_from following the contract: the contexts the body writes,
+    or None when it writes none."""
+    if "rbac_context" not in body:
+        return None
+    return [body["rbac_context"]]
+
+
+load_contract = rbac_load(
+    ExampleAccessControlledModel, EXAMPLE, contexts_from=contract_contexts
+)
+load_wrapped_default = rbac_load(
+    ExampleAccessControlledModel,
+    EXAMPLE,
+    contexts_from=functools.partial(default_contexts_from),
+)
+
+
+@router.patch("/contract/{pk}/", response=ExampleOut)
+@scrudful(load=load_contract)
+def patch_contract(request, pk: str, payload: ExamplePatch, obj):
+    for name, value in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, name, value)
+    obj.save()
+    return obj
+
+
+@router.put("/wrapped/{pk}/", response=ExampleOut)
+@scrudful(load=load_wrapped_default)
+def put_wrapped(request, pk: str, payload: ExampleIn, obj):
+    return _write(obj, payload)
+
+
+@router.put("/async/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+async def put_async(request, pk: str, payload: ExampleIn, obj):
+    from asgiref.sync import sync_to_async
+
+    return await sync_to_async(_write)(obj, payload)
+
+
+@router.put("/saved/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def put_saved(request, pk: str, payload: ExampleIn, obj):
+    return save_checked(
+        request, EXAMPLE, instance=obj, save=_updater(obj, payload.model_dump())
+    )
+
+
+@router.put("/form/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def put_form(request, pk: str, payload: Form[ExampleIn], obj):
+    return _write(obj, payload)
+
+
+@router.put("/form-async/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+async def put_form_async(request, pk: str, payload: Form[ExampleIn], obj):
+    from asgiref.sync import sync_to_async
+
+    return await sync_to_async(_write)(obj, payload)
+
+
+def _create_from_form(request, payload):
+    body = request_content(request)
+    authorize_write(request, EXAMPLE, default_contexts_from(body), body)
+    return ExampleAccessControlledModel.objects.create(**payload.model_dump())
+
+
+@router.post("/form/", response={201: ExampleOut})
+def post_form(request, payload: Form[ExampleIn]):
+    return Status(201, _create_from_form(request, payload))
+
+
+@router.post("/form-async/", response={201: ExampleOut})
+async def post_form_async(request, payload: Form[ExampleIn]):
+    from asgiref.sync import sync_to_async
+
+    return Status(201, await sync_to_async(_create_from_form)(request, payload))
+
+
+class ContextsIn(Schema):
+    name: str
+    rbac_contexts: list[str] = []
+
+
+def _create_in_contexts(request, payload):
+    # rbac_contexts names contexts (any one passes the request-level check),
+    # but the model has no such field: the object lands in its default
+    # rbac_context "", which save_checked checks after the save.
+    body = request_content(request)
+    authorize_write(request, EXAMPLE, default_contexts_from(body), body)
+    return save_checked(
+        request,
+        EXAMPLE,
+        instance=None,
+        model=ExampleAccessControlledModel,
+        save=lambda: ExampleAccessControlledModel.objects.create(name=payload.name),
+    )
+
+
+@router.post("/contexts-form/", response={201: ExampleOut})
+def post_contexts_form(request, payload: Form[ContextsIn]):
+    return Status(201, _create_in_contexts(request, payload))
+
+
+@router.post("/contexts-form-async/", response={201: ExampleOut})
+async def post_contexts_form_async(request, payload: Form[ContextsIn]):
+    from asgiref.sync import sync_to_async
+
+    return Status(201, await sync_to_async(_create_in_contexts)(request, payload))
+
+
+class NameIn(Schema):
+    name: str
+    rbac_contexts: list[str] = []
+
+
+@access.contexts_of_each
+def multi_contexts(body):
+    """An adopter's contexts_from for a writable multi-context field: the
+    contexts the body writes (its rbac_context only if it has one), any one of
+    which suffices (as docs/policies.rst shows it)."""
+    if "rbac_context" not in body and "rbac_contexts" not in body:
+        return None  # writes no context
+    contexts = body.get("rbac_contexts", [])
+    contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+    if "rbac_context" in body:
+        contexts.insert(0, body["rbac_context"])
+    return contexts
+
+
+load_multi = rbac_load(
+    ExampleAccessControlledModel, EXAMPLE, contexts_from=multi_contexts
+)
+
+
+@router.put("/multi/{pk}/", response=ExampleOut)
+@scrudful(load=load_multi)
+def put_multi(request, pk: str, payload: NameIn, obj):
+    return save_checked(
+        request, EXAMPLE, instance=obj, save=_updater(obj, {"name": payload.name})
+    )
+
+
+# A model with several contexts (ExampleWithMultipleContexts: context_1 and
+# context_2), written as an rbac_contexts list, with the contexts_from of
+# docs/policies.rst.
+
+
+@access.contexts_of_each
+def documented_contexts_from(body):
+    if "rbac_context" not in body and "rbac_contexts" not in body:
+        return None  # writes no context
+    contexts = body.get("rbac_contexts", [])
+    contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+    if "rbac_context" in body:
+        contexts.insert(0, body["rbac_context"])
+    return contexts
+
+
+class ContextsListIn(Schema):
+    rbac_contexts: list[str]
+
+
+class MultiOut(Schema):
+    id: int
+    context_1: str
+    context_2: str
+
+
+load_contexts = rbac_load(
+    ExampleWithMultipleContexts, MULTI, contexts_from=documented_contexts_from
+)
+
+
+def _write_contexts(obj, payload):
+    def save():
+        obj.context_1, obj.context_2 = payload.rbac_contexts
+        obj.save()
+        return obj
+
+    return save
+
+
+@router.put("/contexts/plain/{pk}/", response=MultiOut)
+@scrudful(load=load_contexts)
+def put_contexts_plain(request, pk: str, payload: ContextsListIn, obj):
+    return _write_contexts(obj, payload)()
+
+
+@router.put("/contexts/saved/{pk}/", response=MultiOut)
+@scrudful(load=load_contexts)
+def put_contexts_saved(request, pk: str, payload: ContextsListIn, obj):
+    return save_checked(
+        request, MULTI, instance=obj, save=_write_contexts(obj, payload)
+    )
+
+
+@router.post("/upload/")
+def upload(request, file: File[UploadedFile], payload: ExampleIn):
+    return {"name": payload.name}
+
+
+@router.post("/upload-form/")
+def upload_form(request, file: File[UploadedFile], payload: Form[ExampleIn]):
+    return {"name": payload.name, "size": file.size}
+
+
+@router.get("/retry-after/")
+def retry_after(request):
+    response = HttpResponse(status=429)
+    response["Retry-After"] = "0"
+    return response
+
+
+class RetryAfterView(APIView):
+    permission_classes = []
+
+    def get(self, request):
+        return Response(status=429, headers={"Retry-After": "0"})
+
+
+api = NinjaAPI(urls_namespace="test-ninja-body-fail-closed", docs_url=None)
+api.add_router("/", router)
+install_error_handlers(api)
+
+urlpatterns = [
+    path("ninja/", api.urls),
+    path("drf/retry-after/", RetryAfterView.as_view()),
+]
+
+ROUTES = ("plain", "async", "saved")
+INTO_B = {"rbac_context": "B", "name": "x"}
+
+
+@pytest.fixture
+def item(user):
+    # May PUT only in "": a body moving the object to "B" must be refused.
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "")
+    return ExampleAccessControlledModel.objects.create(name="a", rbac_context="")
+
+
+def put(user, route, item, body, content_type="application/json"):
+    client = Client()
+    client.force_login(user)
+    return client.generic(
+        "PUT", f"/ninja/{route}/{item.pk}/", body, content_type=content_type
+    )
+
+
+def assert_refused(response, item, status, code):
+    assert response.status_code == status, response.content
+    assert json.loads(response.content)["code"] == code
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("", "a")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_readable_body_is_checked_in_its_contexts(user, item, route):
+    response = put(user, route, item, json.dumps(INTO_B))
+
+    assert_refused(response, item, 403, "permission_denied")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_body_in_its_context_is_written(user, item, route):
+    response = put(user, route, item, json.dumps({"rbac_context": "", "name": "x"}))
+
+    assert response.status_code == 200, response.content
+    item.refresh_from_db()
+    assert item.name == "x"
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize(
+    "body",
+    [
+        json.dumps(INTO_B).encode("utf-16"),
+        json.dumps(INTO_B).encode("utf-32"),
+        b"\xef\xbb\xbf" + json.dumps(INTO_B).encode(),
+        b'{"rbac_context": "B", "name": "x", "n": NaN}',
+        b'{"rbac_context": "B", "name": "x", "n": Infinity}',
+    ],
+    ids=["utf-16", "utf-32", "bom", "nan", "infinity"],
+)
+def test_a_body_drf_cannot_read_is_a_400(user, item, route, body):
+    # DRF's JSONParser refuses it (400 parse_error); ninja's parser reads it.
+    response = put(user, route, item, body)
+
+    assert_refused(response, item, 400, "parse_error")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_json_body_of_another_media_type_is_a_415(user, item, route):
+    response = put(user, route, item, json.dumps(INTO_B), "text/plain")
+
+    assert_refused(response, item, 415, "unsupported_media_type")
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_body_its_charset_reads_otherwise_is_a_400(user, item, route):
+    # UTF-8 bytes declared as latin-1: DRF reads "BÃ©", ninja's parser "Bé".
+    body = json.dumps({"rbac_context": "Bé", "name": "x"}, ensure_ascii=False)
+    grant(user, {"http.PUT": [EXAMPLE]}, "BÃ©")
+
+    response = put(
+        user, route, item, body.encode(), "application/json; charset=latin-1"
+    )
+
+    assert_refused(response, item, 400, "parse_error")
+
+
+def test_a_form_body_is_checked_in_its_fields(user, item, settings):
+    # With ninja's middleware giving a PUT its form fields (request.POST),
+    # they are what is authorized; without it, the PUT has none (400).
+    settings.MIDDLEWARE = [
+        *settings.MIDDLEWARE,
+        "ninja.compatibility.files.fix_request_files_middleware",
+    ]
+    response = put(
+        user,
+        "form",
+        item,
+        "rbac_context=B&name=x",
+        "application/x-www-form-urlencoded",
+    )
+
+    assert_refused(response, item, 403, "permission_denied")
+
+
+@pytest.mark.parametrize("url", ["/ninja/retry-after/", "/drf/retry-after/"])
+def test_an_explicit_retry_after_0_is_kept(url):
+    # Only the Retry-After: 0 of ninja's own throttles is dropped (as DRF
+    # sends none); a handler's own header is the handler's.
+    response = Client().get(url)
+
+    assert response.status_code == 429
+    assert response["Retry-After"] == "0"
+
+
+def test_a_json_part_of_a_multipart_body_is_a_415(user):
+    # ninja parses a body parameter of a multipart form as JSON; DRF's front
+    # end reads only JSON bodies (415), and so does the parser scoped-rbac sets.
+    client = Client()
+    client.force_login(user)
+    response = client.post(
+        "/ninja/upload/",
+        {"file": io.BytesIO(b"x"), "payload": json.dumps(INTO_B)},
+    )
+
+    assert response.status_code == 415, response.content
+    assert json.loads(response.content)["code"] == "unsupported_media_type"
+
+
+def test_form_and_file_parameters_are_read_as_by_ninja(user):
+    client = Client()
+    client.force_login(user)
+    response = client.post(
+        "/ninja/upload-form/",
+        {"file": io.BytesIO(b"xyz"), "name": "n", "rbac_context": "B"},
+    )
+
+    assert response.status_code == 200, response.content
+    assert response.json() == {"name": "n", "size": 3}
+
+
+@pytest.mark.parametrize("route", ["form", "form-async"])
+@pytest.mark.parametrize("context, status", [("B", 403), ("", 201)])
+def test_a_created_form_is_checked_in_its_fields(user, route, context, status):
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    client = Client()
+    client.force_login(user)
+
+    response = client.post(
+        f"/ninja/{route}/",
+        f"rbac_context={context}&name=x",
+        content_type="application/x-www-form-urlencoded",
+    )
+
+    assert response.status_code == status, response.content
+    created = ExampleAccessControlledModel.objects.filter(name="x")
+    assert [row.rbac_context for row in created] == ([""] if status == 201 else [])
+
+
+def form_client(user, settings):
+    settings.MIDDLEWARE = [
+        *settings.MIDDLEWARE,
+        "ninja.compatibility.files.fix_request_files_middleware",
+    ]
+    client = Client()
+    client.force_login(user)
+    return client
+
+
+URLENCODED = "application/x-www-form-urlencoded"
+
+
+@pytest.mark.parametrize("route", ["form", "form-async"])
+@pytest.mark.parametrize(
+    "body",
+    ["rbac_context=&rbac_context=B&name=x", "rbac_context=B&rbac_context=&name=x"],
+)
+def test_a_repeated_form_field_is_checked_with_every_value(
+    user, item, route, body, settings
+):
+    # A single-valued Form field reads one of the values (the last): every
+    # value is authorized, so a forbidden one is refused whichever is read.
+    client = form_client(user, settings)
+    response = client.generic(
+        "PUT", f"/ninja/{route}/{item.pk}/", body, content_type=URLENCODED
+    )
+    assert_refused(response, item, 403, "permission_denied")
+
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    created = client.post(f"/ninja/{route}/", body, content_type=URLENCODED)
+    assert created.status_code == 403, created.content
+    assert not ExampleAccessControlledModel.objects.filter(name="x").exists()
+
+
+@pytest.mark.parametrize("route", ["contexts-form", "contexts-form-async"])
+@pytest.mark.parametrize(
+    "body, grants, status",
+    [
+        # Any one context the body names passes the request-level check; the
+        # object lands in "" (its rbac_context), checked after the save.
+        ("name=x&rbac_contexts=A&rbac_contexts=B", ["A"], 403),
+        ("name=x&rbac_contexts=A", ["A"], 403),
+        ("name=x&rbac_contexts=B", ["A"], 403),
+        ("name=x&rbac_contexts=B", ["", "A"], 201),
+        ("name=x&rbac_contexts=A&rbac_contexts=B", ["", "A"], 201),
+    ],
+)
+def test_contexts_a_form_names_are_checked_where_the_object_lands(
+    user, route, body, grants, status, settings
+):
+    for context in grants:
+        grant(user, {"http.POST": [EXAMPLE]}, context)
+    client = form_client(user, settings)
+
+    response = client.post(f"/ninja/{route}/", body, content_type=URLENCODED)
+
+    assert response.status_code == status, response.content
+    created = ExampleAccessControlledModel.objects.filter(name="x")
+    assert [row.rbac_context for row in created] == ([""] if status == 201 else [])
+
+
+@pytest.mark.parametrize(
+    "body, status",
+    [("name=x&rbac_context=", 201), ("name=x&name=x&rbac_context=", 403)],
+)
+def test_a_condition_sees_a_repeated_field_as_its_list(user, body, status, settings):
+    # The resource a condition reads has the list of a repeated field's values:
+    # ``name == 'x'`` is false for ["x", "x"] (and so denies).
+    grant(user, {"http.POST": {EXAMPLE: {"condition": "name == 'x'"}}}, "")
+    client = form_client(user, settings)
+
+    response = client.post("/ninja/form/", body, content_type=URLENCODED)
+
+    assert response.status_code == status, response.content
+
+
+@pytest.mark.parametrize("route", ["plain", "async"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**INTO_B, "rbac_contexts": [""]},
+        {**INTO_B, "rbac_contexts": ""},
+        {**INTO_B, "rbac_contexts": ["", "B"]},
+    ],
+)
+def test_rbac_contexts_do_not_open_the_default_gate(user, item, route, body):
+    # rbac_load alone (no save_checked) checks the written column, rbac_context:
+    # a body's rbac_contexts (which the schema ignores) is no way past it.
+    response = put(user, route, item, json.dumps(body))
+
+    assert_refused(response, item, 403, "permission_denied")
+
+
+def test_form_rbac_contexts_do_not_open_the_default_gate(user, item, settings):
+    client = form_client(user, settings)
+
+    response = client.generic(
+        "PUT",
+        f"/ninja/form/{item.pk}/",
+        "rbac_context=B&name=x&rbac_contexts=",
+        content_type=URLENCODED,
+    )
+
+    assert_refused(response, item, 403, "permission_denied")
+
+
+@pytest.mark.parametrize(
+    "body, status",
+    [
+        ({"name": "x", "rbac_contexts": ["A"]}, 200),
+        ({"name": "x", "rbac_contexts": ["B", "A"]}, 200),
+        ({"name": "x", "rbac_contexts": ["B"]}, 403),
+        # Writes no context: rbac_load alone (post_save_checked=False) refuses
+        # it (an empty list), as its handler might write a default context.
+        ({"name": "x"}, 403),
+    ],
+)
+def test_a_contexts_from_naming_rbac_contexts_lets_any_one_pass(user, body, status):
+    # A model writing several contexts names them in its own contexts_from:
+    # any one allowed passes the request-level check; save_checked then checks
+    # the object where it lands (here, it stays in A).
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = put(user, "multi", item, json.dumps(body))
+
+    assert response.status_code == status, response.content
+    item.refresh_from_db()
+    assert item.name == ("x" if status == 200 else "a")
+
+
+@pytest.mark.parametrize("route", ["plain", "saved"])
+@pytest.mark.parametrize(
+    "contexts, status",
+    [
+        (["B", "C"], 403),  # writes neither "" nor anything the user may write
+        (["", "B"], 200),  # writes "" too: any one of its contexts suffices
+    ],
+)
+def test_the_documented_multi_context_contexts_from(user, route, contexts, status):
+    # May PUT only in "". The example names only the contexts the body writes:
+    # no "" default opens the request-level check for a body that doesn't
+    # write it, on rbac_load alone too; save_checked then checks where the
+    # object lands.
+    grant(user, {"http.PUT": [MULTI], "http.GET": [MULTI]}, "")
+    obj = ExampleWithMultipleContexts.objects.create(context_1="", context_2="")
+    client = Client()
+    client.force_login(user)
+
+    response = client.generic(
+        "PUT",
+        f"/ninja/contexts/{route}/{obj.pk}/",
+        json.dumps({"rbac_contexts": contexts}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == status, response.content
+    obj.refresh_from_db()
+    assert obj.rbac_contexts == (contexts if status == 200 else ["", ""])
+
+
+def patch(user, route, item, body):
+    client = Client()
+    client.force_login(user)
+    return client.generic(
+        "PATCH",
+        f"/ninja/{route}/{item.pk}/",
+        json.dumps(body),
+        content_type="application/json",
+        headers={"If-Match": "*"},
+    )
+
+
+@pytest.mark.parametrize(
+    "body, status, code",
+    [
+        ({"rbac_context": "B"}, 403, "permission_denied"),
+        ({"rbac_context": "__x"}, 400, "reserved_rbac_context"),
+        ({"rbac_context": "__SOME_CONTEXT__"}, 400, "reserved_rbac_context"),
+        ({"rbac_context": "*"}, 400, "reserved_rbac_context"),
+    ],
+)
+def test_a_patch_through_rbac_load_alone_checks_its_destination(
+    user, body, status, code
+):
+    # rbac_load alone (no save_checked): a PATCH that writes rbac_context is
+    # checked in it (after the lookup, as DRF's post-save check is), and a
+    # reserved one is refused.
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="")
+
+    response = patch(user, "plain", item, body)
+
+    assert_refused(response, item, status, code)
+
+
+def test_a_patch_without_rbac_context_keeps_the_objects(user):
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = patch(user, "plain", item, {"name": "x"})
+
+    assert response.status_code == 200, response.content
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("A", "x")
+
+
+@pytest.mark.parametrize("route", ["plain", "async"])
+@pytest.mark.parametrize("context", ["__SOME_CONTEXT__", "__x", "*"])
+def test_a_reserved_context_is_refused_before_the_save(user, item, route, context):
+    # Every grant is also in __SOME_CONTEXT__: a body naming it (or another
+    # reserved context) must not pass the request-level check.
+    response = put(user, route, item, json.dumps({**INTO_B, "rbac_context": context}))
+
+    assert_refused(response, item, 400, "reserved_rbac_context")
+
+
+@pytest.mark.parametrize(
+    "route, body, status",
+    [
+        # contexts_from returns the contexts the body writes, or None.
+        ("contract", {"name": "x"}, 200),
+        ("contract", {"rbac_context": "B"}, 403),
+        ("contract", {"rbac_context": ""}, 403),
+        # One that names "" for a body without context fields declares that it
+        # writes "": checked there, always (no comparison with an empty body).
+        ("defaulting", {"name": "x"}, 403),
+        ("defaulting", {"rbac_context": ""}, 403),
+    ],
+)
+def test_a_patch_is_destination_checked_in_what_contexts_from_says_it_writes(
+    user, route, body, status
+):
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = patch(user, route, item, body)
+
+    assert response.status_code == status, response.content
+    item.refresh_from_db()
+    assert item.rbac_context == "A"
+
+
+def test_a_wrapped_default_contexts_from_behaves_as_the_default(user):
+    # No identity check decides the PUT's semantics: a wrapped default
+    # (functools.partial) checks a PUT omitting rbac_context in "" too.
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = put(user, "wrapped", item, json.dumps({"name": "x"}))
+
+    assert response.status_code == 403, response.content
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("A", "a")
+
+
+@pytest.mark.parametrize("route", ["plain", "async"])
+def test_a_put_omitting_rbac_context_is_checked_in_the_default_on_rbac_load(
+    user, route
+):
+    # rbac_load alone: the handler writes the payload's default rbac_context
+    # ("") for a body that omits it, so the PUT is checked in "" (no grant
+    # there: 403, nothing moved), not as keeping the object's context.
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = put(user, route, item, json.dumps({"name": "x"}))
+
+    assert response.status_code == 403, response.content
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("A", "a")

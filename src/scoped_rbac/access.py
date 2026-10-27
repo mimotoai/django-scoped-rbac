@@ -1,0 +1,1124 @@
+"""
+Framework-neutral authorization: the effective policy for a request's user, the
+checks made against it, and the save/re-check sequence. It imports no web
+framework, so the DRF classes and other front ends can share it.
+"""
+
+import functools
+import logging
+import unicodedata
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import Any
+
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
+from django.db import models, transaction
+from django.db.models import Q, QuerySet
+
+from . import policy
+from .conf import (
+    conditional_list_max_rows,
+    policy_for_authenticated,
+    policy_for_staff,
+    policy_for_unauthenticated,
+)
+from .models import RoleAssignment, checked_policy
+from .policy import Permission, RootPolicy
+from .rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
+
+logger = logging.getLogger(__name__)
+
+
+class AccessError(Exception):
+    code: str = "permission_denied"
+    default_message: str = "You do not have permission to perform this action."
+
+    def __init__(self, message: str | None = None):
+        self.message = message if message is not None else self.default_message
+        super().__init__(self.message)
+
+
+class AccessDenied(AccessError):
+    code = "permission_denied"
+    default_message = "You do not have permission to perform this action."
+
+
+class ObjectNotFound(AccessError):
+    code = "not_found"
+    default_message = "Not found."
+
+
+RESERVED_CONTEXT_PREFIX = "__"
+# The key that matches any context in a policy (scoped_rbac.policy.ANY).
+_ANY_CONTEXT = policy.ANY
+
+
+class ReservedContext(AccessError):
+    code = "reserved_rbac_context"
+    default_message = (
+        f"rbac contexts starting with {RESERVED_CONTEXT_PREFIX!r} (such as "
+        f"{SOME_CONTEXT!r}) and the context {_ANY_CONTEXT!r} are reserved and "
+        "cannot be assigned to an object."
+    )
+
+
+class PrimaryKeyChanged(AccessError):
+    code = "primary_key_changed"
+    default_message = "The primary key cannot be changed by an update."
+
+
+class ConditionalListTooLarge(AccessError):
+    """A list that would be checked object by object (a conditional grant's
+    candidates, or every object of a list filtered per object) on more objects
+    than ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]`` (a 400 in both front
+    ends)."""
+
+    code = "conditional_list_too_large"
+    default_message = (
+        "This list needs checking object by object on more objects than the "
+        "configured limit; narrow it or ask for an unconditional grant."
+    )
+
+
+NOT_ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_FALSE)
+ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_TRUE)
+
+
+def _default_policies(default_policy):
+    """The policies a settings default adds: itself, and the grants under each of
+    its contexts (including "*", any context) in `SOME_CONTEXT`, as 0.9.2 did. A
+    top-level condition or allow-all is not copied: it already applies there."""
+    yield default_policy
+    for p in policy.as_node(default_policy).children.values():
+        yield policy.PolicyNode(children={SOME_CONTEXT: p})
+
+
+def _assignment_policies(role_policy, context):
+    """The policies a role assignment adds: the role's in its context and in
+    `SOME_CONTEXT`."""
+    yield policy.PolicyNode(children={context: role_policy})
+    yield policy.PolicyNode(children={SOME_CONTEXT: role_policy})
+
+
+def sum_policies(total_policy, additional_policy):
+    """Add the `additional_policy` to the `total_policy` and also cache the permissions
+    granted by `additional_policy` as also granted in `SOME_CONTEXT`.
+    """
+    total_policy.add_policies(_default_policies(additional_policy))
+
+
+def build_policy(defaults, assignments):
+    """The `RootPolicy` of settings `defaults` (as :func:`sum_policies` adds them)
+    and role `assignments` ((role policy, context) pairs, each also granted in
+    `SOME_CONTEXT`), merged in that order in one pass."""
+    policies = []
+    for default_policy in defaults:
+        policies.extend(_default_policies(default_policy))
+    for role_policy, context in assignments:
+        policies.extend(_assignment_policies(role_policy, context))
+    return policy.RootPolicy().add_policies(policies)
+
+
+_POLICY_CACHE_ATTR = "_scoped_rbac_policy"
+
+
+def policy_for(request):
+    """
+    Return the effective `RootPolicy` for `request.user`.
+
+    It is computed once per request and cached on the request, so every check made
+    while handling a request uses the grants the user had when it was first
+    computed. In particular, the checks `AccessControlledModelViewSet` makes after
+    saving an update are not affected by changes the update itself made to the
+    user's role assignments (`RoleAssignment`).
+    """
+    user = request_user(request)
+    cached = getattr(request, _POLICY_CACHE_ATTR, None)
+    if cached is not None and cached[0] is user:
+        return cached[1]
+    effective_policy = _build_policy_for(request)
+    try:
+        setattr(request, _POLICY_CACHE_ATTR, (user, effective_policy))
+    except AttributeError:
+        pass
+    return effective_policy
+
+
+def request_user(request):
+    """`request.user`, or ``None`` when the request has none (e.g. an API mounted
+    without Django's authentication middleware): a ``None`` user is the anonymous
+    user to every check."""
+    return getattr(request, "user", None)
+
+
+def _build_policy_for(request):
+    user = request_user(request)
+    if user is None or user.is_anonymous:
+        return build_policy([policy_for_unauthenticated()], [])
+    if user.is_superuser:
+        return ALLOWED
+    defaults = [policy_for_authenticated()]
+    if user.is_staff:
+        defaults.append(policy_for_staff())
+    # In role order (then assignment order), not the database's unspecified one:
+    # so the same roles reach each context in the same order, and are merged once.
+    role_assignments = (
+        RoleAssignment.objects.filter(user=user)
+        .order_by("role_id", "pk")
+        .prefetch_related("role")
+    )
+    policy_by_role = dict()
+    assignments = []
+    for role_assignment in role_assignments.all():
+        role = role_assignment.role
+        if role not in policy_by_role:
+            policy_by_role[role] = _role_policy(role)
+        if policy_by_role[role] is not None:
+            assignments.append((policy_by_role[role], role_assignment.rbac_context))
+    return build_policy(defaults, assignments)
+
+
+def _role_policy(role):
+    """`role`'s policy, or ``None`` (logged) when its definition fails the check
+    of the front ends' writes (:func:`scoped_rbac.models.checked_policy`): a role
+    saved before definitions were checked grants nothing (fail closed), rather
+    than failing the requests of its holders."""
+    checked = checked_policy(role.definition)
+    if checked is None:
+        logger.error(
+            "Role %s has a definition that is not a policy whose conditions can be "
+            "evaluated; its assignments grant nothing until it is fixed.",
+            role.pk,
+        )
+    return checked
+
+
+def action_iri_for(method):
+    if method == "HEAD":
+        method = "GET"
+    return f"http.{method}"
+
+
+def object_contexts(obj):
+    """
+    Return the rbac contexts of `obj`: its `rbac_contexts` if it defines them (which
+    may be empty, granting nothing; read by :func:`as_contexts`: a ``str`` is
+    one context), else `[obj.rbac_context]`.
+    """
+    contexts = getattr(obj, "rbac_contexts", None)
+    if contexts is None:
+        return [obj.rbac_context]
+    return as_contexts(contexts)
+
+
+# Characters that render as nothing but are not in the removed categories.
+_INVISIBLE_FILLERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+_INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Mn", "Me"})
+
+
+def is_reserved_context(context):
+    """
+    True if `context` is in the reserved namespace: after NFKC normalisation,
+    removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
+    filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
+    with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). Non-string contexts
+    are never reserved.
+    """
+    if not isinstance(context, str):
+        return False
+    normalized = unicodedata.normalize("NFKC", context)
+    visible = "".join(
+        c
+        for c in normalized
+        if c not in _INVISIBLE_FILLERS
+        and unicodedata.category(c) not in _INVISIBLE_CATEGORIES
+    )
+    visible = visible.strip()
+    return visible.startswith(RESERVED_CONTEXT_PREFIX) or visible == _ANY_CONTEXT
+
+
+def created_items(result):
+    """The items of a `serializer.save()` result: the instance itself, or each
+    element of a `many=True` result (a list, QuerySet or other iterable)."""
+    if result is None or isinstance(result, models.Model):
+        return [result]
+    try:
+        return list(result)
+    except TypeError:  # neither a model nor iterable: itself
+        return [result]
+
+
+def is_saved_instance(instance):
+    return (
+        isinstance(instance, models.Model)
+        and instance.pk is not None
+        and not instance._state.adding
+    )
+
+
+_NO_RBAC_CONTEXT = object()
+
+
+def _stored_column(instance: models.Model, db: str):
+    """`instance`'s ``rbac_context`` as stored in `db` (the row's), when it is a
+    model field; else the instance's (e.g. a property), or `_NO_RBAC_CONTEXT`
+    when it has none."""
+    field = _context_column(instance)
+    if field is not None:
+        stored = (
+            type(instance)
+            ._base_manager.using(db)
+            .filter(pk=instance.pk)
+            .values_list(field.attname, flat=True)
+        )
+        for value in stored:
+            return value
+    return getattr(instance, "rbac_context", _NO_RBAC_CONTEXT)
+
+
+def may_act_in(request, permission: Permission, context: str, resource=None) -> bool:
+    return policy_for(request).should_allow(
+        permission, context, cel_resource(request, resource)
+    )
+
+
+def cel_resource(request, resource):
+    """
+    What a condition reads for `resource`: an object's ``cel_resource(request)``
+    when it has one (the fields it gives with request-dependent values, e.g. a
+    RoleAssignment's ``user`` and ``role`` IRIs, as the API's bodies carry
+    them), else `resource` itself (a mapping, or an object whose ``to_cel()``
+    the policy reads).
+    """
+    if request is not None and hasattr(resource, "cel_resource"):
+        # CEL reads the fields; operator functions still get the object.
+        return policy.RequestResource(resource, resource.cel_resource(request))
+    return resource
+
+
+def cel_mapping(request, obj) -> Mapping:
+    """The fields a condition reads for `obj` (:func:`cel_resource`), as a
+    mapping: ``{}`` for an object that gives none."""
+    resource = cel_resource(request, obj)
+    if hasattr(resource, "to_cel"):
+        resource = resource.to_cel()
+    return resource if isinstance(resource, Mapping) else {}
+
+
+def body_contexts(content) -> list | None:
+    """
+    The contexts a request body writes, the default ``contexts_from``
+    (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
+    the ninja ``default_contexts_from``): its ``rbac_context`` column, each
+    value of a list (e.g. a form field given more than once, each of which
+    :func:`authorize_request` then requires), or ``None`` when the body has
+    none (it writes no context; :func:`request_contexts` then decides by
+    method). A body's ``rbac_contexts`` is not among them: a model that writes
+    several contexts names them in a ``contexts_from`` of its own (any one
+    allowed suffices there).
+
+    The ``contexts_from`` contract, for every front end and building block:
+    given the body as a mapping (``{}`` for a body that is not a JSON object,
+    see :func:`body_mapping`), return the contexts it writes (a list), or
+    ``None`` when it writes none.
+    """
+    if not isinstance(content, Mapping) or "rbac_context" not in content:
+        return None
+    return _listed(content["rbac_context"])
+
+
+def body_mapping(content) -> Mapping:
+    """`content` (a parsed body) as conditions read it: itself when it is a
+    mapping, else ``{}`` (a JSON list, string, number or null has no
+    fields)."""
+    return content if isinstance(content, Mapping) else {}
+
+
+def contexts_body(content):
+    """`content` (a parsed body) as a ``contexts_from`` gets it, on both front
+    ends: a mapping or a list (e.g. a bulk create) as it is, ``{}`` for a JSON
+    string, number or null."""
+    return content if isinstance(content, (Mapping, list)) else {}
+
+
+def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
+    """
+    A ``contexts_from`` built from `item_contexts`, the contexts one object
+    body writes (or ``None``), that also takes a list body (a bulk create):
+    the union of what its object items write; an item that is not an object
+    writes none. ``None`` when nothing writes a context::
+
+        @access.contexts_of_each
+        def contexts_from(item):
+            if "rbac_context" not in item:
+                return None
+            return [item["rbac_context"]]
+    """
+
+    @functools.wraps(item_contexts)
+    def contexts_from(body):
+        items = body if isinstance(body, list) else [body]
+        written, writes = [], False
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            contexts = item_contexts(item)
+            if contexts is None:
+                continue
+            writes = True
+            written.extend(c for c in as_contexts(contexts) if c not in written)
+        return written if writes else None
+
+    return contexts_from
+
+
+def as_contexts(value):
+    """`value`, contexts as a ``contexts_from`` or a caller gives them, in the
+    one shape every check reads: ``None`` stays ``None`` (no context written),
+    a ``str`` is one context (not its characters), any other iterable a
+    list."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return [value]
+    return list(value)
+
+
+def call_contexts_from(contexts_from, body, *, where: str | None = None):
+    """``contexts_from(body)``, failing closed: one that raises on a body
+    shape it does not expect (an ``AttributeError``, ``TypeError``,
+    ``KeyError`` or ``ValueError``, e.g. ``body.get`` on a list) names no
+    context that could be allowed (``[]``: the request is refused, 403), on
+    both front ends, rather than a 500. It is most likely a bug in the
+    ``contexts_from``: the error is logged at ERROR with its traceback, naming
+    `where` (the view or operation) and the ``contexts_from``."""
+    try:
+        return as_contexts(contexts_from(body))
+    except (AttributeError, TypeError, KeyError, ValueError):
+        logger.exception(
+            "contexts_from %r%s raised on a %s body; the request is refused "
+            "(403). Fix it to take every body shape (see "
+            "access.contexts_of_each).",
+            contexts_from,
+            f" ({where})" if where else "",
+            type(body).__name__,
+        )
+        return []
+
+
+def request_contexts(method: str, content, contexts, *, put_keeps_context: bool):
+    """
+    The contexts, resource and provenance (``written``: the contexts come from
+    the body, so a reserved one is refused; ``False`` for the library's own
+    default) of a PUT's or POST's request-level check, from
+    `contexts`, what ``contexts_from`` says the body writes (a list, or
+    ``None`` for no context), with the body as the resource:
+
+    - the contexts the body writes, when it writes any (an empty list writes
+      none that could be allowed: refused);
+    - for a POST that writes none, the default column ``""``;
+    - for a PUT that writes none: with `put_keeps_context` (the write is
+      checked after the save: DRF's ``ModelSerializer`` update, ninja's
+      ``crud_router`` with ``save_checked``) it keeps the object's context and
+      is checked as a PATCH, in ``SOME_CONTEXT`` without a resource, then on
+      the object's current contexts; without it (ninja's ``rbac_load`` alone,
+      whose handler may write a schema default), in ``""``;
+    - for a PATCH that writes none, as for any PATCH: in ``SOME_CONTEXT``.
+    """
+    resource = body_mapping(content)
+    contexts = as_contexts(contexts)
+    if contexts is None:
+        if method == "PATCH" or (method == "PUT" and put_keeps_context):
+            return [SOME_CONTEXT], None, False
+        return [DEFAULT_CONTEXT], resource, False
+    return contexts, resource, True
+
+
+def _listed(value) -> list:
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def may_request(
+    request,
+    permission: Permission,
+    contexts: Sequence,
+    resource=None,
+    *,
+    allow_undetermined: bool = False,
+) -> bool:
+    """True if `permission` is allowed in any of `contexts` for `resource`. A
+    context that is a list (e.g. a repeated form field's values, from a
+    ``contexts_from`` of your own) stands for each of its contexts, any one of
+    which suffices too.
+
+    With `allow_undetermined`, an ``UNDETERMINED`` decision also passes: only
+    ``DENIED`` fails. It is for a gate with no resource (e.g. a GET list) whose
+    every later check is per object and fails closed, so that a grant conditional
+    on the objects' fields can reach those checks."""
+    effective_policy = policy_for(request)
+    for context in _flattened(contexts):
+        if allow_undetermined:
+            decision = effective_policy.evaluate(permission, context, resource)
+            if decision is not policy.Decision.DENIED:
+                return True
+        elif effective_policy.should_allow(permission, context, resource):
+            return True
+    return False
+
+
+def _flattened(contexts):
+    for context in contexts:
+        if isinstance(context, (list, tuple)):
+            yield from _flattened(context)
+        else:
+            yield context
+
+
+def usable_contexts(contexts: Iterable[str]) -> list[str]:
+    """`contexts` without the reserved ones (:func:`is_reserved_context`): an
+    object's context of ``__SOME_CONTEXT__`` (where every grant is also held),
+    ``"*"`` or ``__x`` grants nothing. Every object check and the per-object
+    list path read an object's contexts through it."""
+    return [c for c in as_contexts(contexts) or () if not is_reserved_context(c)]
+
+
+def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) -> bool:
+    """True if `permission` is allowed on `obj` in any of `contexts` that is not
+    reserved (:func:`usable_contexts`). An object with no (usable) contexts is
+    granted by no role; only superusers may act on it."""
+    contexts = usable_contexts(contexts)
+    if not contexts:
+        user = request_user(request)
+        return bool(user is not None and user.is_superuser)
+    return any(may_act_in(request, permission, c, obj) for c in contexts)
+
+
+def may_read(request, resource_type: str, obj, contexts: Sequence[str]) -> bool:
+    """True if ``http.GET`` on `resource_type` is allowed on `obj` in any of
+    `contexts`: whether a denial of `obj` is a 403 (readable) or a 404 (hidden)."""
+    return may_act_on(request, Permission("http.GET", resource_type), obj, contexts)
+
+
+def check_object_access(
+    request, permission: Permission, obj, contexts: Sequence[str]
+) -> None:
+    """Return if `permission` is allowed on `obj` in any of `contexts`. Otherwise
+    raise `AccessDenied` if the user may read (``http.GET``) `obj` there, else
+    `ObjectNotFound`: an object the user cannot read is hidden, whatever the
+    method, rather than revealed by a 403."""
+    if may_act_on(request, permission, obj, contexts):
+        return
+    if may_read(request, permission.resource_type, obj, contexts):
+        raise AccessDenied()
+    raise ObjectNotFound()
+
+
+# The order of checks, shared by the front ends: the DRF classes call these
+# helpers (IsAuthorized, RbacFilter, AccessControlledAPIView) at the points DRF
+# gives them; the ninja building blocks call them in one go.
+
+
+def authorize_request(
+    request,
+    permission: Permission,
+    contexts: Sequence[str],
+    resource=None,
+    *,
+    list_request: bool,
+    written: bool = True,
+) -> None:
+    """
+    The request-level check, made before any object is looked up: raise
+    `AccessDenied` unless `permission` is allowed in one of `contexts` (for
+    `resource`, the request body of a POST or PUT; ``None`` otherwise).
+
+    A list request (`list_request`), whose objects are then filtered per object
+    and fail closed, also passes on an undetermined decision, so that a grant
+    conditional on the objects' fields reaches that filtering (#5). Any other
+    request, a request for one object included, is denied by it: a
+    conditional-only grantee gets 403 on detail requests.
+
+    For a PUT or POST, `contexts` are those the body writes (by default
+    :func:`body_contexts`: its ``rbac_context``), so a write without a
+    post-save check (``rbac_load`` alone, no ``save_checked``) lands only in a
+    context the user may write it in. A body whose ``rbac_context`` is a list
+    (a form field given more than once, of which a single-valued form
+    parameter reads one value) needs `permission` in each of its values: the
+    object's one ``rbac_context`` may be any of them.
+
+    `contexts` that are `written` (the default: the contexts a body writes, or
+    any a caller names) are refused first if one is reserved (``__``-prefixed,
+    ``__SOME_CONTEXT__`` included, under which every grant is also held, or
+    ``"*"``), whatever the user's grants and whatever `resource` is
+    (`ReservedContext`, 400), as the post-save check refuses an object saved
+    in one. Only the library's own ``SOME_CONTEXT``, standing for "any
+    context" where nothing is written (a list, a GET, a PATCH or PUT writing
+    no context: ``written=False``), is not.
+
+    Every call evaluates the check (a write's hooks may make it two or three
+    times, each seeing the body as it is then).
+    """
+    if written:
+        check_not_reserved(_flattened(contexts))
+    if not may_request(
+        request, permission, contexts, resource, allow_undetermined=list_request
+    ):
+        raise AccessDenied()
+    column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
+    if isinstance(column, (list, tuple)) and not (
+        column
+        and all(may_request(request, permission, [value], resource) for value in column)
+    ):
+        raise AccessDenied()
+
+
+def scope_queryset(
+    queryset: QuerySet,
+    policy: RootPolicy,
+    permission: Permission,
+    *,
+    one_object: bool,
+    request=None,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
+) -> QuerySet:
+    """
+    `queryset` restricted for a GET or HEAD request: by context only
+    (`scope_by_context`) when looking up one object whose condition an object
+    check then decides (`one_object`), else per object (`filter_authorized`).
+    A custom `contexts_for` (:func:`non_default_contexts_for`), or a model
+    listed per object (:func:`listed_per_object`): the lookup is then not
+    narrowed by the ``rbac_context`` column, and a list is filtered per object.
+    """
+    if one_object:
+        return scope_by_context(
+            queryset,
+            policy,
+            permission,
+            per_object=non_default_contexts_for(contexts_for) is not None,
+        )
+    return filter_authorized(
+        queryset, policy, permission, request=request, contexts_for=contexts_for
+    )
+
+
+def authorized_list(
+    request,
+    queryset: QuerySet,
+    permission: Permission,
+    *,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
+) -> QuerySet:
+    """`authorize_request` for a list (`SOME_CONTEXT`, ``list_request=True``),
+    then `queryset` filtered (`filter_authorized`; a custom `contexts_for`
+    lists per object)."""
+    authorize_request(
+        request, permission, [SOME_CONTEXT], list_request=True, written=False
+    )
+    return filter_authorized(
+        queryset,
+        policy_for(request),
+        permission,
+        request=request,
+        contexts_for=contexts_for,
+    )
+
+
+def authorized_object(
+    request,
+    permission: Permission,
+    load: Callable[[], models.Model | None],
+    contexts_for: Callable[[models.Model], Sequence[str]],
+    *,
+    contexts: Sequence[str] | None = None,
+    resource=None,
+    written: bool | None = None,
+) -> models.Model:
+    """
+    The object `load()` returns, if `permission` is allowed on it, in this order:
+
+    1. `authorize_request` (``list_request=False``) in `contexts` (default
+       `SOME_CONTEXT`; a POST or PUT passes the body's contexts and the body as
+       `resource`, as ``IsAuthorized.has_permission`` does). A user without the
+       method anywhere gets 403 before any lookup;
+    2. ``load()``, which raises `ObjectNotFound` for a missing object (a
+       ``None`` result is missing too);
+    3. `check_object_access` in ``contexts_for(obj)``: 403 if the user may read
+       the object, else 404.
+    """
+    authorize_request(
+        request,
+        permission,
+        [SOME_CONTEXT] if contexts is None else contexts,
+        resource,
+        list_request=False,
+        # Contexts given are those a body writes unless said otherwise.
+        written=(contexts is not None) if written is None else written,
+    )
+    obj = load()
+    if obj is None:
+        raise ObjectNotFound()
+    check_object_access(request, permission, obj, contexts_for(obj))
+    return obj
+
+
+def has_contexts(obj) -> bool:
+    """Whether `obj` has RBAC contexts (an ``rbac_context`` or
+    ``rbac_contexts``): a model without them (e.g. a ``User``, #15) is not
+    checked after a create."""
+    return hasattr(obj, "rbac_context") or hasattr(obj, "rbac_contexts")
+
+
+def recheck_saved(
+    request,
+    permission: Permission,
+    obj,
+    contexts: Sequence[str],
+    new_rbac_context: str | None,
+) -> None:
+    """
+    The post-save check of one RBAC permission (``SaveCheck``'s ``recheck``):
+    raise `AccessDenied` unless `permission` is allowed on the saved `obj` in one
+    of `contexts` and, when the save changed its ``rbac_context`` to
+    `new_rbac_context`, also in that context (objects are listed by
+    ``rbac_context``, whatever `contexts` says).
+    """
+    if not may_act_on(request, permission, obj, contexts):
+        raise AccessDenied()
+    if new_rbac_context is not None and not may_act_in(
+        request, permission, new_rbac_context, obj
+    ):
+        raise AccessDenied()
+
+
+_CANDIDATE_CHUNK_SIZE = 2000
+"""Rows fetched per chunk when `filter_authorized` evaluates objects one by one;
+required by ``QuerySet.iterator()`` after ``prefetch_related()``."""
+
+
+class AnyOf:
+    """Alternatives, any one of which allowing an object suffices (DRF's
+    ``|``): one entry of a list filter's sequence of ``contexts_for``, each of
+    which must allow an object. Each option is a ``contexts_for``, or a
+    sequence of entries (``contexts_for`` or ``AnyOf``) that must all allow
+    it."""
+
+    def __init__(self, options: Iterable):
+        self.options = list(options)
+
+
+def non_default_contexts_for(contexts_for):
+    """`contexts_for` as the list filters take it: ``None`` for the default
+    contexts (``None`` or :func:`object_contexts` itself, the column or the
+    model's ``rbac_contexts``), else a list of one or more ``contexts_for``,
+    every one of which must allow an object (DRF's ``&``-ed permissions)."""
+    if contexts_for is None or contexts_for is object_contexts:
+        return None
+    if callable(contexts_for) or isinstance(contexts_for, AnyOf):
+        return [contexts_for]
+    return list(contexts_for)
+
+
+def listed_per_object(queryset: QuerySet) -> bool:
+    """Whether `queryset`'s model is listed per object with the default
+    contexts: it has no ``rbac_context`` column, or it defines its own
+    ``rbac_contexts`` (a class attribute such as a property, or an annotation
+    of `queryset`), which :func:`object_contexts` then reads instead of the
+    column, so no query on the column can tell what a detail request shows."""
+    model = queryset.model
+    return (
+        not has_context_column(model)
+        or getattr(model, "rbac_contexts", None) is not None
+        or "rbac_contexts" in getattr(queryset.query, "annotations", {})
+    )
+
+
+def filter_authorized(
+    queryset: QuerySet,
+    policy: RootPolicy,
+    permission: Permission,
+    *,
+    request=None,
+    contexts_for: Callable[[models.Model], Sequence[str]]
+    | Sequence[Callable[[models.Model], Sequence[str]]]
+    | None = None,
+) -> QuerySet:
+    """
+    `queryset` restricted to the objects `policy` may grant `permission` on (#5):
+    those in the contexts that grant it outright, and those in a context that may
+    grant it by a condition for which the condition holds, evaluated per object
+    with the object as the resource (as object checks do). It stays one queryset,
+    so pagination and ``count()`` see only the authorized objects.
+
+    With the default contexts (`contexts_for` ``None`` or
+    :func:`object_contexts`) a model with an ``rbac_context`` column and no
+    ``rbac_contexts`` of its own is filtered by the column in SQL. Any other
+    (a custom `contexts_for`, the same an object check uses, or several, each
+    of which must allow an object; a model :func:`listed_per_object`) is
+    filtered per object (:func:`_filter_per_object`), so that a list shows
+    what a detail request shows.
+
+    At most ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]`` objects are checked
+    one by one (:func:`scoped_rbac.conf.conditional_list_max_rows`): with more
+    it raises `ConditionalListTooLarge`. Filtered in SQL, only the candidates of
+    a conditional grant count (those granted outright do not); filtered per
+    object, every object examined does, unless the user is a superuser (whose
+    list is not filtered). Such large lists need an ``rbac_context`` column and
+    the default contexts.
+    """
+    scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
+    contexts_fors = non_default_contexts_for(contexts_for)
+    per_object = contexts_fors is not None or listed_per_object(queryset)
+    if scope.unrestricted and (not per_object or _is_superuser(request)):
+        return exclude_reserved(queryset)
+    if not (
+        scope.unrestricted
+        or scope.outright
+        or scope.conditional
+        or scope.conditional_anywhere
+    ):
+        return queryset.none()
+    if per_object:
+        return _filter_per_object(
+            exclude_reserved(queryset),
+            policy,
+            permission,
+            request,
+            contexts_fors or [object_contexts],
+            scope,
+        )
+    # Objects stored in a reserved context are never listed.
+    queryset = exclude_reserved(queryset)
+    allowed_pks = []
+    if scope.conditional or scope.conditional_anywhere:
+        candidates = queryset
+        if not scope.conditional_anywhere:
+            candidates = candidates.filter(rbac_context__in=scope.conditional)
+        candidates = candidates.exclude(rbac_context__in=scope.outright)
+        max_rows = conditional_list_max_rows()
+        # One more than the limit tells a list over it, without reading the rest.
+        bounded = candidates[: max_rows + 1]
+        for count, obj in enumerate(
+            bounded.iterator(chunk_size=_CANDIDATE_CHUNK_SIZE), start=1
+        ):
+            if count > max_rows:
+                raise ConditionalListTooLarge()
+            resource = cel_resource(request, obj)
+            if policy.should_allow(permission, obj.rbac_context, resource):
+                allowed_pks.append(obj.pk)
+    if not scope.outright and not allowed_pks:
+        return queryset.none()
+    return queryset.filter(Q(rbac_context__in=scope.outright) | Q(pk__in=allowed_pks))
+
+
+def _is_superuser(request) -> bool:
+    user = request_user(request)
+    return bool(user is not None and user.is_superuser)
+
+
+def _filter_per_object(queryset, policy, permission, request, contexts_fors, scope):
+    """
+    `queryset` restricted to the objects `permission` is allowed on, for each
+    of `contexts_fors` (or, for an `AnyOf`, for any one of its), in any one of
+    the usable contexts it gives
+    (:func:`usable_contexts`): an object with none is not listed, as its
+    detail is a 404. Every object examined counts against
+    ``CONDITIONAL_LIST_MAX_ROWS`` (`ConditionalListTooLarge` past it); one in
+    a context granting it outright is kept without evaluation, the others
+    evaluated with the object as the resource of their conditions. Each
+    ``contexts_for`` is called once per object: a ``get_queryset`` should
+    prefetch the relations it reads.
+    """
+
+    def allowed(obj, contexts, resource):
+        contexts = usable_contexts(contexts)
+        if not contexts:
+            return False
+        if scope.unrestricted or any(c in scope.outright for c in contexts):
+            return True
+        conditional = [
+            c for c in contexts if scope.conditional_anywhere or c in scope.conditional
+        ]
+        if not conditional:
+            return False
+        if not resource:
+            resource.append(cel_resource(request, obj))
+        return any(policy.should_allow(permission, c, resource[0]) for c in conditional)
+
+    max_rows = conditional_list_max_rows()
+    allowed_pks = []
+    # One more than the limit tells a list over it, without reading the rest.
+    bounded = queryset[: max_rows + 1]
+    for count, obj in enumerate(
+        bounded.iterator(chunk_size=_CANDIDATE_CHUNK_SIZE), start=1
+    ):
+        if count > max_rows:
+            raise ConditionalListTooLarge()
+        resource = []  # the object's CEL resource, built once if needed
+
+        def allows(contexts_for, obj=obj, resource=resource):
+            if isinstance(contexts_for, AnyOf):
+                return any(
+                    all(map(allows, option))
+                    if isinstance(option, (list, tuple))
+                    else allows(option)
+                    for option in contexts_for.options
+                )
+            return allowed(obj, contexts_for(obj), resource)
+
+        if all(map(allows, contexts_fors)):
+            allowed_pks.append(obj.pk)
+    return queryset.filter(pk__in=allowed_pks)
+
+
+def scope_by_context(
+    queryset: QuerySet,
+    policy: RootPolicy,
+    permission: Permission,
+    *,
+    per_object: bool = False,
+) -> QuerySet:
+    """
+    `queryset` restricted, by context only, to the objects `policy` may grant
+    `permission` on: for a request for one object, whose condition (if any) is then
+    decided by the object check, so no condition is evaluated per row. With
+    `per_object` (a custom ``contexts_for``) or a model
+    :func:`listed_per_object`, it is not narrowed by context: the object check
+    decides. Objects
+    stored in a reserved context (`SOME_CONTEXT`, any ``__``-prefixed one, ``*``)
+    are always excluded. With a grant or a condition that applies in every
+    context nothing else is; otherwise only the contexts that grant `permission`
+    outright or may grant it by a condition are kept (none if there are none).
+    """
+    if per_object or listed_per_object(queryset):
+        # Without a column, or with a custom contexts_for, the lookup is not
+        # narrowed by context: the object check decides that one object in its
+        # contexts (contexts_for). Reserved column rows stay missing.
+        return exclude_reserved(queryset)
+    scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
+    if scope.unrestricted or scope.conditional_anywhere:
+        return exclude_reserved(queryset)
+    contexts = {
+        c for c in scope.outright | scope.conditional if not is_reserved_context(c)
+    }
+    if not contexts:
+        return queryset.none()
+    return queryset.filter(rbac_context__in=contexts)
+
+
+def has_context_column(model) -> bool:
+    """Whether `model` stores its context in a concrete ``rbac_context`` field
+    (a column, which querysets can filter on); a model with only
+    ``rbac_contexts`` (e.g. from relations) is scoped per object."""
+    return _context_column(model) is not None
+
+
+def _context_column(model):
+    """`model`'s (or an instance's) ``rbac_context`` field if it is concrete (a
+    column), else ``None`` (none, or e.g. a relation of that name)."""
+    try:
+        field = model._meta.get_field("rbac_context")
+    except FieldDoesNotExist:
+        return None
+    return field if getattr(field, "concrete", False) else None
+
+
+def stored_in_reserved_context(obj) -> bool:
+    """Whether `obj`'s ``rbac_context`` column is a reserved context, normalised
+    (:func:`is_reserved_context`): such an object, which only a write that
+    bypassed both front ends can store, is missing (404) to every detail
+    request, for every method. No query: the fetched object's column."""
+    return is_reserved_context(getattr(obj, "rbac_context", None))
+
+
+def exclude_reserved(queryset: QuerySet) -> QuerySet:
+    """
+    `queryset` without the objects stored in a reserved context, as a filter of
+    its own query (no query of its own): an ``rbac_context`` starting with
+    ``__`` or equal to ``"*"``. A context reserved only once normalised (see
+    :func:`is_reserved_context`, e.g. ``"\\u200b__x"`` or ``"\\uff0a"``) is not
+    matched here: both front ends refuse to write one (before and after the
+    save), so it is stored only by writes that bypass them (the ORM, the admin,
+    fixtures).
+    """
+    if not has_context_column(queryset.model):
+        # Contexts not stored in a column (e.g. from relations) cannot be
+        # filtered here; writes into reserved contexts are refused anyway.
+        return queryset
+    return queryset.exclude(rbac_context__startswith=RESERVED_CONTEXT_PREFIX).exclude(
+        rbac_context=_ANY_CONTEXT
+    )
+
+
+def written_contexts(
+    instance,
+    extra_contexts_for: Iterable[Callable[[models.Model], Iterable[str]]] = (),
+) -> list[str]:
+    """The rbac contexts `instance` is stored in, whichever it has (annotations
+    included): its ``rbac_context`` and its ``rbac_contexts``, plus those each
+    of `extra_contexts_for` gives (a front end's custom ``contexts_for``)."""
+    contexts = []
+    if hasattr(instance, "rbac_context"):
+        value = instance.rbac_context
+        contexts.extend(value if isinstance(value, (list, tuple)) else [value])
+    contexts.extend(as_contexts(getattr(instance, "rbac_contexts", None)) or ())
+    for contexts_for in extra_contexts_for:
+        contexts.extend(as_contexts(contexts_for(instance)) or ())
+    return contexts
+
+
+def check_not_reserved(contexts: Iterable[str]) -> None:
+    """Raise `ReservedContext` if any of `contexts` is reserved
+    (:func:`is_reserved_context`)."""
+    if any(is_reserved_context(c) for c in contexts):
+        raise ReservedContext()
+
+
+def persisted_copy(
+    instance: models.Model, db: str, queryset: QuerySet | None = None
+) -> models.Model:
+    """
+    Read the saved `instance`'s row from `db` once, through `queryset` (if it
+    is of `instance`'s model), so annotations are present, else (or if it left
+    the queryset) the base manager; refresh `instance` from it (for the
+    response) and return it (for the checks). ``ImproperlyConfigured`` if
+    `instance` was saved to another database than `db` (the save could not be
+    checked or rolled back).
+    """
+    if instance._state.db != db:
+        raise ImproperlyConfigured(
+            f"{type(instance).__name__} was saved to database "
+            f"{instance._state.db!r}, but its write database is {db!r}; the save "
+            "cannot be checked or rolled back."
+        )
+    model = type(instance)
+    fresh = None
+    if queryset is not None and queryset.model is model:
+        fresh = queryset.using(db).filter(pk=instance.pk).first()
+    if fresh is None:
+        fresh = model._base_manager.using(db).get(pk=instance.pk)
+    _refresh_from(instance, fresh)
+    return fresh
+
+
+def _refresh_from(instance: models.Model, fresh: models.Model) -> None:
+    """`instance` refreshed from `fresh`, a copy of its row just read (as
+    ``refresh_from_db`` would, without a query of its own): its concrete
+    fields' values, and no cached relation or prefetch that may be stale."""
+    for field in instance._meta.concrete_fields:
+        setattr(instance, field.attname, getattr(fresh, field.attname))
+    instance._state.fields_cache.clear()
+    instance.__dict__.pop("_prefetched_objects_cache", None)
+    instance._state.adding = False
+    instance._state.db = fresh._state.db
+
+
+class SaveCheck:
+    """
+    The save/re-check sequence shared by the front ends: save in a transaction on
+    the write database, check the persisted copy, and roll back by raising.
+    """
+
+    def __init__(
+        self,
+        request,
+        *,
+        written_contexts: Callable[[models.Model], Iterable[str]],
+        recheck: Callable[[models.Model, str | None], None],
+        queryset: QuerySet | None = None,
+        persisted: Callable[[models.Model, str], models.Model] | None = None,
+        check_reserved: Callable[[models.Model], None] | None = None,
+    ):
+        self.request = request
+        self.written_contexts = written_contexts
+        self.recheck = recheck
+        self.queryset = queryset
+        # Hooks for front ends: how the saved copy is read, and how a reserved
+        # context is rejected. Defaults: `self.persisted` / `ReservedContext`.
+        self._persisted = persisted or self.persisted
+        self._check_reserved = check_reserved or self.check_not_reserved_context
+        # Build (and cache) the request's policy before any save. Not redundant:
+        # with e.g. `X | IsAuthorized`, DRF's OR short-circuits at X before the
+        # save (and ninja's save_checked may run without an earlier check), so
+        # the first policy_for call would otherwise be the post-save check's,
+        # and it would see grants the write itself made (a RoleAssignment the
+        # user creates for themself, or their own one moved to another context).
+        policy_for(request)
+
+    def check_not_reserved_context(self, instance):
+        check_not_reserved(self.written_contexts(instance))
+
+    def create(self, save: Callable[[], Any], *, db: str) -> Any:
+        """
+        Run `save`, which must return what it created: the saved instance, or
+        a non-empty list, tuple or ``QuerySet`` of them (``many=True``).
+        Anything else (``None``, e.g. ``save=obj.save``; an empty result; a
+        str, bytes, mapping, iterator or other type; an item that is not a
+        saved instance) cannot be checked: the save is rolled back and
+        ``TypeError`` raised. Returns what was checked: each created object as
+        read back after the save (through the queryset, annotations included),
+        the instance, or a list of them.
+        """
+        with transaction.atomic(using=db):
+            result = save()
+            if isinstance(result, models.Model):
+                created = [result]
+            elif isinstance(result, (list, tuple, QuerySet)):
+                created = list(result)
+            else:
+                created = []
+            if not created or not all(map(is_saved_instance, created)):
+                raise TypeError(
+                    "A create's save must return the created instance (or, for "
+                    "many, a non-empty list, tuple or QuerySet of them), not "
+                    f"{result!r}: what it saved cannot be checked (save_checked "
+                    "/ SaveCheck.create)."
+                )
+            checked = []
+            for instance in created:
+                persisted = self._persisted(instance, db)
+                checked.append(persisted)
+                # The same order as an update's: a reserved context (400)
+                # first, then the post-save permission check (403).
+                self._check_reserved(persisted)
+                if has_contexts(persisted):
+                    # As an update's: the object as saved, in any one of
+                    # the contexts it ends up in (contexts_for), and in its
+                    # rbac_context column (written by the create, as by an
+                    # update that moves it), which objects are listed by.
+                    column = getattr(persisted, "rbac_context", None)
+                    self.recheck(persisted, column)
+        return checked[0] if isinstance(result, models.Model) else checked
+
+    def update(
+        self,
+        instance: models.Model,
+        save: Callable[[], models.Model | None],
+        *,
+        db: str,
+    ) -> models.Model:
+        """
+        Run `save` (which saves `instance` and returns the saved instance, or
+        ``None`` for `instance` itself, e.g. ``instance.save``) and check the
+        persisted copy. A move of the ``rbac_context`` column is told from the
+        stored row, read on `db` before the save, so a change made to
+        `instance` before this call is checked as a move too.
+        """
+        pk_before = instance.pk
+        with transaction.atomic(using=db):
+            column_before = _stored_column(instance, db)
+            saved = save()
+            if saved is None:
+                saved = instance
+            if saved.pk != pk_before:
+                raise PrimaryKeyChanged()
+            persisted = self._persisted(saved, db)
+            column_after = getattr(persisted, "rbac_context", _NO_RBAC_CONTEXT)
+            moved_column = column_after is not _NO_RBAC_CONTEXT and (
+                column_before is _NO_RBAC_CONTEXT or column_after != column_before
+            )
+            self._check_reserved(persisted)
+            self.recheck(persisted, column_after if moved_column else None)
+        return persisted
+
+    def persisted(self, instance: models.Model, db: str) -> models.Model:
+        """:func:`persisted_copy` of `instance` through `queryset`."""
+        return persisted_copy(instance, db, self.queryset)

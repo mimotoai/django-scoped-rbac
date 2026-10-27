@@ -32,7 +32,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from scoped_rbac import permissions, policy
+from scoped_rbac import access, models, permissions, policy
 from scoped_rbac.models import Role
 from scoped_rbac.permissions import build_policy, policy_for, sum_policies
 from scoped_rbac.policy import (
@@ -718,22 +718,24 @@ def untraced():
         sys.settrace(previous)
 
 
-def cpu_seconds(function, limit=None):
-    """The least CPU time of three runs of `function`, untraced and without
-    garbage collection; ``TimeoutError`` if a run takes more than `limit`
-    seconds of CPU time (so that a slow or shared machine does not fail it)."""
+def cpu_seconds(function, limit=None, *, runs=3, repeat=1):
+    """The least CPU time of `runs` runs of `function`, per call, each run
+    calling it `repeat` times, untraced and without garbage collection;
+    ``TimeoutError`` if a run takes more than `limit` seconds of CPU time (so
+    that a slow or shared machine does not fail it)."""
     collecting = gc.isenabled()
     gc.disable()
     try:
         best = float("inf")
-        for _ in range(3):
+        for _ in range(runs):
             with (
                 untraced(),
                 deadline(limit, cpu=True) if limit else contextlib.nullcontext(),
             ):
                 start = time.process_time()
-                function()
-                best = min(best, time.process_time() - start)
+                for _ in range(repeat):
+                    function()
+                best = min(best, (time.process_time() - start) / repeat)
         return best
     finally:
         if collecting:
@@ -830,10 +832,17 @@ def test_the_wide_cases_keep_every_item(case):
 def test_time_is_linear_including_copies_in_c(case):
     """Sees the quadratic copies done in C that the bytecode count cannot: 8 times
     the items take about 8 times as long when linear and 64 times when quadratic.
-    Runs have deadlines, so that a quadratic regression fails fast."""
+    Runs have deadlines, so that a quadratic regression fails fast.
+
+    The small size is timed over 8 calls per run (as much work as one large
+    call when linear) and both over 5 runs, the least kept: a single small call
+    can take well under a millisecond, too close to the timer's and the
+    machine's noise (a CI run measured 0.5 ms against 10.9 ms, linear)."""
     # Each run takes well under a second when linear.
-    small = cpu_seconds(TIMED[case](5_000), limit=5)
-    large = cpu_seconds(TIMED[case](40_000), limit=min(1.5 * BOUND * small + 1, 10))
+    small = cpu_seconds(TIMED[case](5_000), limit=5, runs=5, repeat=8)
+    large = cpu_seconds(
+        TIMED[case](40_000), limit=min(1.5 * BOUND * small + 1, 10), runs=5
+    )
 
     assert large <= BOUND * small, (small, large)
 
@@ -867,7 +876,7 @@ def test_a_deep_and_wide_role_fails_fast_in_policy_for(user, monkeypatch, rf):
                 return self
 
         monkeypatch.setattr(
-            permissions,
+            access,
             "RoleAssignment",
             SimpleNamespace(
                 objects=SimpleNamespace(filter=lambda **kw: Assignments(assignments))
@@ -877,8 +886,13 @@ def test_a_deep_and_wide_role_fails_fast_in_policy_for(user, monkeypatch, rf):
         request.user = user
 
         def build():
-            with deadline(30), pytest.raises(ValueError, match="more than 64 levels"):
-                policy_for(request)
+            # The role is too deep to be a policy: it grants nothing (logged),
+            # rather than failing the request. Checked afresh each time (the
+            # checked definitions are cached across requests).
+            models.clear_checked_policies()
+            with deadline(30):
+                built = policy_for(request)
+            assert not built.should_allow(Permission("http.GET", "app.Thing"), "c1")
 
         return bytecodes(build)
 

@@ -3,6 +3,9 @@
 Django / DRF app for role-based access control where roles are assigned *within* an
 access-control context (e.g. "editor in project A"), with optional CEL conditions on
 permissions. Import package: `scoped_rbac` (in `src/`). Python ≥3.11, Django 5.2 LTS.
+Serves Semantic HTTP 0.1 (via scrudful 0.8) from two front ends, DRF (`[drf]` extra)
+and django-ninja (`[ninja]` extra), with identical answers; design in
+`docs/superpowers/specs/2026-10-25-semantic-http-drf-ninja-design.md`.
 
 ## Commands
 
@@ -13,6 +16,8 @@ uv run pytest --no-cov "tests/test_rest.py::test_put_permissions"
 uv run ruff check && uv run ruff format --check
 uv run --group docs make -C docs html     # docs → build/sphinx/html
 uv lock                                   # after any pyproject.toml dependency change
+SCOPED_RBAC_BUILD_TESTS=1 uv run pytest --no-cov tests/test_semantic.py -k wheel  # real `uv build`
+cd examples && uv run python manage.py check   # example project mounts both front ends
 ```
 
 Project skills: `run-tests`, `build-docs`, `release` (in `.claude/skills/`).
@@ -30,15 +35,53 @@ A PostToolUse hook ruff-formats Python files after each edit.
   `/policy` wire format (see `docs/policies.rst`, `tests/conformance/`).
   `PolicySet` / `PolicyDict` / `ExpressionList` / `CompoundPolicy` are deprecated
   functions returning nodes.
+- `access.py` — framework-neutral authorization core (no web framework imports):
+  `policy_for`, the `AccessError` family, `authorize_request`/`authorized_list`/
+  `authorized_object`, `SaveCheck`, `scope_by_context`, `body_contexts`. Both
+  front ends call it, in the same order of checks. Writes: the request check is
+  in the written column, `rbac_context` (each value of a repeated one), unless a
+  `contexts_from` names more (any one then); after the save, a create or an
+  update needs any one of the object's
+  `contexts_for` (multi-context: any one suffices, by owner decision,
+  docs/policies.rst; an update also its new `rbac_context`; objects without
+  contexts, e.g. User, skipped); conditions then read the saved object
+  (`cel_resource`). Hidden == missing: an unreadable object is 404 for every
+  method and user (anonymous included); readable-but-not-permitted is 403 (401 for
+  anonymous).
+- `bodies.py` — JSON request bodies read alike by both front ends (DRF's decoding,
+  and refusing a body `json.loads` of its bytes reads otherwise); used by ninja's
+  `request_json`/`request_content` and DRF's `rest.RbacJSONParser`.
+- `problems.py` — RFC 9457 problem details and canonical validation codes shared by
+  both front ends. `SCOPED_RBAC["UNIFORM_ERRORS"]` opts out per front end (DRF reads
+  it per request; ninja at `install_error_handlers`/`crud_router` build time).
+- `iris.py` (user/role IRIs, `USER_IRI`/`USER_FROM_IRI`), `semantic.py` (registry of
+  JSON Schemas / JSON-LD contexts by resource-type IRI; data in `semantic_data/`),
+  `semantic_urls.py` (plain Django views serving them; must be included once).
+- `checks.py` — `scoped_rbac.E001` (resource served by both front ends needs an
+  explicit schema) and `E002` (`semantic_urls` not in the URLconf).
+- `ninja/` — `blocks.py` (`rbac_load`, `authorized_list`, `list_check`/`checked_list`
+  (a list's `scrudful_list(**list_check(...))`: `before` is the check, before the
+  throttles; `after_throttles` the filter and its cap, after them), `item_check`
+  (`before` of `@scrudful`/`@scrudful_create`: the check `rbac_load` shares),
+  `save_checked`, `install_error_handlers`, `resolve_user`/`NINJA_USER`), `crud.py`
+  (`crud_router`),
+  `schemas.py` and `api.py` (scoped-rbac's own endpoints). Call
+  `install_error_handlers` before the API's routers are bound; it also sets
+  `api.parser` to `RbacBodyParser` (typed bodies read what was authorized) and
+  refuses an API with a parser of its own. A session user's
+  unsafe requests are CSRF-checked unless a `NINJA_USER` hook returns the session
+  user (don't).
 - `permissions.py` — `policy_for(request)` builds a user's `RootPolicy` from the
   settings defaults plus their `RoleAssignment`s; `IsAuthorized` is the DRF
   permission class. Every grant is also added under `SOME_CONTEXT` so "allowed in
   any context" checks (list/create) work. The policy is cached per request, so
   checks made after a save use the grants from before it.
-- `rest.py` — `AccessControlledModelViewSet.perform_update` saves in a transaction
-  on the write DB, then re-checks a fresh copy with the `IsAuthorized` permissions
-  only (`get_post_save_permissions`) and rolls back on denial; creates/updates into
-  a `__`-prefixed context are rejected. Overrides must call `super()`.
+- `rest.py` — `AccessControlledModelViewSet` is `scrudful_viewset`-decorated per
+  subclass (`scrudful_meta`), JSON-only (`parser_classes = [RbacJSONParser]`, 415
+  otherwise), lists use `RbacPagination`. `perform_update` saves in a transaction on
+  the write DB, then re-checks a fresh copy with the `IsAuthorized` permissions only
+  (`get_post_save_permissions`) and rolls back on denial; creates/updates into a
+  `__`-prefixed context are rejected. Overrides must call `super()`.
 - `filters.py` — `RbacFilter` restricts querysets to `rbac_context__in` the user's
   contexts.
 - `conf.py` — lazy resolution of the `SCOPED_RBAC` setting (dict, dotted path,

@@ -16,19 +16,43 @@ Including another URLconf
 
 from django.contrib import admin
 from django.urls import include, path, re_path
-from rest_framework.routers import DefaultRouter
+from ninja import NinjaAPI
+from rest_framework.permissions import AllowAny
 from rest_framework.schemas import get_schema_view
+from scrudful.ninja import ScrudfulRouter
 
+import scoped_rbac.ninja.api
 import scoped_rbac.urls
+from scoped_rbac.ninja import install_error_handlers
 
-router = DefaultRouter()
+router = scoped_rbac.urls.OpenRouter()
 router.registry.extend(scoped_rbac.urls.router.registry)
-schema_view = get_schema_view("Example Django Scoped RBAC API")
+# Non-RBAC DRF views need an explicit permission class, as IsAuthorized (the
+# default) denies a view that cannot be authorized.
+schema_view = get_schema_view(
+    "Example Django Scoped RBAC API", permission_classes=[AllowAny]
+)
+
+# The same endpoints for django-ninja, with the same responses. Mounted with
+# DRF's, so both front ends serve rbac.Role and rbac.RoleAssignment, whose
+# schemas scoped-rbac ships.
+ninja_api = NinjaAPI(
+    title="Example Django Scoped RBAC API (ninja)",
+    urls_namespace="ninja",
+    default_router=ScrudfulRouter(),
+    docs_url=None,
+)
+ninja_api.add_router("scoped-rbac/", scoped_rbac.ninja.api.router())
+# Before the API's urls are read.
+install_error_handlers(ninja_api)
 
 urlpatterns = [
     path("admin/", admin.site.urls),
     re_path(r"^api/", include(router.urls), name="api"),
+    # The schemas and JSON-LD contexts the responses' Links point to.
+    path("api/semantic/", include("scoped_rbac.semantic_urls")),
     re_path(r"^api/schemas", schema_view, name="api-schema"),
+    path("ninja/", ninja_api.urls),
     re_path(
         r"^api/rest-framework/auth",
         include("rest_framework.urls", namespace="rest_framework"),

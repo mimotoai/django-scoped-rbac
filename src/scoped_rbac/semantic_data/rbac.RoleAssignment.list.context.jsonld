@@ -1,0 +1,40 @@
+{
+  "@context": {
+    "@version": 1.1,
+    "count": "{VOCAB}count",
+    "page_count": "{VOCAB}page_count",
+    "first": {
+      "@id": "{VOCAB}first",
+      "@type": "@id"
+    },
+    "previous": {
+      "@id": "{VOCAB}previous",
+      "@type": "@id"
+    },
+    "next": {
+      "@id": "{VOCAB}next",
+      "@type": "@id"
+    },
+    "last": {
+      "@id": "{VOCAB}last",
+      "@type": "@id"
+    },
+    "href": {
+      "@id": "{VOCAB}href",
+      "@type": "@id"
+    },
+    "etag": "{VOCAB}etag",
+    "last_modified": "{VOCAB}last_modified",
+    "link": "{VOCAB}link",
+    "content": {
+      "@id": "{VOCAB}content",
+      "@container": "@list",
+      "@context": {
+        "content": {
+          "@id": "{VOCAB}content",
+          "@context": "rbac.RoleAssignment.jsonld"
+        }
+      }
+    }
+  }
+}

@@ -1,13 +1,15 @@
 """Shared helpers for the update-authorization tests (GitLab issue #1)."""
 
+import json
+
 from django.db import router
 from django.test import override_settings
 from django.utils.http import http_date, quote_etag
 from django.utils.timezone import now
 from rest_framework.permissions import BasePermission
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
-from scrudful import __version__ as scrudful_version
 
+from scoped_rbac import access
 from scoped_rbac.models import Role, RoleAssignment
 from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.rest import AccessControlledModelViewSet
@@ -101,7 +103,8 @@ def role_link(role):
 
 
 def user_link(user):
-    return f"http://testserver/api/users/{user.pk}/"
+    """The default user IRI (``SCOPED_RBAC["USER_IRI"]``)."""
+    return f"urn:scoped-rbac:user:{user.pk}"
 
 
 # Requests
@@ -121,34 +124,46 @@ VIEW_ACTIONS = {
 }
 
 
-def call_view(viewset, user, method, data=None, pk=None):
-    """Call `viewset`'s action for `method` directly (no URL routing) as `user`."""
-    request = getattr(APIRequestFactory(), method)("/", data, format="json")
+def call_view(viewset, user, method, data=None, pk=None, headers=None):
+    """Call `viewset`'s action for `method` directly (no URL routing) as `user`,
+    with `headers` (WSGI names, e.g. those of `scrudful_preconditions`)."""
+    request = getattr(APIRequestFactory(), method)(
+        "/", data, format="json", **(headers or {})
+    )
     force_authenticate(request, user=user)
     view = viewset.as_view({method: VIEW_ACTIONS[method]})
     kwargs = {} if pk is None else {"pk": str(pk)}
     return view(request, **kwargs).render()
 
 
-def scrudful_preconditions(role):
+def scrudful_preconditions(obj):
+    # Under scrudful 0.6 the ETag is exactly `obj.etag` (no version suffix). `save`
+    # renews `etag` and `modified_at`, so `obj` must be the instance last saved.
     return {
-        "HTTP_IF_MATCH": quote_etag(role.etag + scrudful_version),
-        "HTTP_IF_UNMODIFIED_SINCE": http_date(role.modified_at.timestamp()),
+        "HTTP_IF_MATCH": quote_etag(obj.etag),
+        "HTTP_IF_UNMODIFIED_SINCE": http_date(obj.modified_at.timestamp()),
     }
 
 
 # Assertions
 
 
+def problem_body(response):
+    """The problem details body of a (rendered) error response."""
+    assert response["Content-Type"] == "application/problem+json", response.content
+    return json.loads(response.content)
+
+
 def assert_permission_denied(response):
     assert response.status_code == 403, response.content
-    assert response.data["detail"] == PERMISSION_DENIED
-    assert response.data["detail"].code == "permission_denied"
+    body = problem_body(response)
+    assert body["detail"] == PERMISSION_DENIED
+    assert body["code"] == "permission_denied"
 
 
 def assert_reserved_context_rejected(response):
     assert response.status_code == 400, response.content
-    assert [error.code for error in response.data] == ["reserved_rbac_context"]
+    assert problem_body(response)["code"] == "reserved_rbac_context"
 
 
 # Permissions and views
@@ -177,7 +192,7 @@ class ProjectIsAuthorized(IsAuthorized):
         return [obj.project]
 
     def contexts_from(self, view, content):
-        return [content.get("project", "")]
+        return access.contexts_of_each(lambda item: [item.get("project", "")])(content)
 
 
 class ProjectViewSet(AccessControlledModelViewSet):

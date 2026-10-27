@@ -1,114 +1,116 @@
+try:
+    import rest_framework  # noqa: F401
+except ImportError as exc:
+    raise ImportError(
+        "scoped_rbac.permissions needs Django REST framework: "
+        "pip install 'django-scoped-rbac[drf]'"
+    ) from exc
+
+import logging
+
 from rest_framework import permissions
+from rest_framework.exceptions import (
+    APIException,
+    NotAuthenticated,
+    NotFound,
+    PermissionDenied,
+    ValidationError,
+)
+from rest_framework.request import Request
 
-from . import policy
-from .conf import policy_for_authenticated, policy_for_staff, policy_for_unauthenticated
-from .models import RoleAssignment
-from .rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
+from . import access, policy, problems
+from .access import (  # noqa: F401  (re-exported)
+    ALLOWED,
+    NOT_ALLOWED,
+    build_policy,
+    policy_for,
+    sum_policies,
+)
+from .rbac_contexts import SOME_CONTEXT
 
-NOT_ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_FALSE)
-ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_TRUE)
-
-
-def _default_policies(default_policy):
-    """The policies a settings default adds: itself, and the grants under each of
-    its contexts (including "*", any context) in `SOME_CONTEXT`, as 0.9.2 did. A
-    top-level condition or allow-all is not copied: it already applies there."""
-    yield default_policy
-    for p in policy.as_node(default_policy).children.values():
-        yield policy.PolicyNode(children={SOME_CONTEXT: p})
-
-
-def _assignment_policies(role_policy, context):
-    """The policies a role assignment adds: the role's in its context and in
-    `SOME_CONTEXT`."""
-    yield policy.PolicyNode(children={context: role_policy})
-    yield policy.PolicyNode(children={SOME_CONTEXT: role_policy})
+logger = logging.getLogger("scoped_rbac")
 
 
-def sum_policies(total_policy, additional_policy):
-    """Add the `additional_policy` to the `total_policy` and also cache the permissions
-    granted by `additional_policy` as also granted in `SOME_CONTEXT`.
-    """
-    total_policy.add_policies(_default_policies(additional_policy))
+class AccessAPIError(APIException):
+    """An :class:`~scoped_rbac.access.AccessError` as a DRF exception: its status
+    (:func:`scoped_rbac.problems.from_access_error`), code and message, which the
+    DRF exception handler answers as the ninja front end does (also with
+    uniform errors off: ``{"detail": ...}``)."""
+
+    def __init__(self, exc: access.AccessError):
+        self.status_code, _ = problems.from_access_error(exc)
+        super().__init__(exc.message, code=exc.code)
 
 
-def build_policy(defaults, assignments):
-    """The `RootPolicy` of settings `defaults` (as :func:`sum_policies` adds them)
-    and role `assignments` ((role policy, context) pairs, each also granted in
-    `SOME_CONTEXT`), merged in that order in one pass."""
-    policies = []
-    for default_policy in defaults:
-        policies.extend(_default_policies(default_policy))
-    for role_policy, context in assignments:
-        policies.extend(_assignment_policies(role_policy, context))
-    return policy.RootPolicy().add_policies(policies)
+def drf_error(exc, request=None):
+    """The DRF exception equivalent to the access core's `exc`, same code: as
+    the ninja front end answers it. An ``AccessDenied`` of an unauthenticated
+    `request` (a DRF ``Request``) is ``NotAuthenticated``, as DRF's
+    ``permission_denied`` decides it."""
+    if isinstance(exc, (access.ReservedContext, access.PrimaryKeyChanged)):
+        return ValidationError(exc.message, code=exc.code)
+    if isinstance(exc, access.ObjectNotFound):
+        return NotFound(exc.message, code=exc.code)
+    if isinstance(exc, access.AccessDenied):
+        if (
+            isinstance(request, Request)
+            and request.authenticators
+            and not request.successful_authenticator
+        ):
+            return NotAuthenticated()
+        return PermissionDenied(exc.message, code=exc.code)
+    return AccessAPIError(exc)
 
 
-_POLICY_CACHE_ATTR = "_scoped_rbac_policy"
+def custom_contexts_for(permission):
+    """`permission`'s ``contexts_for`` if its class overrides
+    ``IsAuthorized.contexts_for`` (the explicit signal of contexts other than
+    the object's own: an override, even one returning ``super()``'s, opts
+    into per-object listing), else ``None``. ``access.object_contexts``
+    itself is the default."""
+    method = getattr(type(permission), "contexts_for", None)
+    if method in (None, IsAuthorized.contexts_for, access.object_contexts):
+        return None
+    return permission.contexts_for
 
 
-def policy_for(request):
-    """
-    Return the effective `RootPolicy` for `request.user`.
-
-    It is computed once per request and cached on the request, so every check made
-    while handling a request uses the grants the user had when it was first
-    computed. In particular, the checks `AccessControlledModelViewSet` makes after
-    saving an update are not affected by changes the update itself made to the
-    user's `RoleAssignment`s.
-    """
-    cached = getattr(request, _POLICY_CACHE_ATTR, None)
-    if cached is not None and cached[0] is request.user:
-        return cached[1]
-    effective_policy = _build_policy_for(request)
-    try:
-        setattr(request, _POLICY_CACHE_ATTR, (request.user, effective_policy))
-    except AttributeError:
-        pass
-    return effective_policy
-
-
-def _build_policy_for(request):
-    if request.user.is_superuser:
-        return ALLOWED
-    if request.user is None or request.user.is_anonymous:
-        return build_policy([policy_for_unauthenticated()], [])
-    defaults = [policy_for_authenticated()]
-    if request.user.is_staff:
-        defaults.append(policy_for_staff())
-    # In role order (then assignment order), not the database's unspecified one:
-    # so the same roles reach each context in the same order, and are merged once.
-    role_assignments = (
-        RoleAssignment.objects.filter(user=request.user)
-        .order_by("role_id", "pk")
-        .prefetch_related("role")
+def view_permission(request, view) -> policy.Permission:
+    """The request's action on the view's resource type
+    (``view.resource_type_iri_for(request)``): every DRF check, request or
+    object, names the type as the view does (as ninja's router's IRI), whatever
+    the object's ``resource_type`` (a model need not have one)."""
+    return policy.Permission(
+        http_action_iri_for(request), view.resource_type_iri_for(request)
     )
-    policy_by_role = dict()
-    assignments = []
-    for role_assignment in role_assignments.all():
-        role = role_assignment.role
-        if role not in policy_by_role:
-            policy_by_role[role] = role.as_policy
-        assignments.append((policy_by_role[role], role_assignment.rbac_context))
-    return build_policy(defaults, assignments)
+
+
+# View classes already reported as lacking ``resource_type_iri_for``; each is logged
+# once. Tests clear it between cases.
+_REPORTED_VIEW_CLASSES: set[type] = set()
 
 
 def http_action_iri_for(request):
-    method = request.method
-    if method == "HEAD":
-        method = "GET"
-    return f"http.{method}"
+    return access.action_iri_for(request.method)
 
 
-def _object_contexts(obj):
+def _deny_unconfigured(request, view) -> bool:
     """
-    Return the rbac contexts of `obj`: its `rbac_contexts` if it defines them (which
-    may be empty, granting nothing), else `[obj.rbac_context]`.
+    A view without ``resource_type_iri_for`` cannot be authorized: log the
+    configuration error (once per view class) and deny.
     """
-    contexts = getattr(obj, "rbac_contexts", None)
-    if contexts is None:
-        return [obj.rbac_context]
-    return list(contexts)
+    view_class = type(view)
+    if view_class not in _REPORTED_VIEW_CLASSES:
+        _REPORTED_VIEW_CLASSES.add(view_class)
+        logger.error(
+            "IsAuthorized denied a request to %s.%s at %s: the view has no "
+            "resource_type_iri_for, so it cannot be authorized. Use "
+            "AccessControlledAPIView or set permission_classes explicitly "
+            "(e.g. [AllowAny]) on the view.",
+            view_class.__module__,
+            view_class.__qualname__,
+            request.path,
+        )
+    return False
 
 
 class IsAuthorized(permissions.BasePermission):
@@ -117,24 +119,41 @@ class IsAuthorized(permissions.BasePermission):
     """
 
     def contexts_for(self, obj):
-        return _object_contexts(obj)
+        return access.object_contexts(obj)
 
     def contexts_from(self, view, content):
-        if hasattr(view.serializer_class, "contexts_from"):
-            return view.serializer_class.contexts_from(content)
-        return [content.get("rbac_context", DEFAULT_CONTEXT)]
+        """The contexts the body `content` writes, or ``None`` when it writes
+        none: the serializer's ``contexts_from`` when it has one, else the
+        written column, ``rbac_context`` (:func:`access.body_contexts`). A
+        model writing several contexts names them in its serializer's
+        ``contexts_from``. `content` is a mapping (``{}`` for a JSON string,
+        number or null), or the list of a list body (e.g. a bulk create),
+        which a serializer's ``contexts_from`` must then handle. The
+        serializer is the view's ``get_serializer_class()`` (when it has one),
+        else its ``serializer_class``."""
+        serializer_class = getattr(view, "serializer_class", None)
+        get_serializer_class = getattr(view, "get_serializer_class", None)
+        if callable(get_serializer_class):
+            try:
+                serializer_class = get_serializer_class()
+            except AssertionError:
+                pass  # GenericAPIView's, without a serializer_class
+
+        if hasattr(serializer_class, "contexts_from"):
+            return serializer_class.contexts_from(content)
+        return access.body_contexts(content)
 
     def has_object_permission(self, request, view, obj):
         """
         Requires that the object is `AccessControlled`.
         """
         if not hasattr(view, "resource_type_iri_for"):
-            return True
-        contexts = self.contexts_for(obj)
+            return _deny_unconfigured(request, view)
+        contexts = access.usable_contexts(self.contexts_for(obj))
         if not contexts:
             # An object with no contexts is granted by no role; only superusers
-            # (whose policy_for allows everything) may act on it.
-            return bool(request.user.is_superuser)
+            # may act on it (access.may_act_on: a None user is anonymous).
+            return access.may_act_on(request, view_permission(request, view), obj, [])
         return any(
             self.has_context_permission(request, view, obj, context)
             for context in contexts
@@ -146,34 +165,73 @@ class IsAuthorized(permissions.BasePermission):
         `context`, with `obj` as the resource for any condition.
         """
         if not hasattr(view, "resource_type_iri_for"):
-            return True
-        return policy_for(request).should_allow(
-            policy.Permission(http_action_iri_for(request), obj.resource_type.iri),
-            context,
-            obj,
-        )
+            return _deny_unconfigured(request, view)
+        return access.may_act_in(request, view_permission(request, view), context, obj)
 
     def has_permission(self, request, view):
         """
-        Requires the view to be an `AccessControlledAPIView`.
+        Requires the view to be an `AccessControlledAPIView`. OPTIONS needs no
+        grant, and a method the view does not serve is left to its 405.
         """
         if not hasattr(view, "resource_type_iri_for"):
+            return _deny_unconfigured(request, view)
+        if request.method == "OPTIONS":
+            # OPTIONS needs no grant: it describes the endpoint, not its objects.
             return True
-        effective_policy = policy_for(request)
+        if request.method not in getattr(view, "allowed_methods", (request.method,)):
+            # Not served: let the view answer 405, as for any user.
+            return True
         if request.method in ("PUT", "POST"):
-            resource = request.data if request.method in ("PUT", "POST") else None
-            rbac_contexts = self.contexts_from(view, resource)
+            # A body that is not an object or a list (a JSON string, number or
+            # null) has no fields: {} to contexts_from, as in ninja. A list is
+            # passed as it is to a serializer's contexts_from (a bulk create);
+            # conditions read {} for it (fail closed). A PUT that writes no
+            # context keeps the object's only on a view that checks where it
+            # lands after the save (rbac_put_keeps_context, set by
+            # AccessControlledModelViewSet): checked as a PATCH there, in ""
+            # anywhere else (fail closed).
+            content = access.contexts_body(request.data)
+            rbac_contexts, resource, written = access.request_contexts(
+                request.method,
+                content,
+                access.call_contexts_from(
+                    lambda body: self.contexts_from(view, body),
+                    content,
+                    where=f"{type(self).__name__}.contexts_from of "
+                    f"{type(view).__name__}",
+                ),
+                put_keeps_context=getattr(view, "rbac_put_keeps_context", False)
+                is True,
+            )
         else:
             resource = None
             rbac_contexts = [SOME_CONTEXT]
-        permission = policy.Permission(
-            http_action_iri_for(request), view.resource_type_iri_for(request)
-        )
-        for context in rbac_contexts:
-            if effective_policy.should_allow(
+            written = False
+        permission = view_permission(request, view)
+        # A GET or HEAD has no resource here, so a grant conditional on the objects'
+        # fields is undetermined. Let it through only to a view whose per-object
+        # checks (list filtering, object permissions) follow and fail closed (#5).
+        try:
+            access.authorize_request(
+                request,
                 permission,
-                context,
+                rbac_contexts,
                 resource,
-            ):
-                return True
-        return False
+                list_request=(
+                    request.method in ("GET", "HEAD")
+                    and self._defers_to_object_checks(request, view)
+                ),
+                written=written,
+            )
+        except access.AccessDenied:
+            return False
+        except access.AccessError as exc:
+            # E.g. a body naming a reserved context (400): a DRF exception, so
+            # that DRF answers it with or without scoped-rbac's handler.
+            raise drf_error(exc, request) from exc
+        return True
+
+    @staticmethod
+    def _defers_to_object_checks(request, view):
+        defers = getattr(view, "defers_to_object_checks", None)
+        return defers is not None and defers(request) is True

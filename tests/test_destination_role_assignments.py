@@ -21,11 +21,13 @@ from .helpers import (
     grant,
     make_role,
     role_link,
+    scrudful_preconditions,
     user_link,
 )
 
 
-@pytest.mark.parametrize("request_format", ["json", "multipart"])
+# JSON only: a multipart body is a 415 (tests/test_ninja_crud.py).
+@pytest.mark.parametrize("request_format", ["json"])
 @pytest.mark.django_db
 def test_patch_moving_role_assignment_to_unauthorized_context_is_forbidden(
     user, ra_patcher_in_a, request_format
@@ -37,6 +39,7 @@ def test_patch_moving_role_assignment_to_unauthorized_context_is_forbidden(
         RA_URL.format(ra_patcher_in_a.pk),
         {"rbac_context": "V", "role": role_link(powerful_role)},
         format=request_format,
+        **scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_permission_denied(response)
@@ -51,7 +54,10 @@ def test_moving_own_assignment_is_checked_against_grants_from_before_the_update(
 ):
     # After the save, this very assignment would grant PATCH in V.
     response = client_for(user).patch(
-        RA_URL.format(ra_patcher_in_a.pk), {"rbac_context": "V"}, format="json"
+        RA_URL.format(ra_patcher_in_a.pk),
+        {"rbac_context": "V"},
+        format="json",
+        **scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_permission_denied(response)
@@ -66,7 +72,10 @@ def test_patch_moving_role_assignment_to_context_with_only_get_is_forbidden(user
     target = assign(user, make_role({"http.GET": [ROLE]}), "A")
 
     response = client_for(user).patch(
-        RA_URL.format(target.pk), {"rbac_context": "V"}, format="json"
+        RA_URL.format(target.pk),
+        {"rbac_context": "V"},
+        format="json",
+        **scrudful_preconditions(target),
     )
 
     assert_permission_denied(response)
@@ -84,6 +93,7 @@ def test_put_moving_role_assignment_to_unauthorized_context_is_forbidden(user):
         RA_URL.format(own_assignment.pk),
         {"user": user_link(user), "role": role_link(role), "rbac_context": "V"},
         format="json",
+        **scrudful_preconditions(own_assignment),
     )
 
     assert_permission_denied(response)
@@ -100,6 +110,7 @@ def test_put_keeping_context_is_allowed(user):
         RA_URL.format(own_assignment.pk),
         {"user": user_link(user), "role": role_link(role), "rbac_context": "A"},
         format="json",
+        **scrudful_preconditions(own_assignment),
     )
 
     assert response.status_code == 200, response.content
@@ -111,6 +122,7 @@ def test_patch_omitting_context_is_allowed(user, ra_patcher_in_a):
         RA_URL.format(ra_patcher_in_a.pk),
         {"role": role_link(ra_patcher_in_a.role)},
         format="json",
+        **scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert response.status_code == 200, response.content
@@ -121,7 +133,10 @@ def test_patch_omitting_context_is_allowed(user, ra_patcher_in_a):
 @pytest.mark.django_db
 def test_patch_keeping_same_context_is_allowed(user, ra_patcher_in_a):
     response = client_for(user).patch(
-        RA_URL.format(ra_patcher_in_a.pk), {"rbac_context": "A"}, format="json"
+        RA_URL.format(ra_patcher_in_a.pk),
+        {"rbac_context": "A"},
+        format="json",
+        **scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert response.status_code == 200, response.content
@@ -137,6 +152,7 @@ def test_patch_changing_role_within_own_context_is_allowed(user, ra_patcher_in_a
         RA_URL.format(ra_patcher_in_a.pk),
         {"role": role_link(other_role)},
         format="json",
+        **scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert response.status_code == 200, response.content
@@ -151,7 +167,10 @@ def test_patch_moving_to_context_with_grant_in_both_contexts_is_allowed(user):
     target = assign(user, make_role({"http.GET": [ROLE]}, "A"), "A")
 
     response = client_for(user).patch(
-        RA_URL.format(target.pk), {"rbac_context": "V"}, format="json"
+        RA_URL.format(target.pk),
+        {"rbac_context": "V"},
+        format="json",
+        **scrudful_preconditions(target),
     )
 
     assert response.status_code == 200, response.content
@@ -166,7 +185,10 @@ def test_superuser_patch_moving_context_is_allowed(django_user_model, user):
     target = assign(user, make_role({"http.GET": [ROLE]}, "A"), "A")
 
     response = client_for(superuser).patch(
-        RA_URL.format(target.pk), {"rbac_context": "V"}, format="json"
+        RA_URL.format(target.pk),
+        {"rbac_context": "V"},
+        format="json",
+        **scrudful_preconditions(target),
     )
 
     assert response.status_code == 200, response.content

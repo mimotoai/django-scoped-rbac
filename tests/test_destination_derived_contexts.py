@@ -4,6 +4,7 @@ signals, many-to-many fields, cached properties and multiple context fields.
 
 import pytest
 from django.db.models.signals import post_save
+from rest_framework.test import APIClient
 
 from .helpers import (
     CACHED,
@@ -24,6 +25,7 @@ from .helpers import (
     derived,
     grant,
     multi,
+    problem_body,
     tagged,
 )
 from .models import (
@@ -32,6 +34,7 @@ from .models import (
     ExampleContextTag,
     ExampleDerivedContextModel,
     ExampleFolder,
+    ExampleTaggedContextsModel,
     ExampleUuidPkModel,
 )
 
@@ -151,7 +154,7 @@ def test_patch_on_object_with_no_contexts_is_denied(user):
         TAGGED_URL.format(target.pk), {"tags": []}, format="json"
     )
 
-    assert_permission_denied(response)
+    assert response.status_code == 404, response.content
 
 
 @pytest.mark.django_db
@@ -291,7 +294,7 @@ def test_patch_changing_primary_key_to_another_object_is_rejected(user):
     )
 
     assert response.status_code == 400, response.content
-    assert [error.code for error in response.data] == ["primary_key_changed"]
+    assert problem_body(response)["code"] == "primary_key_changed"
     victim.refresh_from_db()
     mine.refresh_from_db()
     assert (victim.name, victim.rbac_context) == ("victim", "B")
@@ -359,4 +362,139 @@ def test_grant_in_default_context_does_not_cover_object_with_no_contexts(user):
         TAGGED_URL.format(target.pk), {"tags": []}, format="json"
     )
 
+    assert response.status_code == 404, response.content
+
+
+# Creates: the created object's rbac_context (the column written) is checked
+# after the save too, whatever the body named (#4k).
+
+
+@pytest.mark.django_db
+def test_create_whose_save_derives_unauthorized_context_is_forbidden(user):
+    grant(user, {"http.POST": [DERIVED]}, "")
+    folder_v = ExampleFolder.objects.create(ctx="V")
+
+    response = client_for(user).post(
+        DERIVED_URL.format("").rstrip("/") + "/",
+        {"name": "doc", "folder": folder_v.pk},
+        format="json",
+    )
+
     assert_permission_denied(response)
+    assert not ExampleDerivedContextModel.objects.exists()
+
+
+@pytest.mark.django_db
+def test_create_whose_save_derives_granted_context_is_allowed(user):
+    grant(user, {"http.POST": [DERIVED]}, "", "V")
+    folder_v = ExampleFolder.objects.create(ctx="V")
+
+    response = client_for(user).post(
+        DERIVED_URL.format("").rstrip("/") + "/",
+        {"name": "doc", "folder": folder_v.pk},
+        format="json",
+    )
+
+    assert response.status_code == 201, response.content
+    assert ExampleDerivedContextModel.objects.get().rbac_context == "V"
+
+
+# Creates are checked after the save as updates are: in any one of the
+# contexts the object ends up in (here its tags'), rolled back otherwise.
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "tag_contexts, granted, status",
+    [
+        (["B"], [""], 403),
+        (["B"], ["", "B"], 201),
+        (["", "B"], [""], 201),  # any one of its contexts suffices
+        ([], [""], 403),  # no contexts: only a superuser may write it
+    ],
+)
+def test_create_is_checked_in_the_contexts_it_ends_up_in(
+    user, tag_contexts, granted, status
+):
+    grant(user, {"http.POST": [TAGGED], "http.GET": [TAGGED]}, *granted)
+    tags = [ExampleContextTag.objects.create(ctx=c) for c in tag_contexts]
+
+    response = client_for(user).post(
+        TAGGED_URL.format("").rstrip("/") + "/",
+        {"tags": [tag.pk for tag in tags]},
+        format="json",
+    )
+
+    assert response.status_code == status, response.content
+    assert ExampleTaggedContextsModel.objects.exists() is (status == 201)
+
+
+@pytest.mark.django_db
+def test_an_object_without_contexts_is_denied_to_a_none_user():
+    # With UNAUTHENTICATED_USER = None the anonymous request's user is None:
+    # an object without contexts is denied, not an AttributeError (a 500).
+    from types import SimpleNamespace
+
+    from scoped_rbac.permissions import IsAuthorized
+
+    request = SimpleNamespace(user=None, method="GET")
+    view = SimpleNamespace(resource_type_iri_for=lambda request: TAGGED)
+
+    assert IsAuthorized().has_object_permission(request, view, tagged()) is False
+
+
+@pytest.mark.parametrize("method", ["get", "delete"])
+@pytest.mark.parametrize("tags", [["__SOME_CONTEXT__"], ["*"], ["__x"]])
+@pytest.mark.django_db
+def test_an_object_whose_contexts_are_all_reserved_has_none(user, method, tags):
+    # A reserved context of an object grants nothing (every grant is also held
+    # in __SOME_CONTEXT__): with only reserved contexts it has none, hidden
+    # from a non-superuser (404), and not listed.
+    grant(user, {"http.GET": [TAGGED, f"{TAGGED}/list"], "http.DELETE": [TAGGED]}, "A")
+    target = tagged(*tags)
+
+    response = getattr(client_for(user), method)(TAGGED_URL.format(target.pk))
+
+    assert response.status_code == 404, response.content
+    assert ExampleTaggedContextsModel.objects.filter(pk=target.pk).exists()
+    listed = client_for(user).get(TAGGED_URL.format("").rstrip("/") + "/")
+    assert listed.status_code == 200, listed.content
+    assert listed.json()["count"] == 0
+
+
+@pytest.mark.django_db
+def test_a_reserved_context_beside_a_granted_one_grants_nothing(user):
+    grant(user, {"http.GET": [TAGGED]}, "B")
+    target = tagged("*", "A")
+
+    response = client_for(user).get(TAGGED_URL.format(target.pk))
+
+    assert response.status_code == 404, response.content
+
+
+@pytest.mark.parametrize("condition", [None, "true"])
+@pytest.mark.django_db
+def test_a_per_object_list_with_prefetched_contexts_reads_no_row_twice(user, condition):
+    # The viewset prefetches the tags its rbac_contexts read: listing 2 or 6
+    # objects (outright or by a condition) costs the same number of queries.
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    grant(user, {"http.GET": [TAGGED]}, "A")
+    if condition is None:
+        grant(user, {"http.GET": [f"{TAGGED}/list"]}, "A")
+    else:
+        grant(user, {"http.GET": {f"{TAGGED}/list": {"condition": condition}}}, "A")
+    client = client_for(user)
+    url = TAGGED_URL.format("").rstrip("/") + "/"
+
+    def queries_listing(n):
+        while ExampleTaggedContextsModel.objects.count() < n:
+            tagged("A", "B")
+        with CaptureQueriesContext(connection) as captured:
+            response = client.get(url)
+        assert response.status_code == 200, response.content
+        assert response.json()["count"] == n
+        return len(captured)
+
+    assert queries_listing(2) == queries_listing(6)

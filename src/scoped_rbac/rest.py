@@ -1,79 +1,106 @@
-import unicodedata
+try:
+    import rest_framework  # noqa: F401
+except ImportError as exc:
+    raise ImportError(
+        "scoped_rbac.rest needs Django REST framework: "
+        "pip install 'django-scoped-rbac[drf]'"
+    ) from exc
 
+import functools
+import inspect
+import io
+
+from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ImproperlyConfigured
-from django.db import models, router, transaction
-from django.shortcuts import get_object_or_404
-
-# from django.urls import reverse
-from rest_framework import status
-from rest_framework.exceptions import ValidationError
+from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.db import models, router
+from django.http import Http404
+from django.urls import NoReverseMatch
+from rest_framework.exceptions import (
+    APIException,
+    AuthenticationFailed,
+    MethodNotAllowed,
+    NotAuthenticated,
+    NotFound,
+    ParseError,
+    PermissionDenied,
+    ValidationError,
+)
+from rest_framework.negotiation import BaseContentNegotiation, DefaultContentNegotiation
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AND, NOT, OR, AllowAny
+from rest_framework.renderers import JSONRenderer
+from rest_framework.request import Request
 from rest_framework.response import Response
-from rest_framework.reverse import reverse
+from rest_framework.settings import api_settings
 from rest_framework.views import APIView
 from rest_framework.viewsets import ModelViewSet
-from scrudful.rest_framework import scrudful_viewset
+from scrudful.rest_framework import (
+    ScrudfulPagination,
+    ScrudfulViewFunc,
+    scrudful,
+    scrudful_viewset,
+)
+from scrudful.rest_framework import exception_handler as scrudful_exception_handler
 
-from .filters import RbacFilter
-from .models import Role, RoleAssignment, UserResourceType
-from .permissions import IsAuthorized, policy_for
+from . import access, bodies, problems, semantic
+from .filters import AccessAPIError, RbacFilter  # noqa: F401  (re-exported)
+from .models import (
+    Role,
+    RoleAssignment,
+    UserResourceType,
+    model_etag,
+    model_modified_at,
+)
+from .permissions import IsAuthorized, custom_contexts_for, drf_error, policy_for
 from .policy import ANY
-from .rbac_contexts import SOME_CONTEXT
-from .serializers import RoleAssignmentSerializer, RoleSerializer, UserSerializer
+from .serializers import (
+    SCOPED_RBAC_INVALID,
+    RoleAssignmentSerializer,
+    RoleSerializer,
+    UserSerializer,
+    resource_reverse,
+)
 
-_RESERVED_CONTEXT_PREFIX = "__"
-# The key that matches any context in a policy (scoped_rbac.policy.ANY).
+# Re-exported: this was importable from here before the move to `access`.
+_is_reserved_context = access.is_reserved_context
 _ANY_CONTEXT = ANY
 
 
-# Characters that render as nothing but are not in the removed categories.
-_INVISIBLE_FILLERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
-_INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Mn", "Me"})
+_is_json = bodies.is_json_media_type
 
 
-def _is_reserved_context(context):
+class JSONOnlyNegotiation(BaseContentNegotiation):
     """
-    True if `context` is in the reserved namespace: after NFKC normalisation,
-    removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
-    filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
-    with `_RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). Non-string contexts
-    are never reserved.
+    Content negotiation that answers JSON whatever the request asks for, as the
+    ninja front end does: it ignores ``Accept`` and the ``?format=`` override,
+    never raises ``NotAcceptable`` (406), and selects the view's first JSON
+    renderer (else its first renderer). A format suffix in the path
+    (``roles/1.json``, DRF's own and outside the contract) still selects among
+    the renderers as DRF does: one no renderer has is a 404. Parsers are
+    selected as DRF's ``DefaultContentNegotiation`` selects them.
+
+    The default of :class:`AccessControlledModelViewSet` and
+    :class:`UserRbacPolicyView`; set ``content_negotiation_class`` (and
+    ``renderer_classes``) on a subclass to negotiate, e.g. for DRF's browsable
+    API.
     """
-    if not isinstance(context, str):
-        return False
-    normalized = unicodedata.normalize("NFKC", context)
-    visible = "".join(
-        c
-        for c in normalized
-        if c not in _INVISIBLE_FILLERS
-        and unicodedata.category(c) not in _INVISIBLE_CATEGORIES
-    )
-    visible = visible.strip()
-    return visible.startswith(_RESERVED_CONTEXT_PREFIX) or visible == _ANY_CONTEXT
 
+    def select_parser(self, request, parsers):
+        return DefaultContentNegotiation().select_parser(request, parsers)
 
-def _created_items(result):
-    """The items of a `serializer.save()` result: the instance itself, or each
-    element of a `many=True` result (a list, QuerySet or other iterable)."""
-    if result is None or isinstance(result, models.Model):
-        return [result]
-    try:
-        return list(result)
-    except TypeError:  # neither a model nor iterable: nothing to check
-        return []
-
-
-def _is_saved_instance(instance):
-    return (
-        isinstance(instance, models.Model)
-        and instance.pk is not None
-        and not instance._state.adding
-    )
-
-
-_NO_RBAC_CONTEXT = object()
+    def select_renderer(self, request, renderers, format_suffix=None):
+        if format_suffix:
+            renderers = DefaultContentNegotiation().filter_renderers(
+                renderers, format_suffix
+            )
+        renderer = next(
+            (r for r in renderers if _is_json(getattr(r, "media_type", None))),
+            renderers[0],
+        )
+        return renderer, renderer.media_type
 
 
 def _leaf_permissions(permission):
@@ -96,17 +123,436 @@ def _leaf_permissions(permission):
             yield from _leaf_permissions(operand)
 
 
+def _rbac_requirement(permission) -> list:
+    """
+    What `permission` requires of an object as far as RBAC is concerned, as a
+    list of entries that must all allow it: an `IsAuthorized` (or subclass)
+    leaf (in its own ``contexts_for``), or an `access.AnyOf` of alternative
+    requirements (DRF's ``|``). Both operands of ``&`` are required; an
+    operand of ``|`` that is no RBAC permission (e.g. ``AllowAny``, a
+    permission of your own) offers no alternative, so the list and the detail
+    lookup (filtered the same way) show only what RBAC allows; ``~`` and any
+    other permission require nothing.
+    """
+    if isinstance(permission, IsAuthorized):
+        return [permission]
+    operands = (getattr(permission, "op1", None), getattr(permission, "op2", None))
+    if isinstance(permission, AND):
+        return [entry for operand in operands for entry in _rbac_requirement(operand)]
+    if isinstance(permission, OR):
+        options = [
+            requirement
+            for requirement in map(_rbac_requirement, operands)
+            if requirement
+        ]
+        return [access.AnyOf(options)] if options else []
+    return []
+
+
+def _requirement_leaves(requirement):
+    for entry in requirement:
+        if isinstance(entry, access.AnyOf):
+            for option in entry.options:
+                yield from _requirement_leaves(option)
+        else:
+            yield entry
+
+
+def _requirement_contexts_for(requirement):
+    """`requirement` with each `IsAuthorized` as its ``contexts_for``."""
+    return [
+        access.AnyOf(map(_requirement_contexts_for, entry.options))
+        if isinstance(entry, access.AnyOf)
+        else entry.contexts_for
+        for entry in requirement
+    ]
+
+
+def _requires_is_authorized(permission) -> bool:
+    """
+    Whether `permission`'s object check passes only if an `IsAuthorized` (or
+    subclass) in it passes: the permission itself, either operand of DRF's
+    `&`, or both operands of `|`. Not under `~`, nor when another operand of
+    `|` could allow the object alone (its condition then undecided).
+    """
+    if isinstance(permission, IsAuthorized):
+        return True
+    op1, op2 = getattr(permission, "op1", None), getattr(permission, "op2", None)
+    if isinstance(permission, AND):
+        return _requires_is_authorized(op1) or _requires_is_authorized(op2)
+    if isinstance(permission, OR):
+        return _requires_is_authorized(op1) and _requires_is_authorized(op2)
+    return False
+
+
+class RbacJSONParser(JSONParser):
+    """
+    DRF's ``JSONParser``, which also refuses (``ParseError``, a 400
+    ``parse_error``) a body that ``json.loads`` of its bytes reads as another
+    value than its declared ``charset`` does (UTF-8 declared as latin-1, say),
+    as the ninja front end refuses it (:func:`scoped_rbac.bodies.check_read_alike`):
+    both front ends accept the same bodies. Every other body is parsed, or
+    refused, as by ``JSONParser``. :class:`AccessControlledModelViewSet` uses
+    it; give your own views that read a body ``parser_classes =
+    [RbacJSONParser]``.
+    """
+
+    def parse(self, stream, media_type=None, parser_context=None):
+        body = stream.read()
+        try:
+            data = super().parse(io.BytesIO(body), media_type, parser_context)
+        except RecursionError:
+            # Nested deeper than the interpreter can parse: a 400, as the
+            # ninja front end answers it, not a 500.
+            raise ParseError(
+                "JSON parse error - the body is nested too deeply"
+            ) from None
+        encoding = (parser_context or {}).get("encoding", settings.DEFAULT_CHARSET)
+        try:
+            bodies.check_read_alike(body, data, encoding)
+        except ValueError as exc:
+            raise ParseError(f"JSON parse error - {exc}") from None
+        return data
+
+
 class DefaultPageNumberPagination(PageNumberPagination):
+    """DRF page-number pagination (``results``); no longer the default of
+    `AccessControlledModelViewSet`, which uses `RbacPagination`."""
+
     page_size = 100
 
 
-class AccessControlledAPIView:
+class RbacPagination(ScrudfulPagination):
+    """
+    scrudful's list envelope (``page`` from 1, ``page_size`` 100 by default and
+    at most 1000). ``page`` and ``page_size`` are read as the ninja front end
+    reads them (pydantic's lax ``int``: ``"2.0"`` is 2, ``"٣"`` is not an
+    integer), and a 400 names each bad one, with the canonical validation
+    codes: ``invalid`` (not an integer), ``min_value`` (below 1) and
+    ``max_value`` (above `max_page_size`). scrudful's ``ScrudfulPagination``
+    (0.8, as required; this parsing since 0.7) does all of this: don't
+    override its ``_integer`` in a subclass (the 400 would then name the first
+    bad parameter only); override ``_parse_parameter`` instead.
+    """
+
+
+# Problem details (RFC 9457): the DRF exception handler and the viewsets' Meta.
+
+#: The Link field value of a problem details response, as scrudful sends it.
+PROBLEM_LINKS = problems.PROBLEM_LINKS
+
+# A non-field ValidationError with one of these codes is the access core's
+# ReservedContext / PrimaryKeyChanged: a plain problem with that code.
+_ACCESS_VALIDATION_CODES = {
+    access.ReservedContext.code,
+    access.PrimaryKeyChanged.code,
+}
+
+
+class _UniformErrorsViewFunc(ScrudfulViewFunc):
+    """A scrudful handler whose ``error`` entity and ``error_body_func`` apply only
+    while ``SCOPED_RBAC["UNIFORM_ERRORS"]`` is on for ``"drf"``, read per request
+    (the handlers are built when the viewset class is, before settings can be
+    relied on). Off, it has neither: scrudful's own 400, 412 and 428 are its
+    native ``{"detail": ...}`` bodies, with DRF's content negotiation."""
+
+    @property
+    def error(self):
+        return self._error if problems.uniform_errors("drf") else None
+
+    @error.setter
+    def error(self, value):
+        self._error = value
+
+    @property
+    def error_body_func(self):
+        return self._error_body_func if problems.uniform_errors("drf") else None
+
+    @error_body_func.setter
+    def error_body_func(self, value):
+        self._error_body_func = value
+
+
+def _opt_out_of_uniform_errors(handler):
+    """Make the scrudful `handler` (what :func:`scrudful` returns) answer native
+    errors while uniform errors are off for DRF."""
+    if isinstance(handler, ScrudfulViewFunc):
+        error, error_body_func = handler.error, handler.error_body_func
+        handler.__class__ = _UniformErrorsViewFunc
+        handler.error, handler.error_body_func = error, error_body_func
+    return handler
+
+
+@functools.wraps(scrudful_exception_handler, assigned=())
+def exception_handler(exc, context):
+    """
+    scoped-rbac's DRF ``EXCEPTION_HANDLER``::
+
+        REST_FRAMEWORK = {"EXCEPTION_HANDLER": "scoped_rbac.rest.exception_handler"}
+
+    It calls :func:`scrudful.rest_framework.exception_handler` (the error Links of
+    scrudful views) and then, while ``SCOPED_RBAC["UNIFORM_ERRORS"]`` is on for
+    ``"drf"``, rewrites the response as RFC 9457 problem details
+    (``application/problem+json``, with the problem-details schema and context
+    Links), the same as the ninja front end's:
+
+    - ``ValidationError``: 400 ``validation_problem``, ``errors`` keyed by dotted
+      field path (``non_field_errors`` under ``""``) with scoped-rbac's wording per
+      canonical code, except scoped-rbac's own field errors (code
+      ``scoped_rbac_invalid``), which keep their message. A reserved context or a
+      primary key change is a plain 400 with its own ``code``;
+    - ``NotAuthenticated`` / ``AuthenticationFailed``: 401 ``not_authenticated``;
+    - ``PermissionDenied``: 403, ``NotFound`` / ``Http404``: 404 ``not_found``;
+    - ``MethodNotAllowed``: 405 ``method_not_allowed``;
+    - ``ParseError``: 400 ``parse_error``; other API errors keep their status.
+
+    It carries scrudful's ``scrudful_error_links`` marker, so OPTIONS describes the
+    serializer's 400.
+    """
+    if isinstance(exc, access.AccessError):
+        # Raised by the adopter's own code (e.g. a view calling
+        # access.authorized_list): answered as the front ends answer it.
+        exc = drf_error(exc, context.get("request"))
+        if isinstance(exc, NotAuthenticated):
+            # The challenge APIView.handle_exception gives DRF's own
+            # NotAuthenticated, which it saw before this conversion.
+            view = context.get("view")
+            request = context.get("request")
+            get_header = getattr(view, "get_authenticate_header", None)
+            header = get_header(request) if get_header and request else None
+            if header:
+                exc.auth_header = header
+    response = scrudful_exception_handler(exc, context)
+    if response is None:
+        return response
+    if not problems.uniform_errors("drf"):
+        if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
+            # The status stays the decided one (DRF would answer 403 without an
+            # authenticator's WWW-Authenticate); the body is DRF's.
+            response.status_code = 401
+        return response
+    status_code, body = _problem_for(exc, response)
+    response.status_code = status_code
+    response.data = body
+    response.content_type = problems.PROBLEM_JSON
+    if "Link" not in response:
+        response["Link"] = PROBLEM_LINKS
+    request = context.get("request")
+    if isinstance(request, Request):
+        _render_as_json(request, context.get("view"))
+    return response
+
+
+def _problem_for(exc, response):
+    """The status and problem details answering `exc`."""
+    if isinstance(exc, ValidationError):
+        detail = exc.detail
+        if (
+            isinstance(detail, list)
+            and len(detail) == 1
+            and getattr(detail[0], "code", None) in _ACCESS_VALIDATION_CODES
+        ):
+            return 400, problems.problem(
+                400, code=detail[0].code, detail=str(detail[0])
+            )
+        return 400, problems.validation_problem(_validation_errors(detail))
+    # The wording of these is shared with the ninja front end.
+    if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
+        return 401, problems.error_problem(401)
+    if isinstance(exc, MethodNotAllowed):
+        return 405, problems.error_problem(405)
+    if isinstance(exc, ParseError):
+        return 400, problems.error_problem(400, code="parse_error")
+    if isinstance(exc, (NotFound, Http404)):
+        return 404, problems.error_problem(404, detail=_detail(response))
+    if isinstance(exc, (PermissionDenied, DjangoPermissionDenied)):
+        code = _code(exc, "permission_denied")
+        return 403, problems.error_problem(403, code=code, detail=_detail(response))
+    status_code = response.status_code
+    return status_code, problems.problem(
+        status_code, code=_code(exc, "error"), detail=_detail(response)
+    )
+
+
+def _detail(response):
+    data = response.data
+    if isinstance(data, dict) and isinstance(data.get("detail"), str):
+        return str(data["detail"])
+    return None
+
+
+def _code(exc, default):
+    codes = exc.get_codes() if isinstance(exc, APIException) else None
+    return codes if isinstance(codes, str) else default
+
+
+def _validation_errors(detail):
+    """`detail` (a DRF ``ValidationError.detail``) as ``{dotted path: [(code,
+    message)]}`` for `problems.validation_problem`."""
+    errors = {}
+
+    def walk(node, path):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                key = str(key)
+                if key == api_settings.NON_FIELD_ERRORS_KEY:
+                    walk(value, path)
+                else:
+                    walk(value, f"{path}.{key}" if path else key)
+        elif isinstance(node, list):
+            for index, item in enumerate(node):
+                if isinstance(item, (dict, list)):
+                    walk(item, f"{path}.{index}" if path else str(index))
+                else:
+                    walk(item, path)
+        else:
+            errors.setdefault(path, []).append(_error_pair(node))
+
+    walk(detail, "")
+    return errors
+
+
+def _error_pair(error):
+    code = getattr(error, "code", None) or "invalid"
+    if code == SCOPED_RBAC_INVALID:
+        return "invalid", str(error)
+    return problems.drf_error_code(code), None
+
+
+def _render_as_json(request, view):
+    """Render the problem as JSON whatever renderer DRF's content negotiation
+    picked: with the view's first JSON renderer, else DRF's ``JSONRenderer``."""
+    renderer = JSONRenderer()
+    for renderer_class in getattr(view, "renderer_classes", ()):
+        if _is_json(getattr(renderer_class, "media_type", None)):
+            renderer = renderer_class()
+            break
+    request.accepted_renderer = renderer
+    request.accepted_media_type = renderer.media_type
+
+
+class SemanticHTTPHeaders:
+    """
+    Send ``Allow`` only where it means something: on an OPTIONS description
+    (not on an error answering an OPTIONS, e.g. a 429) and a 405. DRF adds it to
+    every response, the ninja front end does not.
+    """
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        describes = request.method == "OPTIONS" and response.status_code < 400
+        if not describes and response.status_code != 405:
+            response.headers.pop("Allow", None)
+        return response
+
+
+def _detail_url(view, request, obj):
+    """An object's ``href`` and ``Location``: its detail URL."""
+    return view.detail_url(obj, request)
+
+
+def _class_iri(cls):
+    """`cls`'s resource type IRI when it can be known without a request: a class
+    attribute, or a property that reads no request state. Else ``None``."""
+    value = inspect.getattr_static(cls, "resource_type_iri", None)
+    if isinstance(value, str):
+        return value
+    try:
+        value = cls.__new__(cls).resource_type_iri
+    except Exception:
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _link_defaults(cls):
+    """The item and ``list_`` schema/context Link options of `cls`: from
+    :func:`semantic.link_options` (which records that DRF serves the IRI) when the
+    IRI is known now, else computed per request from the view's IRI. An IRI with a
+    ``/`` cannot name a :mod:`semantic` document: it gets no Links (set them on the
+    viewset's ``Meta``)."""
+    iri = _class_iri(cls)
+    options = {}
+    if iri is not None and "/" in iri:
+        return options
+    for prefix, suffix in (("", ""), ("list_", ".list")):
+        if iri is not None:
+            links = semantic.link_options(iri + suffix, front_end="drf")
+        else:
+            links = _request_links(suffix)
+        options.update((prefix + name, value) for name, value in links.items())
+    return options
+
+
+def _request_links(suffix):
+    def schema(view, request, **kwargs):
+        iri = view.resource_type_iri
+        return None if "/" in iri else semantic.schema_link(request, iri + suffix)
+
+    def context(view, request, **kwargs):
+        iri = view.resource_type_iri
+        return None if "/" in iri else semantic.context_link(request, iri + suffix)
+
+    return {"schema_link_or_func": schema, "context_link_or_func": context}
+
+
+def _serializer_schema(serializer_class):
+    from rest_framework.schemas.openapi import AutoSchema
+
+    return AutoSchema().map_serializer(serializer_class())
+
+
+@functools.cache
+def _cached_serializer_schema(serializer_class):
+    """DRF's generated schema of `serializer_class`, computed once (when first
+    served)."""
+    return semantic.cached_schema(
+        functools.partial(_serializer_schema, serializer_class)
+    )
+
+
+def _register_generated_schema(cls):
+    """Register DRF's JSON schema of `cls`'s serializer (OpenAPI's
+    ``AutoSchema.map_serializer``, computed once, when first served) as the
+    generated schema of its resource type IRI, when both are known now. An
+    explicitly registered schema still wins."""
+    iri = _class_iri(cls)
+    serializer_class = getattr(cls, "serializer_class", None)
+    if iri is None or "/" in iri or serializer_class is None:
+        return
+    semantic.register_schema(
+        iri, _cached_serializer_schema(serializer_class), front_end="drf"
+    )
+
+
+class RequestTooLarge(APIException):
+    """Django's ``RequestDataTooBig`` (a body over
+    ``DATA_UPLOAD_MAX_MEMORY_SIZE``) as a DRF exception: 413, as the ninja
+    front end answers it (:func:`problems.request_too_large_problem`)."""
+
+    status_code = problems.REQUEST_TOO_LARGE_STATUS
+    default_code = problems.REQUEST_TOO_LARGE_CODE
+    default_detail = problems.REQUEST_TOO_LARGE_DETAIL
+
+
+class AccessControlledAPIView(SemanticHTTPHeaders):
     """
     This `APIView` interface is required for non-object based views in combination with
     the `IsAuthorized` permission class.
+
+    It must precede `APIView` (or `GenericAPIView`, `ModelViewSet`, ...) in the bases,
+    as in `AccessControlledModelViewSet`, for its `get_object` and
+    `check_object_permissions` overrides to apply; otherwise an object the user
+    cannot read answers 403 instead of 404.
     """
 
     filter_backends = [RbacFilter]
+
+    def handle_exception(self, exc):
+        """DRF's, answering a body over ``DATA_UPLOAD_MAX_MEMORY_SIZE`` with a
+        413 (:class:`RequestTooLarge`) rather than Django's HTML 400."""
+        if isinstance(exc, RequestDataTooBig):
+            exc = RequestTooLarge()
+        return super().handle_exception(exc)
 
     def resource_type_iri_for(self, request):
         """
@@ -135,50 +581,304 @@ class AccessControlledAPIView:
 
         return f"{self.resource_type_iri}/list"
 
+    def defers_to_object_checks(self, request):
+        """
+        Hook: whether `IsAuthorized` may pass this GET or HEAD request when its
+        decision is undetermined (e.g. the only grant is conditional on the objects'
+        fields, which the request does not have). Default ``False``.
+
+        Return ``True`` only if every object this request can expose is checked per
+        object afterwards, failing closed, **and** no response-producing work
+        (validators, conditional responses such as 304 with ETag/Last-Modified,
+        headers computed from the objects) runs before those checks. A subclass
+        that overrides ``list``/``filter_queryset`` or adds such work before the
+        checks must override this hook too.
+        """
+        return False
+
+    def get_object(self):
+        """
+        DRF's `get_object`, except that every 404 has the same body
+        (``{"detail": "Not found."}``): a missing object, one filtered out of the
+        queryset and one hidden by `check_object_permissions` cannot be told apart.
+
+        While it runs, if an entry of `get_permissions()` passes only when an
+        `IsAuthorized` in it passes (an `IsAuthorized`, either operand of ``&``,
+        both operands of ``|``), whose object check then decides the object's
+        condition, the view is marked as looking up one object, so that
+        `RbacFilter` narrows the queryset by context only: no condition is
+        evaluated per row. Otherwise (e.g. ``AllowAny``, ``IsAuthorized | X``
+        whose ``X`` may allow the object alone, or ``~IsAuthorized``), and
+        anywhere else, including a detail action or a list whose URL has a
+        keyword named like the lookup, `RbacFilter` filters per object. An
+        override must call ``super().get_object()``; otherwise the lookup is
+        filtered per object, which is slower but correct.
+
+        A `get_queryset()` that calls `filter_queryset` runs inside the lookup and
+        gets the context-only scope; derive data from an unfiltered queryset with
+        `access.filter_authorized` instead.
+        """
+        previous = getattr(self, "_rbac_one_object", False)
+        self._rbac_one_object = any(
+            _requires_is_authorized(permission) for permission in self.get_permissions()
+        )
+        try:
+            return super().get_object()
+        except Http404:
+            raise Http404 from None
+        finally:
+            self._rbac_one_object = previous
+
+    def check_object_permissions(self, request, obj):
+        """
+        DRF's object permission check, except that a denial of an object the user
+        cannot read (see `is_readable`) is a 404, for every method and every user:
+        a 403 (or, for the anonymous user, a 401 `NotAuthenticated`) would reveal
+        that the object exists. A readable object's denial stays 403 / 401.
+
+        First, an object stored in a context reserved once normalised (a write
+        that bypassed the API stored it; the queryset excludes the plain forms)
+        is missing, a 404, before any permission is asked, as in ninja.
+        """
+        if access.stored_in_reserved_context(obj):
+            raise Http404
+        try:
+            super().check_object_permissions(request, obj)
+        except (PermissionDenied, NotAuthenticated):
+            if not self.is_readable(request, obj):
+                raise Http404 from None
+            raise
+
+    def _permission_leaves(self):
+        """Every permission of `get_permissions()`, those composed with DRF's
+        `&`, `|` and `~` included (:func:`_leaf_permissions`)."""
+        return [
+            leaf
+            for permission in self.get_permissions()
+            for leaf in _leaf_permissions(permission)
+        ]
+
+    def rbac_requirement(self):
+        """What `get_permissions()` require of an object as far as RBAC is
+        concerned (:func:`_rbac_requirement` of each, all required): the one
+        requirement both the list (`RbacFilter`) and the detail's visibility
+        (`is_readable`) read."""
+        return [
+            entry
+            for permission in self.get_permissions()
+            for entry in _rbac_requirement(permission)
+        ]
+
+    def rbac_list_contexts_for(self):
+        """The ``contexts_for`` `RbacFilter` filters by: ``None`` (the default
+        contexts) unless an `IsAuthorized` of `rbac_requirement` overrides
+        ``contexts_for``, then that requirement (each of its permissions in its
+        own ``contexts_for``); with no requirement (e.g. only under ``~``), if
+        one overrides it, any of every `IsAuthorized`'s."""
+        requirement = self.rbac_requirement()
+        if requirement:
+            leaves = _requirement_leaves(requirement)
+            if any(custom_contexts_for(leaf) is not None for leaf in leaves):
+                return _requirement_contexts_for(requirement)
+            return None
+        leaves = self._rbac_permissions()
+        if any(custom_contexts_for(leaf) is not None for leaf in leaves):
+            return [access.AnyOf([leaf.contexts_for for leaf in leaves])]
+        return None
+
+    def _rbac_permissions(self):
+        """The `IsAuthorized` (or subclass) leaves of `get_permissions()`."""
+        return [
+            leaf for leaf in self._permission_leaves() if isinstance(leaf, IsAuthorized)
+        ]
+
+    def is_readable(self, request, obj):
+        """
+        Whether `obj` is readable, which tells a 403 from a 404: if
+        `rbac_requirement` (the one the list is filtered by) is met with
+        ``http.GET``, each `IsAuthorized` in its own `contexts_for(obj)`;
+        without a requirement (e.g. only under ``~``), if any `IsAuthorized`
+        allows it (a leaf under `~` counts like any other, as in
+        `get_post_save_permissions`). True if there is no `IsAuthorized`, so
+        that a denial by other permissions stays 403.
+        """
+
+        def reads(leaf):
+            return access.may_read(
+                request,
+                self.resource_type_iri_for(request),
+                obj,
+                leaf.contexts_for(obj),
+            )
+
+        def meets(entry):
+            if isinstance(entry, access.AnyOf):
+                return any(all(map(meets, option)) for option in entry.options)
+            return reads(entry)
+
+        requirement = self.rbac_requirement()
+        if requirement:
+            return all(map(meets, requirement))
+        leaves = self._rbac_permissions()
+        return not leaves or any(map(reads, leaves))
+
 
 class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
-    def get_success_headers(self, instance, request=None):
-        try:
-            return {
-                "Location": reverse(
-                    self.basename + "-detail", args=[instance.id], request=request
-                )
-            }
-        except (TypeError, KeyError):
-            return {}
+    """
+    A model viewset authorized by scoped-rbac and served as Semantic HTTP 0.1
+    through scrudful 0.8. Each subclass is decorated with
+    :func:`scrudful.rest_framework.scrudful_viewset` when it is created, with a
+    ``Meta`` built by :meth:`scrudful_meta`. Request bodies are JSON only
+    (``parser_classes = [RbacJSONParser]``; set ``parser_classes`` to accept
+    more).
+    The ``Meta``:
 
-    def list(self, request, *args, **kwargs):
-        # TODO restrict listing to authorized contexts
-        return super().list(request, *args, **kwargs)
+    - ``object_validators``: the validators come from the object ``get_object()``
+      returns, after every authorization check, so no validator, 304, 412 or 428
+      reveals an object the user may not see (#14). PUT, PATCH and DELETE need a
+      precondition (``If-Match`` or ``If-Unmodified-Since``; 428 otherwise);
+    - ``etag_func`` / ``last_modified_func``: the model's ``etag`` /
+      ``modified_at``, when the ``queryset``'s model has them (with neither, no
+      validators and no preconditions);
+    - ``href_func`` / ``location_func``: the object's detail URL;
+    - ``error`` / ``list_error``: the problem details entity, and
+      ``error_body_func`` / ``list_error_body_func``:
+      :func:`scoped_rbac.problems.conditional_problem`;
+    - the schema and JSON-LD context Links of the resource type IRI (the list's
+      are those of ``"<iri>.list"``), from :func:`scoped_rbac.semantic.link_options`,
+      which records that DRF serves them; the serializer's JSON schema
+      (``AutoSchema().map_serializer``) is registered as DRF's generated schema of
+      the IRI.
 
-    def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        self.perform_create(serializer)
-        headers = self.get_success_headers(serializer.instance, request=request)
-        # headers["etag"] = serializer.etag()
-        # headers["last-modified"] = serializer.last_modified()
-        # if serializer.link_header_content():
-        # headers["link"] = serializer.link_header_content()
-        return Response(
-            serializer.data, status=status.HTTP_201_CREATED, headers=headers
+    A ``Meta`` on the subclass (or inherited from a subclass that declared one)
+    overrides any of these; its callables are plain functions, and with
+    ``object_validators`` the validator callbacks take the object. Lists use
+    :class:`RbacPagination`, the scrud list envelope.
+
+    Overrides of ``get_object``, ``perform_create`` and ``perform_update`` must
+    call ``super()``.
+    """
+
+    pagination_class = RbacPagination
+    #: A PUT that writes no context keeps the object's (ModelSerializer's
+    #: update), checked where it lands by perform_update's post-save check: the
+    #: request-level check is then a PATCH's. A view without that check (the
+    #: default) checks such a PUT in "" (IsAuthorized).
+    rbac_put_keeps_context = True
+    # JSON bodies only, as the ninja front end: another media type is a 415,
+    # and a body read otherwise by its charset than as bytes a 400.
+    parser_classes = [RbacJSONParser]
+    # JSON responses whatever the request asks for, as the ninja front end.
+    renderer_classes = [JSONRenderer]
+    content_negotiation_class = JSONOnlyNegotiation
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        declared = cls.__dict__.get("Meta")
+        if declared is not None:
+            cls._scoped_rbac_declared_meta = declared
+        cls.Meta = cls.scrudful_meta()
+        scrudful_viewset(cls)
+        for handler in vars(cls).values():
+            _opt_out_of_uniform_errors(handler)
+        _register_generated_schema(cls)
+
+    @classmethod
+    def scrudful_meta(cls):
+        """The ``Meta`` that :func:`scrudful_viewset` reads: the defaults (see the
+        class docstring), updated with the declared ``Meta``."""
+        options = {
+            "href_func": _detail_url,
+            "location_func": _detail_url,
+            "error": problems.problem_entity(),
+            "error_body_func": problems.conditional_problem,
+            "list_error": problems.problem_entity(),
+            "list_error_body_func": problems.conditional_problem,
+            **_link_defaults(cls),
+        }
+        model = getattr(getattr(cls, "queryset", None), "model", None)
+        if model is not None and hasattr(model, "etag"):
+            options["etag_func"] = model_etag
+        if model is not None and hasattr(model, "modified_at"):
+            options["last_modified_func"] = model_modified_at
+        declared = getattr(cls, "_scoped_rbac_declared_meta", None)
+        if declared is not None:
+            options.update(
+                (name, getattr(declared, name))
+                for name in dir(declared)
+                if not name.startswith("_")
+            )
+        options.setdefault(
+            "object_validators",
+            options.get("etag_func") is not None
+            or options.get("last_modified_func") is not None,
+        )
+        if not options["object_validators"]:
+            # The defaults take the object: without object_validators, none.
+            for name, default in (
+                ("etag_func", model_etag),
+                ("last_modified_func", model_modified_at),
+            ):
+                if options.get(name) is default:
+                    del options[name]
+        return type("Meta", (), options)
+
+    def detail_url(self, obj, request=None):
+        """The absolute detail URL of `obj` (relative without `request`): the
+        router's ``<basename>-detail`` route, reversed as DRF does (versioning
+        namespaces included)."""
+        basename = getattr(self, "basename", None) or obj._meta.object_name.lower()
+        field = self.lookup_field
+        kwarg = self.lookup_url_kwarg or field
+        return resource_reverse(
+            f"{basename}-detail", kwargs={kwarg: getattr(obj, field)}, request=request
         )
 
-    def retrieve(self, request, *args, **kwargs):
-        # TODO authorize
-        return super().retrieve(request, *args, **kwargs)
+    def defers_to_object_checks(self, request):
+        """
+        ``True`` only for ``list`` when `RbacFilter` (or a subclass) is among
+        `filter_backends`: the list is filtered per object. ``False`` for every
+        other action, including ``retrieve`` (its validators now follow
+        ``get_object()``, but it stays a detail check, as in the ninja front end)
+        and custom actions. See
+        :meth:`AccessControlledAPIView.defers_to_object_checks`.
+        """
+        if getattr(self, "action", None) != "list":
+            return False
+        return any(
+            isinstance(backend, type) and issubclass(backend, RbacFilter)
+            for backend in self.filter_backends
+        )
 
-    def update(self, request, *args, **kwargs):
-        # TODO authorize
-        return super().update(request, *args, **kwargs)
+    def get_success_headers(self, data=None, *args, **kwargs):
+        """
+        The ``Location`` of the object the create saved (which `perform_create`
+        records), whatever `data` is: DRF's ``CreateModelMixin.create`` passes
+        the response data (an earlier version of this class, the instance).
+        Without one saved object (e.g. ``many=True``), DRF's (the ``url`` of
+        `data`, if any). A detail route that does not exist (``NoReverseMatch``)
+        gives no ``Location``; any other error is raised.
+        """
+        created = getattr(self, "_rbac_created", None)
+        if not isinstance(created, models.Model):
+            return super().get_success_headers(data)
+        try:
+            return {"Location": self.detail_url(created, self.request)}
+        except NoReverseMatch:
+            return {}
 
     def perform_create(self, serializer, **save_kwargs):
         """
         Call `serializer.save(**save_kwargs)` in a transaction on the model's write
-        database and reject the new object (400, rolled back) if it is in a
-        reserved context. With `many=True`, each created object in the result (a
-        list, QuerySet or other iterable) is checked; items that are not saved model
-        instances are not.
+        database and reject the new object, rolled back, if it is in a reserved
+        context (400) or, as after an update, `check_post_save_permissions`
+        denies it (403: the method must be allowed in one of the contexts it
+        ends up in). An object without contexts (e.g. a ``User``) is not
+        checked. With `many=True`, each created object in the result (a
+        list, tuple or QuerySet) is checked. A serializer whose ``save()``
+        returns anything else (no saved instance, an empty result, another
+        type) raises ``TypeError``, rolled back: what it saved cannot be
+        checked.
 
         Subclasses overriding this **MUST** call `super()`, passing any extra save
         arguments as `save_kwargs` (e.g. `owner=self.request.user`). Requires a
@@ -186,12 +886,17 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         on mutable instance fields such as `rbac_context` (#42).
         """
         db = router.db_for_write(self.model_for(serializer))
-        with transaction.atomic(using=db):
-            serializer.save(**save_kwargs)
-            for instance in _created_items(serializer.instance):
-                if _is_saved_instance(instance):
-                    persisted = self._persisted_instance(instance, db)
-                    self.check_not_reserved_context(persisted)
+        # A reserved context is rejected by `check_not_reserved_context` (the
+        # `check_reserved` hook), which raises the ValidationError itself.
+        try:
+            self._rbac_created = self._save_check().create(
+                lambda: self._save(serializer, save_kwargs), db=db
+            )
+        except access.AccessError as exc:
+            raise drf_error(exc) from exc
+        # Answer with what was checked: the object(s) read back through
+        # get_queryset(), annotations included (as ninja's save_checked does).
+        serializer.instance = self._rbac_created
 
     def perform_update(self, serializer, **save_kwargs):
         """
@@ -202,12 +907,13 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
 
         Only single-object updates are supported: with `many=True` this raises
         `ImproperlyConfigured` before saving. Subclasses overriding this **MUST**
-        call `super()`, passing any extra save arguments as `save_kwargs`. Requires a transactional database backend, and
-        `router.db_for_write` must not depend on mutable instance fields such as
-        `rbac_context` (#42). Relation-based `rbac_contexts` must query
-        `self._state.db` (e.g. `self.tags.using(self._state.db)`), not the read
-        router. The pre-save `get_object()` check runs outside the transaction, so
-        a concurrent change before the save can be overwritten (#43).
+        call `super()`, passing any extra save arguments as `save_kwargs`. Requires
+        a transactional database backend, and `router.db_for_write` must not depend
+        on mutable instance fields such as `rbac_context` (#42). Relation-based
+        `rbac_contexts` must query `self._state.db` (e.g.
+        `self.tags.using(self._state.db)`), not the read router. The pre-save
+        `get_object()` check runs outside the transaction, so a concurrent change
+        before the save can be overwritten (#43).
         """
         instance = serializer.instance
         if not isinstance(instance, models.Model):
@@ -219,31 +925,31 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             )
         model = type(instance)
         db = router.db_for_write(model, instance=instance)
-        pk_before = instance.pk
-        column_before = getattr(instance, "rbac_context", _NO_RBAC_CONTEXT)
-        # Not redundant: with e.g. `X | IsAuthorized`, DRF's OR short-circuits at X
-        # before the save, so without this line the first policy_for call would be
-        # the post-save check's, and it would see grants the update itself created
-        # (e.g. the user's own RoleAssignment moved to another context).
-        policy_for(self.request)
-        with transaction.atomic(using=db):
-            serializer.save(**save_kwargs)
-            if serializer.instance.pk != pk_before:
-                raise ValidationError(
-                    "The primary key cannot be changed by an update.",
-                    code="primary_key_changed",
-                )
-            persisted = self._persisted_instance(serializer.instance, db)
-            column_after = getattr(persisted, "rbac_context", _NO_RBAC_CONTEXT)
-            moved_column = column_after is not _NO_RBAC_CONTEXT and (
-                column_before is _NO_RBAC_CONTEXT or column_after != column_before
+        try:
+            persisted = self._save_check().update(
+                instance, lambda: self._save(serializer, save_kwargs), db=db
             )
-            self.check_post_save_permissions(
-                self.request,
-                persisted,
-                new_rbac_context=column_after if moved_column else None,
-            )
-            self.check_not_reserved_context(persisted)
+        except access.AccessError as exc:
+            raise drf_error(exc) from exc
+        # Answer with the object as read back through get_queryset(), whose
+        # annotations reflect the update (as ninja's save_checked does).
+        serializer.instance = persisted
+
+    @staticmethod
+    def _save(serializer, save_kwargs):
+        serializer.save(**save_kwargs)
+        return serializer.instance
+
+    def _save_check(self):
+        return access.SaveCheck(
+            self.request,
+            written_contexts=self._written_contexts,
+            recheck=lambda obj, ctx: self.check_post_save_permissions(
+                self.request, obj, new_rbac_context=ctx
+            ),
+            persisted=self._persisted_instance,
+            check_reserved=self.check_not_reserved_context,
+        )
 
     def model_for(self, serializer):
         """
@@ -260,12 +966,7 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         including those nested in DRF's `&`, `|` and `~`. Other (application)
         permissions are not re-run against the new state.
         """
-        return [
-            leaf
-            for permission in self.get_permissions()
-            for leaf in _leaf_permissions(permission)
-            if isinstance(leaf, IsAuthorized)
-        ]
+        return self._rbac_permissions()
 
     def check_post_save_permissions(self, request, obj, new_rbac_context=None):
         """
@@ -301,79 +1002,37 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         """
         Refresh the saved `instance` from `db` (for the response) and return a fresh
         copy read from `db` for the checks: through `get_queryset()`, so annotations
-        are present, else (if it left the queryset) the base manager.
+        are present, else (if it left the queryset) the base manager
+        (:func:`access.persisted_copy`).
         """
-        if instance._state.db != db:
-            raise ImproperlyConfigured(
-                f"{type(instance).__name__} was saved to database "
-                f"{instance._state.db!r}, but its write database is {db!r}; the save "
-                "cannot be checked or rolled back."
-            )
-        instance.refresh_from_db(using=db)
-        model = type(instance)
-        queryset = self.get_queryset()
-        fresh = None
-        if queryset.model is model:
-            fresh = queryset.using(db).filter(pk=instance.pk).first()
-        if fresh is None:
-            fresh = model._base_manager.using(db).get(pk=instance.pk)
-        return fresh
+        return access.persisted_copy(instance, db, self.get_queryset())
 
     def _written_contexts(self, instance):
         """
         Every rbac context of `instance`: its `rbac_context` and `rbac_contexts`
-        (whichever the instance has, annotations included), plus those from the
-        `contexts_for` of any permission (nested ones included) that overrides
-        `IsAuthorized`'s.
+        (:func:`access.written_contexts`), plus those from the `contexts_for` of
+        any permission (nested ones included) that overrides `IsAuthorized`'s.
         """
-        contexts = []
-        if hasattr(instance, "rbac_context"):
-            contexts.append(instance.rbac_context)
-        contexts.extend(getattr(instance, "rbac_contexts", None) or ())
-        for permission in self.get_permissions():
-            for leaf in _leaf_permissions(permission):
-                leaf_contexts_for = getattr(type(leaf), "contexts_for", None)
-                if leaf_contexts_for not in (None, IsAuthorized.contexts_for):
-                    contexts.extend(leaf.contexts_for(instance))
-        return contexts
+        leaves = self._permission_leaves()
+        extra = [c for c in map(custom_contexts_for, leaves) if c is not None]
+        return access.written_contexts(instance, extra)
 
     def check_not_reserved_context(self, instance):
         """
-        Raise a `ValidationError` (400, code `reserved_rbac_context`) if any of
-        `instance`'s contexts is reserved (starts with `__` or is `*`, see
-        `_is_reserved_context`).
+        Raise a DRF `ValidationError` (400, code ``reserved_rbac_context``) if
+        any of `instance`'s contexts is reserved
+        (:func:`access.is_reserved_context`). An extension point: ``SaveCheck``
+        calls it after the save.
         """
-        if any(_is_reserved_context(c) for c in self._written_contexts(instance)):
-            raise ValidationError(
-                f"rbac contexts starting with {_RESERVED_CONTEXT_PREFIX!r} (such as "
-                f"{SOME_CONTEXT!r}) and the context {_ANY_CONTEXT!r} are reserved and "
-                "cannot be assigned to an object.",
-                code="reserved_rbac_context",
-            )
-
-    def delete(self, request, *args, **kwargs):
-        # TODO authorize
-        return super().delete(request, *args, **kwargs)
+        try:
+            access.check_not_reserved(self._written_contexts(instance))
+        except access.ReservedContext as exc:
+            raise drf_error(exc) from None
 
 
-@scrudful_viewset
 class RoleViewSet(AccessControlledModelViewSet):
-    """
-    TODO restrict queryset to authorized contexts for user
-    """
-
-    class Meta:
-        def etag_func(view_instance, request, pk: str, **kwargs):
-            instance = get_object_or_404(Role, pk=int(pk))
-            return instance.etag
-
-        def last_modified_func(view_instance, request, pk: str, **kwargs):
-            instance = get_object_or_404(Role, pk=int(pk))
-            return instance.modified_at
-
     queryset = Role.objects.all()
     serializer_class = RoleSerializer
-    pagination_class = DefaultPageNumberPagination
 
     @property
     def resource_type_iri(self):
@@ -381,22 +1040,9 @@ class RoleViewSet(AccessControlledModelViewSet):
 
 
 class RoleAssignmentViewSet(AccessControlledModelViewSet):
-    """
-    TODO restrict queryset to authorized contexts for user
-    """
-
-    class Meta:
-        def etag_func(view_instance, request, pk: str, **kwargs):
-            instance = get_object_or_404(RoleAssignment, pk=int(pk))
-            return instance.etag
-
-        def last_modified_func(view_instance, request, pk: str, **kwargs):
-            instance = get_object_or_404(RoleAssignment, pk=int(pk))
-            return instance.modified_at
-
-    queryset = RoleAssignment.objects.all()
+    # `user` is loaded for the USER_IRI hook (one query, not one per row).
+    queryset = RoleAssignment.objects.select_related("user")
     serializer_class = RoleAssignmentSerializer
-    pagination_class = DefaultPageNumberPagination
 
     @property
     def resource_type_iri(self):
@@ -418,13 +1064,24 @@ class UserViewSet(AccessControlledModelViewSet):
         return UserResourceType.iri
 
 
-class UserRbacPolicyView(APIView):
+class UserRbacPolicyView(SemanticHTTPHeaders, APIView):
+    """The requesting user's policy (``rbac.Policy``), with its schema and JSON-LD
+    context Links."""
+
     permission_classes = [AllowAny]
+    # JSON whatever the request asks for, as the ninja front end.
+    renderer_classes = [JSONRenderer]
+    content_negotiation_class = JSONOnlyNegotiation
 
     @property
     def resource_type_iri(self):
         return "rbac.Policy"
 
+    @_opt_out_of_uniform_errors
+    @scrudful(
+        **semantic.link_options("rbac.Policy", front_end="drf"),
+        error=problems.problem_entity(),
+    )
     def get(self, request):
         user_policy = policy_for(request)
         return Response(user_policy.to_json())

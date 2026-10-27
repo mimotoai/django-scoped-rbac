@@ -6,7 +6,7 @@ import pytest
 from django.db.models.signals import post_save
 from rest_framework.permissions import AllowAny
 
-from scoped_rbac import rest
+from scoped_rbac import access, rest
 from scoped_rbac.models import RoleAssignment
 from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
@@ -27,12 +27,15 @@ from .helpers import (
     derived,
     grant,
     make_role,
+    problem_body,
     role_link,
+    scrudful_preconditions,
     tagged,
     user_link,
     with_permissions,
 )
 from .models import (
+    ExampleAccessControlledModel,
     ExampleBothContextsModel,
     ExampleContextTag,
     ExampleDerivedContextModel,
@@ -62,6 +65,7 @@ def test_patch_into_reserved_some_context_is_rejected(user, ra_patcher_in_a):
         RA_URL.format(ra_patcher_in_a.pk),
         {"rbac_context": SOME_CONTEXT, "role": role_link(powerful_role)},
         format="json",
+        **scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_reserved_context_rejected(response)
@@ -125,7 +129,10 @@ def test_patch_into_reserved_context_variant_is_rejected(
     grant(user, {"http.PATCH": [RA]}, variant, variant.strip())
 
     response = client_for(user).patch(
-        RA_URL.format(ra_patcher_in_a.pk), {"rbac_context": variant}, format="json"
+        RA_URL.format(ra_patcher_in_a.pk),
+        {"rbac_context": variant},
+        format="json",
+        **scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_reserved_context_rejected(response)
@@ -175,6 +182,7 @@ def test_reserved_context_check_uses_permission_contexts_for(user, ra_patcher_in
         "patch",
         {"role": role_link(reserved_role)},
         pk=ra_patcher_in_a.pk,
+        headers=scrudful_preconditions(ra_patcher_in_a),
     )
 
     assert_reserved_context_rejected(response)
@@ -321,7 +329,16 @@ def test_create_of_model_without_rbac_context_succeeds(superuser):
     assert response.status_code == 201, response.content
 
 
-# The model-level check runs without any RBAC permission class
+# The model-level check runs without any RBAC permission class. The post-save
+# rejection's body is the same problem as the request-level one.
+
+RESERVED_PROBLEM = {
+    "type": "about:blank",
+    "title": "Bad Request",
+    "status": 400,
+    "detail": access.ReservedContext.default_message,
+    "code": "reserved_rbac_context",
+}
 
 
 @pytest.mark.django_db
@@ -335,6 +352,7 @@ def test_reserved_context_is_rejected_without_rbac_permissions(user):
     )
 
     assert_reserved_context_rejected(response)
+    assert problem_body(response) == RESERVED_PROBLEM
     target.refresh_from_db()
     assert target.rbac_context == "A"
 
@@ -361,4 +379,46 @@ def test_create_whose_signal_persists_reserved_context_is_rejected(
     )
 
     assert_reserved_context_rejected(response)
+    assert problem_body(response) == RESERVED_PROBLEM
     assert not ExampleDerivedContextModel.objects.exists()
+
+
+@pytest.mark.parametrize("handler", ["scoped_rbac", "drf"])
+@pytest.mark.django_db
+def test_a_body_naming_a_reserved_context_is_a_400_with_any_handler(
+    user, settings, handler
+):
+    # IsAuthorized raises the request-level ReservedContext as a DRF exception:
+    # a 400, also without scoped-rbac's exception handler (not a 500).
+    if handler == "drf":
+        settings.REST_FRAMEWORK = {
+            **settings.REST_FRAMEWORK,
+            "EXCEPTION_HANDLER": "rest_framework.views.exception_handler",
+        }
+    grant(user, {"http.POST": [ExampleAccessControlledModel.resource_type.iri]}, "")
+
+    response = client_for(user).post(
+        "/api/example-access-controlled-models/",
+        {"name": "x", "rbac_context": "__SOME_CONTEXT__"},
+        format="json",
+    )
+
+    assert response.status_code == 400, response.content
+    assert "reserved" in response.content.decode().lower()
+
+
+def test_check_not_reserved_context_raises_drf_validation_error():
+    # Its boundary is DRF's, as on master: an override catching
+    # ValidationError keeps working.
+    from rest_framework.exceptions import ValidationError
+
+    from .helpers import NamedModelViewSet
+
+    viewset = NamedModelViewSet()
+    viewset.get_permissions = lambda: []
+    obj = ExampleAccessControlledModel(name="x", rbac_context="__x")
+
+    with pytest.raises(ValidationError) as raised:
+        viewset.check_not_reserved_context(obj)
+
+    assert raised.value.get_codes() == ["reserved_rbac_context"]

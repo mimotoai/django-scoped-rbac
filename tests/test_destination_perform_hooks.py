@@ -9,6 +9,7 @@ from rest_framework import serializers
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from scoped_rbac import access
 from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
@@ -85,7 +86,8 @@ def test_update_save_kwargs_into_unauthorized_context_are_forbidden(user):
     assert (target.name, target.rbac_context) == ("x", "A")
 
 
-# A serializer whose create() returns an unsaved instance: nothing to check
+# A serializer whose create() returns an unsaved instance: what it saved (if
+# anything) cannot be checked, so the create fails closed (round 10 ruling 1).
 
 
 class UnsavedCreateSerializer(ExampleNamedModelSerializer):
@@ -98,14 +100,14 @@ class UnsavedCreateViewSet(NamedModelViewSet):
 
 
 @pytest.mark.django_db
-def test_create_returning_an_unsaved_instance_succeeds(user):
+def test_create_returning_an_unsaved_instance_fails_closed(user):
     grant(user, {"http.POST": [EXAMPLE]}, "A")
 
-    response = call_view(
-        UnsavedCreateViewSet, user, "post", {"name": "x", "rbac_context": "A"}
-    )
+    with pytest.raises(TypeError, match="must return the created"):
+        call_view(
+            UnsavedCreateViewSet, user, "post", {"name": "x", "rbac_context": "A"}
+        )
 
-    assert response.status_code == 201, response.content
     assert not ExampleAccessControlledModel.objects.exists()
 
 
@@ -173,7 +175,10 @@ def test_patch_checked_with_queryset_annotation_is_denied(user):
 
 @pytest.mark.django_db
 def test_post_checked_with_queryset_annotation_is_allowed(user):
-    grant(user, {"http.POST": [EXAMPLE]}, "")
+    # The body names no context (""), which the request-level check needs;
+    # after the save, the child is checked in its contexts_for, its parent's
+    # context P read through the view's annotated queryset.
+    grant(user, {"http.POST": [EXAMPLE]}, "", "P")
 
     response = call_view(
         AnnotatedViewSet,
@@ -184,6 +189,21 @@ def test_post_checked_with_queryset_annotation_is_allowed(user):
 
     assert response.status_code == 201, response.content
     assert ExampleAccessControlledModel.objects.filter(name="child").exists()
+
+
+@pytest.mark.django_db
+def test_post_checked_with_queryset_annotation_is_denied(user):
+    # The child's rbac_context ("") is granted, but its contexts_for (its
+    # parent's P, from the annotation) is not: 403, the create rolled back.
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    in_p = parent("P")
+
+    response = call_view(
+        AnnotatedViewSet, user, "post", {"name": "child", "parent_context": in_p.pk}
+    )
+
+    assert_permission_denied(response)
+    assert not ExampleAccessControlledModel.objects.filter(name="child").exists()
 
 
 # An update can take the object out of the view's queryset
@@ -326,10 +346,9 @@ def test_annotated_rbac_contexts_into_granted_context_are_allowed(user):
 
 
 class BulkSerializer(ExampleNamedModelSerializer):
-    @classmethod
-    def contexts_from(cls, content):
-        items = content if isinstance(content, list) else [content]
-        return [item.get("rbac_context", "") for item in items]
+    contexts_from = staticmethod(
+        access.contexts_of_each(lambda item: [item.get("rbac_context", "")])
+    )
 
 
 class BulkCreateViewSet(NamedModelViewSet):

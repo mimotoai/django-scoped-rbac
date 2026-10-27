@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from rest_framework.reverse import reverse
 from safetydance import Context
@@ -41,3 +43,25 @@ def test_create(
         format="json",
     )
     Then.http.status_code_is(status_code)
+
+
+@pytest.mark.parametrize("body", ["x", 5, None, True])
+@pytest.mark.django_db
+def test_a_scalar_body_reaches_contexts_from_as_an_empty_object(user, body):
+    # The serializer's contexts_from reads a mapping: a JSON string, number or
+    # null body is {} to it (as in ninja), so the request is checked, not a 500.
+    from rest_framework.test import APIClient
+
+    from .helpers import MULTI, grant
+
+    grant(user, {"http.POST": [MULTI]}, "A")
+    client = APIClient()
+    client.force_authenticate(user)
+
+    response = client.post(
+        "/api/example-with-multiple-contexts/",
+        json.dumps(body),
+        content_type="application/json",
+    )
+
+    assert response.status_code in (400, 403), response.content

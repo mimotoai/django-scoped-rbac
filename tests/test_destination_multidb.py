@@ -30,6 +30,7 @@ from .helpers import (
     grant,
     installed_routers,
     role_link,
+    scrudful_preconditions,
     user_link,
 )
 from .models import (
@@ -76,6 +77,8 @@ def test_replica_router_patch_moving_own_assignment_is_forbidden(
         RA_URL.format(1),
         {"rbac_context": "V", "role": role_link(powerful_role)},
         format="json",
+        # The object is read from the replica: its validators are the replica's.
+        **scrudful_preconditions(RoleAssignment.objects.using("replica").get(pk=1)),
     )
 
     assert_permission_denied(response)

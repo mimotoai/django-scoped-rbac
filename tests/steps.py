@@ -15,6 +15,7 @@ from safetydance_django.test import *
 from safetydance_test import And, Given, TestStepPrefix, Then, When, scripted_test
 
 from scoped_rbac.models import Role
+from tests.helpers import user_link
 from tests.rest import ExampleMultipleContextsModelViewSet
 
 role_url = step_data(str)
@@ -99,7 +100,7 @@ def get_role_list():
 @step
 def role_list_contains(*role_urls):
     list_json = http_response.json()
-    urls = [x["url"] for x in list_json["results"]]
+    urls = [x["href"] for x in list_json["content"]]
     for role_url in role_urls:
         assert role_url in urls, f"No matching role for {role_url} in {urls}"
 
@@ -107,7 +108,7 @@ def role_list_contains(*role_urls):
 @step
 def role_list_does_not_contain(*role_urls):
     list_json = http_response.json()
-    urls = [x["url"] for x in list_json["results"]]
+    urls = [x["href"] for x in list_json["content"]]
     for role_url in role_urls:
         assert role_url not in urls, f"Found a matching role for {role_url} in {urls}"
 
@@ -117,7 +118,7 @@ def assign_role(role_url, user, context_url):
     When.http.post(
         reverse("roleassignment-list"),
         {
-            "user": reverse("user-detail", [user.instance.pk]),
+            "user": user_link(user.instance),
             "role": role_url,
             "rbac_context": context_url,
         },

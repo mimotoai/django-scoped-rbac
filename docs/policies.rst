@@ -34,10 +34,10 @@ A *condition* is a CEL expression string, or an operator configuration such as
 as a *condition object*, ``{"condition": <condition>}``, which allows when the
 condition holds, whatever the remaining keys. A CEL string may also be written as
 it is as a list item's value, and three levels down in a settings default; an
-operator configuration, in a list two levels down (see the table below). An
-operator configuration written as it is anywhere else is not a condition: as a list
-item's value, for example, it is an invalid condition (see below), which raises
-when evaluated.
+operator configuration, in a list two levels down, and as the value of an item
+of that list (see the table below). An operator configuration written as it is
+anywhere else is not a condition: as a list item's value at the top, for example,
+it is an invalid condition (see below), which raises when evaluated.
 
 Where conditions go
 -------------------
@@ -47,8 +47,8 @@ different things at different levels, and a role definition and a settings defau
 (which has one more level above) differ. In particular, a condition object is read
 as one only at the top, as a list item's value, and two levels below the top.
 Anywhere else it is read as something else, without an error, except in a list two
-levels down, where it raises an error when the policy is read (see below the
-table):
+levels down, where a condition object, or an item that is neither a string nor an
+object, raises an error when the policy is read (see below the table):
 
 .. list-table::
    :widths: 22 39 39
@@ -71,25 +71,36 @@ table):
    * - Two levels down
      - The resource type's grant: ``true``, ``false``, a condition object, or a
        list of operator configurations as they are (each a condition), e.g.
-       ``{"http.GET": {"app.Thing": [{"operator": ...}]}}``. A string in the list,
-       or a string or other object instead of the list, names keys below the
-       resource type, which no request reaches, so it grants nothing.
+       ``{"http.GET": {"app.Thing": [{"operator": ...}]}}``. A string or an object
+       mapping keys to conditions in the list, or a string or other object instead
+       of the list, names keys below the resource type, which no request reaches,
+       so it grants nothing. A condition object in the list is an error.
      - The action's grant: ``true``, ``false``, a resource type name (e.g.
        ``{"ctx": {"http.GET": "app.Thing"}}`` allows ``app.Thing``), a condition
        object (a condition on the action, for every resource type), an object
        mapping resource types to their grant (three levels down), or a list of
-       resource type names and operator configurations as they are (each a
+       resource type names, operator configurations as they are (each a
        condition on the action, for every resource type), e.g.
-       ``{"ctx": {"http.GET": [{"operator": ...}]}}``.
+       ``{"ctx": {"http.GET": [{"operator": ...}]}}``, and objects mapping
+       resource types to their condition (below). A condition object in the list
+       is an error.
    * - Three levels down
      - Not reached by requests.
      - The resource type's grant: ``true``, ``false`` or a CEL string, which is a
        condition. A condition object, or any other value, is an invalid
        condition: evaluating it raises an error.
 
-Two levels down, a list item that is an object without ``"operator"`` (such as
-``{"<key>": <condition>}`` or a condition object) raises an error when the policy
-is read, e.g. the role ``{"http.GET": {"app.Thing": [{"condition": "a == 3"}]}}``.
+Two levels down, a list item that is an object with neither ``"operator"`` nor
+``"condition"`` maps keys to their condition (a CEL string, a condition object or
+an operator configuration): in a settings default, resource types, e.g.
+``{"ctx": {"http.GET": ["app.Doc", {"app.Thing": "owner == 'me'"}]}}`` allows
+``app.Doc`` and, when ``owner == 'me'``, ``app.Thing``. In a role definition those
+keys are below the resource type, which no request reaches. (Before 0.11.1 such an
+item raised an error when the policy was read.) A list item two levels down that is
+a condition object (an object with ``"condition"``, e.g. the role
+``{"http.GET": {"app.Thing": [{"condition": "a == 3"}]}}``), or neither a string
+nor an object, raises an error when the policy is read: a role definition with one
+is a 400.
 
 For example, the same grant, a condition on ``http.PUT`` of ``app.Thing``:
 
@@ -201,21 +212,70 @@ action, or any resource type. ``{"http.GET": {"*": true}}`` is the same as
 resource type, and writing an object into the context ``"*"`` is rejected (as for
 contexts starting with ``__``).
 
-A GET list is restricted to the contexts the user's policy names (all of them,
-whatever they grant; issue #5). It is not restricted when the policy allows
-everything, when it has no context entries at all (for example when it is only
-top-level conditions; issue #5), or when it grants the listed permission in any
-context (``"*"``) without conditions. Otherwise grants in any context and top-level
-conditions are ignored when filtering, so they do not widen a list that is
-restricted to named contexts. A ``"*"`` entry counts as a context entry: a policy
-whose only context entry is a conditional grant in ``"*"`` is filtered to no
-contexts.
+A GET or HEAD list is restricted to the objects the list permission may be granted
+on (issue #5). It is not restricted when the policy allows everything or grants the
+listed permission in any context (``"*"``) without conditions. Otherwise it holds
+the objects in the contexts that grant the permission outright, and, where a
+condition may grant it (in a named context, in ``"*"`` or at the top level), each
+object for which ``should_allow`` allows it, with the object as the resource. Grants
+of other permissions do not widen a list. Evaluating a condition per object costs
+one query for the candidate objects and one CEL evaluation for each of them.
+
+The request itself has no resource, so for it a condition on the objects' fields is
+``UNDETERMINED``, which ``IsAuthorized`` denies. It passes an undetermined GET or HEAD
+only where a per-object check that fails closed follows and nothing answers before
+it: ``list`` on an ``AccessControlledModelViewSet`` whose ``filter_backends``
+include ``RbacFilter``, and views whose ``defers_to_object_checks(request)`` hook
+returns ``True``. Other views and actions, including ``retrieve`` (whose conditional
+responses are computed before the object check), still answer 403 to a user whose
+only grant is conditional. Unless the list is unrestricted, objects stored in
+``__SOME_CONTEXT__`` are not listed. As for object checks, the model must define
+``to_cel()`` (returning the fields conditions read): evaluating a condition on a
+model instance without it raises ``TypeError``.
+
+Only the lookup of one object in ``AccessControlledAPIView.get_object`` (as in
+``retrieve``), on a view one of whose ``get_permissions()`` passes only when an
+``IsAuthorized`` in it passes (an ``IsAuthorized``, either operand of ``&``, both
+operands of ``|``; not ``IsAuthorized | X`` where ``X`` may allow the object
+alone, nor ``~IsAuthorized``), is narrowed by context only: to the contexts that may grant the
+permission, outright or by a condition, or not at all where a condition applies in
+every context. No condition is evaluated per row; the object check then decides the
+object's condition once, and an object it denies is a 404 like a missing one. Every
+other GET or HEAD queryset ``RbacFilter`` filters is filtered per object as a list
+is, including a list whose URL has a keyword named like the lookup (e.g.
+``groups/<pk>/things/``) and a detail action that lists objects with
+``filter_queryset``. A view that does not subclass ``AccessControlledAPIView``, or
+overrides ``get_object`` without calling ``super()``, or has no top-level
+``IsAuthorized`` (e.g. ``AllowAny``), also filters its lookup per object, which is
+slower but fails closed. A ``get_queryset()`` that calls ``filter_queryset`` runs
+inside the lookup and gets the context-only scope; derive data from an unfiltered
+queryset with ``access.filter_authorized`` instead. Filtering for GET and HEAD
+uses the ``rbac_context`` column only for a model whose object checks read it
+(no ``rbac_contexts`` of its own, the default ``contexts_for``); other models are
+scanned per object (see *Models listed per object* below).
 
 Listing and reading an object are different permissions (e.g. ``http.GET`` on
 ``app.Thing/list`` and on ``app.Thing``). A grant of only the list permission in any
 context leaves lists unfiltered, so a list may include objects in contexts where
 the user may not read them one by one, as with grants in named contexts (issue
 #5).
+
+A request on one object that the user may not make answers 404 Not Found if the
+user may not read the object either (``http.GET`` on its resource type in one of
+its contexts), whatever the method, and 403 Forbidden if the user may read it. A
+404 for an object the user cannot read has the same body as one for an object that
+does not exist (``{"detail": "Not found."}``), so it does not reveal that the
+object exists. Reading is only what decides between 404 and 403: a grant of a
+write without ``http.GET`` (e.g. ``http.PATCH`` only) still allows that write. An
+update that would move the object into a context where the user may not write it
+answers 403, since the user could read the object as it was. A request denied
+before any object is looked up (e.g. no grant of the method in any context)
+answers 403, the same for every object, and an unauthenticated request keeps DRF's
+401 or 403. Do not grant write methods to anonymous users: an anonymous write on an
+object they cannot read answers ``NotAuthenticated`` rather than 404, which a
+missing object would get. For DRF views, ``AccessControlledAPIView`` makes this choice through
+``is_readable(request, obj)``; front ends without permission classes use
+``scoped_rbac.access.check_object_access``.
 
 
 Evaluation
@@ -270,6 +330,213 @@ Merging policies (``sum_with``) is a logical OR and never changes the policies
 merged.
 
 
+Conditional grants in lists and on the front ends
+-------------------------------------------------
+
+A list request has no resource when it is checked, so a user whose only list grant is
+conditional has an ``UNDETERMINED`` decision at the request level. That passes only
+for a list that is then filtered per object (a view for which
+``AccessControlledAPIView.defers_to_object_checks`` is true: ``list`` with
+``RbacFilter`` on ``AccessControlledModelViewSet``, and the ``crud_router`` list of
+the ninja front end); every other request with a conditional-only grant is 403. The
+list is the objects in the contexts granting the permission outright, plus each
+object for which a condition grants it: one query for the candidates and **one CEL
+evaluation per candidate**, so a conditional list grant costs time per object. A
+model used under a field condition must define ``to_cel()``, returning the fields the
+conditions read (a list over one without it raises ``TypeError``). A ``get_queryset``
+that calls ``filter_queryset`` inside ``get_object`` gets the context-only scope
+there, since the object's condition is decided once by the object check. Hidden
+objects, 401/403/404 and conditional requests on the two front ends are described in
+:ref:`Semantic HTTP`.
+
+
+.. _writes-contexts-and-conditions:
+
+Writes: contexts and conditions
+-------------------------------
+
+A PUT or POST is checked twice, on both front ends:
+
+#. **Before the save**, at the request level, in the contexts the body writes. By
+   default (``access.body_contexts``) that is the column it writes, its
+   ``rbac_context`` (``""`` when a POST has none). A PUT without one keeps the
+   object's where the write is checked after the save (DRF's ``ModelSerializer``
+   update, ``crud_router``'s ``exclude_unset`` with ``save_checked``) and is
+   checked as a PATCH: in ``SOME_CONTEXT``, then on the object's current contexts
+   (``access.request_contexts``); through ninja's ``rbac_load`` alone it is
+   checked in ``""``, the default its handler may write. A repeated (list)
+   ``rbac_context``,
+   such as a form field given more than once, needs **each** of its values (the
+   object has one ``rbac_context``, which may be any of them). A body's
+   ``rbac_contexts`` is not among them. A body naming a reserved context
+   (``__``-prefixed, ``__SOME_CONTEXT__`` included, or ``"*"``) is refused first, a
+   400 ``reserved_rbac_context``, whatever the user's grants. A PATCH is checked in
+   the contexts it writes too (only if it writes one: without it the object keeps
+   its own), by ``rbac_load`` after the object check, as DRF's post-save check
+   does. ``rbac_load`` takes ``post_save_checked``, and its ``item_check`` reads it
+   from the load (``item_check(iri, load=load)``: one source for both):
+
+   * ``False`` (the default, ``rbac_load`` alone, no ``save_checked``): what the
+     handler may write is checked before the save, a PUT without
+     ``rbac_context`` in ``""``, a PATCH in the contexts it writes. This is all it
+     guarantees: the object is written only in a column the user may write.
+   * ``True`` (the operation saves with ``save_checked``, as ``crud_router``
+     does): DRF's exact order. A PUT without ``rbac_context`` keeps the object's,
+     a PATCH's destination is checked after the body's validation, and
+     ``save_checked`` checks where the object lands, a move told from the stored
+     row.
+
+   A model that writes several contexts names them in a ``contexts_from`` of its
+   own (below), where **any one** allowed suffices. The resource conditions read
+   is the request body.
+
+#. **After the save**, in the contexts the object actually ends up in, in the same
+   transaction (a denial rolls the write back): after an update, the method must
+   be allowed in any one of the saved object's contexts (``contexts_for``) and, if
+   its ``rbac_context`` changed (told from the stored row), in the new one; after
+   a create, likewise in any one of the created object's contexts
+   (``contexts_for``: e.g. a context its ``save()`` derives, its tags', or its
+   parent's when ``contexts_for`` says so) and in its ``rbac_context`` column,
+   which it writes as an update moving it does, whatever the body named (an
+   object without contexts, such as a ``User``, is not checked). An unsafe write needs the permission where the object lands.
+   The resource conditions read is the **saved object**: its
+   ``to_cel()``, or ``cel_resource(request)`` where defined. A reserved context is
+   refused first (400), then the permission (403). The user's grants are those
+   from before the write (the request's policy is built before any save), so a
+   write never grants its own check, e.g. a RoleAssignment a user creates for
+   themself.
+
+An object whose contexts are empty (e.g. a tagged object created without tags) is
+granted by no role: after the save it is denied to everyone but a superuser.
+
+A model with a writable multi-context field passes the contexts a body writes
+through ``contexts_from``, so that any one of them allowed passes the request-level
+check (the post-save check then reads the contexts the object ends up in). It must
+return **only the contexts the body actually writes**: no ``""`` default for a
+column the body omits or the model doesn't have, which would let a user who may
+write in ``""`` pass the check for a body that writes only other contexts. A body
+that writes no context gets ``None`` (the contract of every ``contexts_from``):
+a POST is then checked in ``""``, a PUT in ``""`` (``rbac_load`` alone) or as
+keeping the object's context (with ``post_save_checked``), a PATCH not in a
+destination. An empty list is refused.
+
+.. code-block:: python
+
+   from scoped_rbac import access
+
+   @access.contexts_of_each  # a list body: the union of its objects'
+   def contexts_from(body):
+       if "rbac_context" not in body and "rbac_contexts" not in body:
+           return None  # the body writes no context
+       contexts = body.get("rbac_contexts", [])
+       contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+       if "rbac_context" in body:  # only if the model has this column
+           contexts.insert(0, body["rbac_context"])
+       return contexts
+
+   # DRF: a classmethod of the viewset's serializer class
+   class ProjectSerializer(serializers.ModelSerializer):
+       @classmethod
+       def contexts_from(cls, body):
+           return contexts_from(body)
+
+   # ninja: the item and create operations' building blocks
+   load_project = rbac_load(Project, IRI, contexts_from=contexts_from)
+   check = item_check(IRI, load=load_project)          # item operations
+   create_check = item_check(IRI, contexts_from=contexts_from)  # the create
+   router = crud_router(..., contexts_from=contexts_from)
+
+An operation with a multi-context ``contexts_from`` **must save with
+``save_checked``** (``crud_router`` and the DRF viewsets always do): any one context
+allowed passes the request-level check, and only the post-save check sees where the
+object lands (with ``rbac_load`` alone, a body writing ``["", "B"]`` from a user
+who may write only in ``""`` is allowed by design, any one suffices, but no check
+would refuse a write that lands it elsewhere than the body said).
+
+**Multi-context objects: any one context suffices.** An object in several contexts
+(``rbac_contexts``, or a ``contexts_for`` of your own) may be written by a user who
+holds the permission in any one of them. We don't want to prevent authorized work,
+and which of an object's contexts should govern a write is an ambiguity that can
+only be resolved by design and policy on the customer side, to prevent the
+ambiguity: model the contexts, and grant the roles, so that holding a permission in
+any one of an object's contexts is meant to allow it.
+
+**Conditional grants must hold for the saved object** as well as for the body, since
+the post-save check evaluates them on the object. ``RoleAssignment`` therefore gives
+conditions its ``user`` and ``role`` IRIs as the API's bodies carry them (the
+``USER_IRI`` setting's IRI, and the role's detail URL on the front end serving the
+request), next to ``rbac_context``, ``user_id`` and ``role_id``: a delegation grant
+such as ``{"http.POST": {"rbac.RoleAssignment": {"condition":
+"role.endsWith('/roles/7/')"}}}`` ("may assign role 7") holds before and after the
+save, on both front ends. An operator function still gets the object itself
+(``policy.RequestResource`` hands CEL the fields and operators the instance).
+
+**A RoleAssignment's references are not visibility-checked, by design.** An
+assigner may point an assignment at any Role (and at any user), whatever contexts
+they may read: the role or user IRI of a body is resolved without a check of the
+user's grants on it. So a body naming a role or user that does not exist is a 400
+(``"Not a role of this API."``, ``"Not a user of this API."``) where one that
+exists is not, which tells an assigner which primary keys exist. This is a
+deliberate consequence of that decision, the same on both front ends; grant
+``http.POST`` / ``http.PUT`` on ``rbac.RoleAssignment`` accordingly.
+
+**Deleting a Role deletes its assignments, wherever they are.** A
+RoleAssignment's ``role`` cascades: whoever may ``DELETE`` a Role (in the Role's
+context) removes every assignment of it, in every context, including those they
+have no rights in, which the delete does not check. Grant ``http.DELETE`` on
+``rbac.Role`` only where that is acceptable (a GitLab issue tracks a check).
+
+**Models listed per object**: a model without an rbac_context column (contexts
+only from ``rbac_contexts``, e.g. relations), a model with the column that also
+defines its own ``rbac_contexts`` (a class attribute such as a property, or a
+queryset annotation: ``access.listed_per_object``), which the object checks read
+instead of the column, and any model with a custom ``contexts_for``. Their lists
+show exactly what a detail request shows: a list reads each object's contexts
+(``contexts_for``) and keeps it if any one of them grants the list, outright
+without evaluation or by a condition evaluated with the object as the resource;
+an object with no usable contexts is not listed (its detail is a 404). The scan
+is exact, and every object it examines counts against
+``CONDITIONAL_LIST_MAX_ROWS`` (a 400 ``conditional_list_too_large`` past it),
+also under a grant in every context (``"*"``); only a superuser's list is not
+scanned (nor limited). A large table needs an ``rbac_context`` column and the
+default contexts, listed in SQL. A detail lookup is not narrowed by context: the
+object check decides that one object. A ``contexts_for`` is custom when it is
+declared: DRF, an ``IsAuthorized`` subclass that overrides ``contexts_for``
+(even one that only returns ``super()``'s: overriding it opts into per-object
+listing); ninja, a ``contexts_for=`` other than ``access.object_contexts``
+passed to ``crud_router``, ``rbac_load``, ``list_check`` or ``authorized_list``.
+With the default contexts a model with the column and no ``rbac_contexts`` of
+its own is filtered by the column in SQL. An object's reserved contexts
+(``__``-prefixed, ``"*"``, normalised or not) grant nothing, in lists and object
+checks alike (``access.usable_contexts``): an object whose only contexts are
+reserved has none, so only a superuser may read, act on or list it (404 to
+everyone else).
+
+``contexts_for`` is called once per object, so the view's queryset should
+prefetch the relations it reads (``prefetch_related("tags")``) and
+``rbac_contexts`` should read the prefetched rows, or a list costs a query per
+object. Read them only if they came from the instance's own database
+(``row._state.db == self._state.db``), else query that database: a read router
+may send a prefetch to a replica, which cannot see the write a post-save check is
+checking (the test model ``ExampleTaggedContextsModel`` does this).
+
+Objects stored in a reserved context are hidden, whatever the policy (a grant or
+condition in ``"*"``, a superuser's):
+
+* every detail request, for every method, on both front ends, answers 404 for an
+  object whose ``rbac_context`` is reserved, normalised or not
+  (``access.stored_in_reserved_context`` on the fetched object; the lookup's own
+  query also excludes the plain forms);
+* lists exclude, in their own query (``access.exclude_reserved``), the plain
+  forms: an ``rbac_context`` starting with ``__`` or equal to ``"*"``.
+
+A context reserved only once normalised (e.g. ``"\u200b__x"``, ``"\uff0a"``,
+``" __x"``) is refused at every write through either front end, so it can be
+stored only by writes that bypass them (the ORM, the admin, fixtures): such a row
+may appear in a list (model-level validation would prevent storing it: GitLab
+#47), though every detail request answers 404 for it.
+
+
 Wire format
 ===========
 
@@ -303,13 +570,7 @@ tests. For a policy whose conditions are plain ``Expression`` and ``Operator``
 instances, ``RootPolicy.from_json(policy.to_json())`` evaluates and explains every
 request as the original does (and raises where the original raises), and
 ``to_json`` is a fixpoint. A policy holding a subclass next to its own base
-condition keeps both on the server but reads back as one base condition. GET list
-filtering of such a policy may differ from the original's, in either direction:
-top-level conditions are under ``"*"`` in the wire format, so a policy of only
-top-level conditions (unfiltered) reads back as filtered to no contexts; and
-contexts whose entries grant nothing (such as a role ``false``) are left out, so a
-policy naming only such contexts (filtered to them) reads back as naming none
-(unfiltered).
+condition keeps both on the server but reads back as one base condition.
 
 Policies are immutable, so copies of them are the policies themselves; they can be
 pickled.

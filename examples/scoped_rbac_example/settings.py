@@ -117,5 +117,7 @@ STATIC_URL = "/static/"
 
 
 REST_FRAMEWORK = {
-    "DEFAULT_PERMISSION_CLASSES": ["scoped_rbac.permissions.IsAuthorized"]
+    "DEFAULT_PERMISSION_CLASSES": ["scoped_rbac.permissions.IsAuthorized"],
+    # Problem details (RFC 9457) for every error, with their Links.
+    "EXCEPTION_HANDLER": "scoped_rbac.rest.exception_handler",
 }

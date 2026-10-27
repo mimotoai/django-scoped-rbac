@@ -159,7 +159,9 @@ class ExampleDerivedContextModelViewSet(AccessControlledModelViewSet):
 
 
 class ExampleTaggedContextsModelViewSet(AccessControlledModelViewSet):
-    queryset = ExampleTaggedContextsModel.objects.all()
+    # Its contexts come from tags: prefetched, a list reads them (and serializes
+    # them) without a query per object.
+    queryset = ExampleTaggedContextsModel.objects.prefetch_related("tags")
     serializer_class = ExampleTaggedContextsModelSerializer
     permission_classes = [IsAuthorized]
 
