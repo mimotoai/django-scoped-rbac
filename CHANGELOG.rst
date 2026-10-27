@@ -233,6 +233,20 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
+* **Behaviour change (both front ends):** a PUT's or POST's body naming a
+  reserved context (``__``-prefixed, ``__SOME_CONTEXT__`` included, under which
+  every grant is also held, or ``"*"``) is refused at the request-level check,
+  before the permission check: a 400 ``reserved_rbac_context`` whatever the
+  user's grants (``access.authorize_request``). After a save, the reserved check
+  (400) comes before the permission check (403) for an update as for a create,
+  so a PATCH into ``__x`` or ``"*"`` is a 400 whatever the grants.
+
+* ninja: ``rbac_load`` checks a PATCH that writes contexts (by default its
+  ``rbac_context``, only if it has one) in them, after the object check, as
+  DRF's post-save check does; reserved ones are a 400. Pass
+  ``check_patch_destination=False`` from an operation that saves with
+  ``save_checked`` to answer in DRF's exact order (``crud_router`` does).
+
 * The default contexts of a PUT's or POST's request-level check
   (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
   the ninja ``default_contexts_from``) are one shared implementation,
@@ -479,6 +493,37 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   removed (``delete`` made DRF list DELETE as allowed on list routes).
 
 **Fixed:**
+
+* **Security:** a create's post-save check could use a policy first built after
+  the save, which included the grants the create itself made: with DRF's
+  ``AllowAll | IsAuthorized`` (whose OR short-circuits before the save), or a
+  ninja ``save_checked`` without an earlier check, a user without grants could
+  create a RoleAssignment of a role granting ``http.POST`` on RoleAssignments
+  for themself (201). ``access.SaveCheck`` now builds the request's policy before
+  any save, for creates as for updates.
+
+* **Security:** a body naming ``__SOME_CONTEXT__`` passed the request-level check
+  for anyone with the method anywhere (every grant is also held there), so an
+  ``rbac_load``-only ninja PUT saved an object in it; and a PATCH through
+  ``rbac_load`` alone did not check its destination. Both are refused now (see
+  **Changed**).
+
+* A body nested deeper than ``bodies._same`` could recurse (3000 levels, which
+  ``json.loads`` parses) was a 500 on every write, and one deeper than the
+  interpreter can parse (100000 levels) a 500 in both front ends; both are now a
+  400 ``parse_error`` on both front ends (``_same`` is iterative,
+  ``decode_json`` and ``RbacJSONParser`` answer a ``RecursionError`` as a parse
+  error).
+
+* ninja: after a ``save_checked`` write, every later ``rbac_load`` in the
+  request answered ``None`` on a failed lookup or check; only the load (with
+  the same path parameters) of the object saved is now excused, scrudful
+  loading it again for the validators.
+
+* A body is no longer read a second time when its charset is UTF-8 or ASCII
+  (``check_read_alike``: the readings cannot differ), and a RoleAssignment's
+  ``user`` and ``role`` IRIs are computed once per user and role in a request
+  rather than for every row of a conditional list.
 
 * ``page`` and ``page_size`` are read alike by both front ends: DRF's
   ``RbacPagination`` used ``int()`` (``"1.0"`` was a 400 on DRF and page 1 on

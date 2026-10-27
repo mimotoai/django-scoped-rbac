@@ -985,18 +985,18 @@ def _action_policy_from_json(json_policy):
     it (the names are those of a settings default, whose top keys are contexts;
     a role definition's are actions, one level up):
     ```
-    Policy: Bool | Condition | String::Key | ActionPolicyList
-        | { (String::Key: ActionPolicy)* }
+    Policy: Bool | Condition | String::Key | ActionPolicyList |
+    { (String::Key: ActionPolicy)* }
     ActionPolicy: Bool | String::ActionName | ActionPolicyList | ActionPolicyDict
     ActionPolicyList: [ (String::ActionName | ActionCondition)* ]
     ActionCondition: { (String::ActionName: ConditionObject | Expr)* }
-    ActionPolicyDict: { (String::ActionName: (Bool | Condition
-        | String::ResourceName | ResourcePolicyList | ResourcePolicyDict))* }
+    ActionPolicyDict: { (String::ActionName: (Bool | Condition |
+    String::ResourceName | ResourcePolicyList | ResourcePolicyDict))* }
     ResourcePolicyList: [ (String::ResourceName | ResourceCondition)* ]
     ResourcePolicyDict: { (String::ResourceName: (Bool | Expr))* }
-    ResourceCondition: OperatorConfig
-        | { (String::ResourceName: ConditionObject | OperatorConfig | Expr)* },
-        without a 'condition' key
+    ResourceCondition: OperatorConfig |
+    { (String::ResourceName: ConditionObject | OperatorConfig | Expr)* },
+    without a 'condition' key
     Condition: { 'condition': Expr | OperatorConfig, ['message': String], ... }
     ConditionObject: { 'condition': Expr | OperatorConfig, ['message': String] }
     OperatorConfig: { 'operator': String::OperatorName, additionalProperties... }
@@ -1040,8 +1040,8 @@ def _policy_from_action_policy_list(policy_list):
 def _policy_from_action_policy_dict(policy_dict):
     """
     ```
-    ActionPolicyDict: { (String::ActionName: (Bool | Condition
-        | String::ResourceName | ResourcePolicyList | ResourcePolicyDict))* }
+    ActionPolicyDict: { (String::ActionName: (Bool | Condition |
+    String::ResourceName | ResourcePolicyList | ResourcePolicyDict))* }
     ```
     """
 
@@ -1117,9 +1117,9 @@ def _policy_from_resource_policy_dict(policy_dict):
 def _policy_from_resource_condition(resource_condition):
     """
     ```
-    ResourceCondition: OperatorConfig
-        | { (String::ResourceName: ConditionObject | OperatorConfig | Expr)* },
-        without a 'condition' key
+    ResourceCondition: OperatorConfig |
+    { (String::ResourceName: ConditionObject | OperatorConfig | Expr)* },
+    without a 'condition' key
     ```
     An object with ``"operator"`` is an operator configuration (a condition);
     an object with ``"condition"`` (a condition object, whose keys would

@@ -361,11 +361,17 @@ A PUT or POST is checked twice, on both front ends:
    ``rbac_context`` (``""`` when it has none); a repeated (list) ``rbac_context``,
    such as a form field given more than once, needs **each** of its values (the
    object has one ``rbac_context``, which may be any of them). A body's
-   ``rbac_contexts`` is not among them. This is all that ``rbac_load`` alone (an
-   operation without ``save_checked``) guarantees: the object is written only in a
-   column the user may write. A model that writes several contexts names them in a
-   ``contexts_from`` of its own (below), where **any one** allowed suffices. The
-   resource conditions read is the request body.
+   ``rbac_contexts`` is not among them. A body naming a reserved context
+   (``__``-prefixed, ``__SOME_CONTEXT__`` included, or ``"*"``) is refused first, a
+   400 ``reserved_rbac_context``, whatever the user's grants. A PATCH is checked in
+   the contexts it writes too (only if it writes ``rbac_context``: without it the
+   object keeps its own), by ``rbac_load`` after the object check, as DRF's
+   post-save check does (``crud_router``, whose ``save_checked`` checks it after
+   the save, passes ``check_patch_destination=False``). This is all that
+   ``rbac_load`` alone (an operation without ``save_checked``) guarantees: the
+   object is written only in a column the user may write. A model that writes
+   several contexts names them in a ``contexts_from`` of its own (below), where
+   **any one** allowed suffices. The resource conditions read is the request body.
 #. **After the save**, in the contexts the object actually ends up in, in the same
    transaction (a denial rolls the write back): after an update, the method must
    be allowed in any one of the saved object's contexts (``contexts_for``) and, if
@@ -375,7 +381,11 @@ A PUT or POST is checked twice, on both front ends:
    whatever the body named (an object without contexts, such as a ``User``, is
    not checked). An unsafe write needs the permission where the object lands.
    The resource conditions read is the **saved object**: its
-   ``to_cel()``, or ``cel_resource(request)`` where defined.
+   ``to_cel()``, or ``cel_resource(request)`` where defined. A reserved context is
+   refused first (400), then the permission (403). The user's grants are those
+   from before the write (the request's policy is built before any save), so a
+   write never grants its own check, e.g. a RoleAssignment a user creates for
+   themself.
 
 An object whose contexts are empty (e.g. a tagged object created without tags) is
 granted by no role: after the save it is denied to everyone but a superuser.
