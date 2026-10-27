@@ -256,7 +256,9 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * **Behaviour change (both front ends):** a body over Django's
   ``DATA_UPLOAD_MAX_MEMORY_SIZE`` is a 413 ``request_too_large`` problem
   (``problems.request_too_large_problem``; DRF's ``rest.RequestTooLarge``), the
-  same from both, not Django's HTML 400.
+  same from both, not Django's HTML 400. Its title is RFC 9110's "Content Too
+  Large" on every Python (problem titles of 413, 414, 416 and 422 no longer
+  follow the interpreter's ``HTTPStatus`` phrase, which changed in 3.13).
 
 * DRF: ``IsAuthorized.contexts_from`` reads ``contexts_from`` on the view's
   ``get_serializer_class()`` (when it has one), not only ``serializer_class``.
@@ -283,10 +285,12 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   ``IsAuthorized`` must all pass (``permission_classes`` entries, operands of
   ``&``) and one overrides ``contexts_for``, an object is listed only if every
   one allows it, each in its own contexts, as its detail requires, and an
-  object they do not all allow to be read is a 404 on its detail too
-  (``AccessControlledAPIView.is_readable``); under ``|`` or ``~``, with one
-  overriding ``contexts_for``, an object is listed if any ``IsAuthorized``
-  allows it (``access.AnyOf``) and the detail lookup is not narrowed by the
+  object they do not all allow to be read is a 404 on its detail too. The list
+  and the detail's visibility read one requirement of the permissions
+  (``AccessControlledAPIView.rbac_requirement``): every entry and ``&`` operand
+  required, a ``|`` met by either operand (``access.AnyOf``; a non-RBAC operand
+  offers no alternative), ``~`` requiring nothing; with an ``IsAuthorized`` in
+  it overriding ``contexts_for``, the detail lookup is not narrowed by the
   column. With a custom
   ``contexts_for`` a column model's list was filtered by the column while its
   detail was decided by ``contexts_for``: a listed object could be a 404. Every
@@ -687,9 +691,11 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   (``lambda request: request.user if request.user.is_authenticated else
   None``) put it in ``request.auth``, so ``resolve_user`` skipped the session
   CSRF check: a cookie alone authorized a write. Whenever the user is the
-  session's authenticated user (from the session, ``request.auth`` or a
-  ``NINJA_USER`` hook), an unsafe request must pass the CSRF check; a hook
-  returning ``request.user`` no longer bypasses it.
+  session's user object itself (from the session, ``django_auth``, an auth or
+  a ``NINJA_USER`` hook returning ``request.user``), an unsafe request must pass
+  the CSRF check; a hook returning ``request.user`` no longer bypasses it. A
+  user a token authenticated is not checked, even with the same user's session
+  cookie, as DRF's ``TokenAuthentication`` before ``SessionAuthentication``.
 
 * ninja: an auth whose ``request.auth`` is not a user (an API key, say), with
   no ``NINJA_USER`` hook, authorized as the session's user whose cookie the
