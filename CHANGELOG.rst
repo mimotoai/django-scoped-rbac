@@ -233,6 +233,34 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
+* **Behaviour change (DRF):** ``scoped_rbac.urls`` registers no format-suffix
+  routes (``roles/1.json``, ``roles.json``) and no API root
+  (``scoped-rbac/``): both are a 404, as on ninja (on master they were served).
+  ``OpenRouter`` keeps ``DefaultRouter``'s routes for projects' own routers.
+
+* **Behaviour change (both front ends):** a create answers with the object read
+  back after the save through the view's queryset (annotations included), as an
+  update does: ``SaveCheck.create`` returns the copies it checked (the instance,
+  or a list), DRF's ``perform_create`` sets ``serializer.instance`` to it, and
+  ninja's ``crud_router`` create renders it (it rendered the saved instance,
+  without its annotations: a 500 after the commit). A write that moves the
+  object out of the queryset is read back through the base manager, without
+  the queryset's annotations (see the front ends' documentation).
+
+* **Behaviour change (ninja):** a method a path does not serve is answered
+  after the path's first operation's authentication (and the CSRF check) and
+  throttles, as DRF's ``initial()`` runs them: bad credentials are a 401 and a
+  throttled request a 429, not a 405. scrudful's automatic OPTIONS still
+  ignores ninja's ``auth`` (documented).
+
+* **Behaviour change (both front ends):** a body over Django's
+  ``DATA_UPLOAD_MAX_MEMORY_SIZE`` is a 413 ``request_too_large`` problem
+  (``problems.request_too_large_problem``; DRF's ``rest.RequestTooLarge``), the
+  same from both, not Django's HTML 400.
+
+* DRF: ``IsAuthorized.contexts_from`` reads ``contexts_from`` on the view's
+  ``get_serializer_class()`` (when it has one), not only ``serializer_class``.
+
 * **Behaviour change (both front ends):** a model without an ``rbac_context``
   column (contexts only from ``rbac_contexts``), a model with the column that
   defines its own ``rbac_contexts`` (a class attribute such as a property, or
@@ -254,8 +282,12 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   too, ``access.non_default_contexts_for``). DRF: when several
   ``IsAuthorized`` must all pass (``permission_classes`` entries, operands of
   ``&``) and one overrides ``contexts_for``, an object is listed only if every
-  one allows it, each in its own contexts, as its detail requires; under ``|``
-  or ``~`` the first ``IsAuthorized``'s ``contexts_for`` is used. With a custom
+  one allows it, each in its own contexts, as its detail requires, and an
+  object they do not all allow to be read is a 404 on its detail too
+  (``AccessControlledAPIView.is_readable``); under ``|`` or ``~``, with one
+  overriding ``contexts_for``, an object is listed if any ``IsAuthorized``
+  allows it (``access.AnyOf``) and the detail lookup is not narrowed by the
+  column. With a custom
   ``contexts_for`` a column model's list was filtered by the column while its
   detail was decided by ``contexts_for``: a listed object could be a 404. Every
   GET on a model without the column was a 500 (``FieldError``), also on master
@@ -650,6 +682,27 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * DRF answered 403 (401 anonymous) for an object stored in a context reserved
   only once normalised, where ninja answered 404: the reserved check now comes
   before the object permissions, a 404 on both.
+
+* **Security (ninja):** an auth callable returning the session's user
+  (``lambda request: request.user if request.user.is_authenticated else
+  None``) put it in ``request.auth``, so ``resolve_user`` skipped the session
+  CSRF check: a cookie alone authorized a write. Whenever the user is the
+  session's authenticated user (from the session, ``request.auth`` or a
+  ``NINJA_USER`` hook), an unsafe request must pass the CSRF check; a hook
+  returning ``request.user`` no longer bypasses it.
+
+* ninja: an auth whose ``request.auth`` is not a user (an API key, say), with
+  no ``NINJA_USER`` hook, authorized as the session's user whose cookie the
+  request also carried; it is the anonymous user, as documented. The
+  documentation now says that ``NinjaAPI(auth=...)`` requires authentication
+  (anonymous grants never apply, a hidden object is a 401), unlike DRF's
+  authentication classes, and how to configure it as DRF's (an auth list
+  ending with an accept-all callable).
+
+* Documented: deleting a Role deletes its assignments in every context, which
+  the delete does not check (a GitLab issue tracks it); ninja's ``TestClient``
+  sets no ``CONTENT_LENGTH`` / ``CONTENT_TYPE`` / ``REQUEST_METHOD``, so test
+  through Django's test ``Client`` or pass them.
 
 * ninja kept an inactive user, granting their roles: the session's (e.g. with
   ``AllowAllUsersModelBackend``, also without a CSRF check), ``request.auth``'s
