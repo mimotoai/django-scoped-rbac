@@ -217,12 +217,20 @@ def test_authorize_request_passes_undetermined_only_for_lists(
 
     if expected:
         access.authorize_request(
-            request_for(user), perm, [SOME_CONTEXT], list_request=list_request
+            request_for(user),
+            perm,
+            [SOME_CONTEXT],
+            list_request=list_request,
+            written=False,
         )
     else:
         with pytest.raises(access.AccessDenied):
             access.authorize_request(
-                request_for(user), perm, [SOME_CONTEXT], list_request=list_request
+                request_for(user),
+                perm,
+                [SOME_CONTEXT],
+                list_request=list_request,
+                written=False,
             )
 
 
@@ -651,13 +659,14 @@ def test_operators_get_the_instance_cel_gets_its_fields(user, monkeypatch):
 @pytest.mark.parametrize(
     "method, contexts, keeps, expected",
     [
-        ("POST", None, False, ([""], {"n": 1})),
-        ("POST", None, True, ([""], {"n": 1})),
-        ("PUT", None, False, ([""], {"n": 1})),
-        ("PUT", None, True, ([SOME_CONTEXT], None)),
-        ("PATCH", None, False, ([SOME_CONTEXT], None)),
-        ("PUT", ["A"], True, (["A"], {"n": 1})),
-        ("POST", [], False, ([], {"n": 1})),
+        # (contexts, resource, written): written when they come from the body.
+        ("POST", None, False, ([""], {"n": 1}, False)),
+        ("POST", None, True, ([""], {"n": 1}, False)),
+        ("PUT", None, False, ([""], {"n": 1}, False)),
+        ("PUT", None, True, ([SOME_CONTEXT], None, False)),
+        ("PATCH", None, False, ([SOME_CONTEXT], None, False)),
+        ("PUT", ["A"], True, (["A"], {"n": 1}, True)),
+        ("POST", [], False, ([], {"n": 1}, True)),
     ],
 )
 def test_request_contexts_decides_a_body_writing_no_context_by_method(
@@ -756,3 +765,29 @@ def test_a_passed_check_is_not_reused_for_another_user(user, django_user_model):
 
     with pytest.raises(access.AccessDenied):
         access.authorize_request(request, permission, ["A"], body, list_request=False)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "resource",
+    [None, {"rbac_context": "x"}, [{"a": 1}], "s", SimpleNamespace(a=1)],
+    ids=["none", "mapping", "list", "string", "object"],
+)
+@pytest.mark.parametrize("context", ["__x", "__SOME_CONTEXT__", "*"])
+def test_authorize_request_refuses_reserved_contexts_it_is_given(
+    user, resource, context
+):
+    # Contexts a caller names (written, the default) are refused when
+    # reserved, whatever the resource; the library's own SOME_CONTEXT
+    # (written=False) is not.
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    request = request_for(user, "POST")
+    permission = Permission("http.POST", EXAMPLE)
+
+    with pytest.raises(access.ReservedContext):
+        access.authorize_request(
+            request, permission, [context], resource, list_request=False
+        )
+    access.authorize_request(
+        request, permission, [SOME_CONTEXT], None, list_request=False, written=False
+    )

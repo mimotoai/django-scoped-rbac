@@ -311,7 +311,7 @@ def _item_request(
     contexts_from: Callable[[Mapping], Sequence[str]],
     content: Mapping | None,
     post_save_checked: bool,
-) -> tuple[Permission, list[str], Mapping | None]:
+) -> tuple[Permission, list[str], Mapping | None, bool]:
     """
     The request-level check of an item or create request on resource type
     `iri`, as ``IsAuthorized.has_permission`` makes it: ``(permission,
@@ -328,14 +328,13 @@ def _item_request(
     permission = _permission(request, iri)
     if _reads_body(request):
         content = access.contexts_body(content)
-        contexts, resource = access.request_contexts(
+        return permission, *access.request_contexts(
             request.method,
             content,
             access.call_contexts_from(contexts_from, content, where=iri),
             put_keeps_context=post_save_checked,
         )
-        return permission, contexts, resource
-    return permission, [SOME_CONTEXT], None
+    return permission, [SOME_CONTEXT], None, False
 
 
 def item_check(
@@ -391,11 +390,11 @@ def item_check(
         content = None
         if _reads_body(request):
             content = request_json(request)
-        permission, contexts, resource = _item_request(
+        permission, contexts, resource, written = _item_request(
             request, iri, contexts_from, content, post_save_checked
         )
         access.authorize_request(
-            request, permission, contexts, resource, list_request=False
+            request, permission, contexts, resource, list_request=False, written=written
         )
 
     return {"before": before}
@@ -452,7 +451,7 @@ def rbac_load(
     def load(request, **params):
         resolve_user(request)
         content = _contexts_content(request) if _reads_body(request) else None
-        permission, contexts, resource = _item_request(
+        permission, contexts, resource, written = _item_request(
             request, iri, contexts_from, content, post_save_checked
         )
 
@@ -486,6 +485,7 @@ def rbac_load(
                 contexts_for,
                 contexts=contexts,
                 resource=resource,
+                written=written,
             )
             if not post_save_checked and request.method == "PATCH":
                 _check_patch_destination(request, permission, contexts_from, obj)
@@ -540,7 +540,7 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
     contexts = list(contexts)
     resource = {**access.cel_mapping(request, obj), **access.body_mapping(content)}
     access.authorize_request(
-        request, permission, contexts, resource, list_request=False
+        request, permission, contexts, resource, list_request=False, written=True
     )
 
 
@@ -609,6 +609,7 @@ def list_check(
             _permission(request, f"{iri}/list"),
             [SOME_CONTEXT],
             list_request=True,
+            written=False,
         )
 
     def after_throttles(request, **path_params) -> None:
@@ -644,11 +645,18 @@ def authorize_write(
     ``request_content(request)``, as DRF's ``IsAuthorized`` does, not a validated
     payload (whose defaults would decide conditions on fields the body omits)."""
     resolve_user(request)
-    contexts, _ = access.request_contexts(
+    contexts, default_resource, written = access.request_contexts(
         request.method, resource, contexts, put_keeps_context=False
     )
+    # Contexts the body writes are refused if reserved, whatever `resource` is
+    # (a mapping, a list, a payload); the library's SOME_CONTEXT is not.
     access.authorize_request(
-        request, _permission(request, iri), contexts, resource, list_request=False
+        request,
+        _permission(request, iri),
+        contexts,
+        resource if written else default_resource,
+        list_request=False,
+        written=written,
     )
 
 

@@ -396,7 +396,9 @@ def call_contexts_from(contexts_from, body, *, where: str | None = None):
 
 def request_contexts(method: str, content, contexts, *, put_keeps_context: bool):
     """
-    The contexts and resource of a PUT's or POST's request-level check, from
+    The contexts, resource and provenance (``written``: the contexts come from
+    the body, so a reserved one is refused; ``False`` for the library's own
+    default) of a PUT's or POST's request-level check, from
     `contexts`, what ``contexts_from`` says the body writes (a list, or
     ``None`` for no context), with the body as the resource:
 
@@ -414,9 +416,9 @@ def request_contexts(method: str, content, contexts, *, put_keeps_context: bool)
     resource = body_mapping(content)
     if contexts is None:
         if method == "PATCH" or (method == "PUT" and put_keeps_context):
-            return [SOME_CONTEXT], None
-        return [DEFAULT_CONTEXT], resource
-    return list(contexts), resource
+            return [SOME_CONTEXT], None, False
+        return [DEFAULT_CONTEXT], resource, False
+    return list(contexts), resource, True
 
 
 def _listed(value) -> list:
@@ -500,6 +502,7 @@ def authorize_request(
     resource=None,
     *,
     list_request: bool,
+    written: bool = True,
 ) -> None:
     """
     The request-level check, made before any object is looked up: raise
@@ -520,10 +523,14 @@ def authorize_request(
     parameter reads one value) needs `permission` in each of its values: the
     object's one ``rbac_context`` may be any of them.
 
-    A body naming a reserved context (``__``-prefixed, ``__SOME_CONTEXT__``
-    included, under which every grant is also held, or ``"*"``) is refused
-    first, whatever the user's grants (`ReservedContext`, 400), as the
-    post-save check refuses an object saved in one.
+    `contexts` that are `written` (the default: the contexts a body writes, or
+    any a caller names) are refused first if one is reserved (``__``-prefixed,
+    ``__SOME_CONTEXT__`` included, under which every grant is also held, or
+    ``"*"``), whatever the user's grants and whatever `resource` is
+    (`ReservedContext`, 400), as the post-save check refuses an object saved
+    in one. Only the library's own ``SOME_CONTEXT``, standing for "any
+    context" where nothing is written (a list, a GET, a PATCH or PUT writing
+    no context: ``written=False``), is not.
 
     A check that passed is recorded on the request (by its permission,
     contexts, resource and kind) and not evaluated again: a write's hooks make
@@ -532,10 +539,12 @@ def authorize_request(
     difference evaluates it again; a refusal is never recorded.
     """
     key = _check_key(request, permission, contexts, resource, list_request)
+    if key is not None:
+        key = (*key, written)
     passed = _passed_checks(request)
     if key is not None and key in passed:
         return
-    if isinstance(resource, Mapping):
+    if written:
         check_not_reserved(_flattened(contexts))
     if not may_request(
         request, permission, contexts, resource, allow_undetermined=list_request
@@ -608,7 +617,9 @@ def scope_queryset(
 def authorized_list(request, queryset: QuerySet, permission: Permission) -> QuerySet:
     """`authorize_request` for a list (`SOME_CONTEXT`, ``list_request=True``),
     then `queryset` filtered per object (`filter_authorized`)."""
-    authorize_request(request, permission, [SOME_CONTEXT], list_request=True)
+    authorize_request(
+        request, permission, [SOME_CONTEXT], list_request=True, written=False
+    )
     return filter_authorized(queryset, policy_for(request), permission, request=request)
 
 
@@ -620,6 +631,7 @@ def authorized_object(
     *,
     contexts: Sequence[str] | None = None,
     resource=None,
+    written: bool | None = None,
 ) -> models.Model:
     """
     The object `load()` returns, if `permission` is allowed on it, in this order:
@@ -639,6 +651,8 @@ def authorized_object(
         [SOME_CONTEXT] if contexts is None else contexts,
         resource,
         list_request=False,
+        # Contexts given are those a body writes unless said otherwise.
+        written=(contexts is not None) if written is None else written,
     )
     obj = load()
     if obj is None:

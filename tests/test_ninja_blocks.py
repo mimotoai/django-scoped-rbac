@@ -1309,3 +1309,39 @@ def test_ninjas_own_type_errors_are_null_only_for_null(value, code):
 
     assert_problem(response, 400, "invalid")
     assert response.json()["errors"]["inner.count"][0]["code"] == code
+
+
+def test_authorize_write_for_a_patch_writing_no_context_is_not_reserved(user):
+    # contexts None (the PATCH writes none): the library's own SOME_CONTEXT is
+    # no reserved context the body names (it was a 400).
+    grant(user, {"http.PATCH": [EXAMPLE]}, "A")
+    request = RequestFactory().patch("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+
+    authorize_write(request, EXAMPLE, None, {"name": "x"})
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [
+        [{"rbac_context": "__SOME_CONTEXT__"}],
+        ExampleIn(name="x", rbac_context="__SOME_CONTEXT__"),
+        None,
+        {"rbac_context": "__SOME_CONTEXT__"},
+        "x",
+    ],
+    ids=["list", "pydantic", "none", "mapping", "string"],
+)
+def test_authorize_write_refuses_reserved_contexts_whatever_the_resource(
+    user, resource
+):
+    # The contexts a body writes are refused when reserved, whatever the
+    # resource's type (a bulk list or a payload skipped the refusal).
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    request = RequestFactory().post("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+
+    with pytest.raises(access.ReservedContext):
+        authorize_write(request, EXAMPLE, ["__SOME_CONTEXT__"], resource)

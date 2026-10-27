@@ -167,7 +167,7 @@ class IsAuthorized(permissions.BasePermission):
             # context keeps the object's (the viewset's post-save check sees
             # where it lands): checked as a PATCH.
             content = access.contexts_body(request.data)
-            rbac_contexts, resource = access.request_contexts(
+            rbac_contexts, resource, written = access.request_contexts(
                 request.method,
                 content,
                 access.call_contexts_from(
@@ -181,6 +181,7 @@ class IsAuthorized(permissions.BasePermission):
         else:
             resource = None
             rbac_contexts = [SOME_CONTEXT]
+            written = False
         permission = policy.Permission(
             http_action_iri_for(request), view.resource_type_iri_for(request)
         )
@@ -197,6 +198,7 @@ class IsAuthorized(permissions.BasePermission):
                     request.method in ("GET", "HEAD")
                     and self._defers_to_object_checks(request, view)
                 ),
+                written=written,
             )
         except access.AccessDenied:
             return False
