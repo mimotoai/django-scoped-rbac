@@ -234,14 +234,25 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 **Changed:**
 
 * **Behaviour change (both front ends):** a model without an ``rbac_context``
-  column (contexts only from ``rbac_contexts``) is scoped per object: a list
-  keeps the objects allowed in any one of their contexts (``contexts_for``), a
-  detail lookup is decided by the object check. An object in a context granting
-  the list outright is kept without evaluation; only objects whose grant needs a
-  condition evaluated count against ``CONDITIONAL_LIST_MAX_ROWS``. Every GET on
-  such a model was a 500 (``FieldError``), also on master through
-  ``RbacFilter``. ``contexts_for`` is called once per object: prefetch the
-  relations it reads in the view's queryset (see *Models without an
+  column (contexts only from ``rbac_contexts``), and any model with a custom
+  ``contexts_for``, is scoped per object, so that a list shows what a detail
+  request shows: a list keeps the objects allowed in any one of their contexts
+  (``contexts_for``), a detail lookup is not narrowed by context and is decided
+  by the object check. Every object the list examines counts against
+  ``CONDITIONAL_LIST_MAX_ROWS`` (400 ``conditional_list_too_large`` past it,
+  whose message now reads "This list needs checking object by object on more
+  objects than the configured limit; ..."); an unrestricted policy (a grant in
+  ``"*"``, a superuser's) lists without it. A large list of such a model needs
+  the column and the default contexts, or an unrestricted grant. A
+  ``contexts_for`` is custom when declared: DRF, an ``IsAuthorized`` subclass
+  overriding it (``permissions.custom_contexts_for``); ninja, ``contexts_for=``
+  given to ``crud_router``, ``rbac_load``, ``list_check`` or
+  ``authorized_list`` (their default is now ``None``). With a custom
+  ``contexts_for`` a column model's list was filtered by the column while its
+  detail was decided by ``contexts_for``: a listed object could be a 404. Every
+  GET on a model without the column was a 500 (``FieldError``), also on master
+  through ``RbacFilter``. ``contexts_for`` is called once per object: prefetch
+  the relations it reads in the view's queryset (see *Models without an
   rbac_context column* in the policies documentation).
 
 * **Behaviour change (both front ends):** an object's reserved contexts
@@ -252,8 +263,17 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   per-object list filter): ``rbac_contexts`` of ``["__SOME_CONTEXT__"]`` made
   an object readable by anyone with a grant anywhere. An object whose only
   contexts are reserved has none: only a superuser may read or act on it (404
-  to everyone else), and only a superuser's list includes it, even under a
-  grant in every context.
+  to everyone else), and no list but an unrestricted one includes it.
+
+* **Behaviour change (both front ends):** a create's save must return what it
+  created (``access.SaveCheck.create``: DRF's ``perform_create``, ninja's
+  ``save_checked``): the saved instance, or the saved instances of a
+  ``many=True`` create. Anything else (``None``, e.g.
+  ``save_checked(..., instance=None, save=obj.save)``, or a serializer whose
+  ``create()`` returns an unsaved instance) is rolled back with a
+  ``TypeError``: what was saved could not be checked, and was kept unchecked
+  (no reserved-context or post-save check). An update's save may still return
+  ``None`` for the instance itself.
 
 * **Behaviour change (DRF):** the object checks (``IsAuthorized``'s
   ``has_object_permission`` and ``has_context_permission``, and
@@ -622,14 +642,17 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   only once normalised, where ninja answered 404: the reserved check now comes
   before the object permissions, a 404 on both.
 
-* ninja kept an inactive session user (e.g. with
-  ``AllowAllUsersModelBackend``), granting their roles without a CSRF check;
-  it is the anonymous user now, as with DRF's ``SessionAuthentication``.
+* ninja kept an inactive user, granting their roles: the session's (e.g. with
+  ``AllowAllUsersModelBackend``, also without a CSRF check), ``request.auth``'s
+  (``django_auth``, an auth class returning one) and the ``NINJA_USER``
+  hook's. Every inactive user ``resolve_user`` yields is the anonymous user
+  now, as with DRF's authentication.
 
-* The memo of passed request-level checks is keyed by the request's user (a
-  check passed for one user answered for the next after ``request.user``
-  changed) and by the identity of the resource, which it keeps (not a JSON dump
-  of the body per check). A ``contexts_from`` that raises on a body shape is logged at ERROR
+* The memo of passed request-level checks added on this branch is removed:
+  every check is evaluated (about 7 µs with a CEL condition; a write makes two
+  or three). It answered for the previous user after ``request.user`` changed,
+  and, keyed by the body's identity, for a body changed in place between two
+  checks, whose conditions were then not evaluated again. A ``contexts_from`` that raises on a body shape is logged at ERROR
   with its traceback, naming the view or operation (still refused, 403).
 
 * A checked save reads its row once after the save (twice before: a refresh
