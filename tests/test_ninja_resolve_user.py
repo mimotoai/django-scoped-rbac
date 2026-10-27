@@ -6,12 +6,16 @@ import pytest
 from django.test import Client
 from django.urls import include, path
 from ninja import NinjaAPI
-from ninja.security import APIKeyHeader
+from ninja.security import APIKeyHeader, HttpBearer
+from rest_framework.authentication import SessionAuthentication, TokenAuthentication
+from rest_framework.authtoken.models import Token
+from rest_framework.routers import SimpleRouter
 from scrudful.ninja import ScrudfulRouter
 
 import scoped_rbac.ninja.api
 from scoped_rbac import conf
 from scoped_rbac.ninja import install_error_handlers
+from scoped_rbac.rest import RoleViewSet
 
 from .helpers import ROLE, grant
 
@@ -30,6 +34,22 @@ class Key(APIKeyHeader):
         return {"client": "public"} if key == "public-client" else None
 
 
+class Bearer(HttpBearer):
+    def authenticate(self, request, token):
+        # A token naming a user: a fresh User object, as a token lookup gives.
+        from django.contrib.auth import get_user_model
+
+        return get_user_model().objects.filter(username=token).first()
+
+
+class TokenRoles(RoleViewSet):
+    authentication_classes = [TokenAuthentication, SessionAuthentication]
+
+
+token_router = SimpleRouter()
+token_router.register("roles", TokenRoles, basename="role")
+
+
 def api(namespace, auth=None):
     built = NinjaAPI(
         urls_namespace=namespace,
@@ -46,6 +66,8 @@ urlpatterns = [
     path("plain/", api("plain").urls),
     path("authed/", api("authed", session_auth).urls),
     path("keyed/", api("keyed", Key()).urls),
+    path("bearer/", api("bearer", Bearer()).urls),
+    path("drf/scoped-rbac/", include(token_router.urls)),
     path("semantic/", include("scoped_rbac.semantic_urls")),
 ]
 
@@ -100,3 +122,30 @@ def test_an_auth_that_is_not_a_user_is_the_anonymous_user(user):
 
     assert listed.status_code == 401, listed.content
     assert created.status_code == 401, created.content
+
+
+@pytest.mark.parametrize("method, route", [("POST", "roles/"), ("PATCH", "roles/")])
+def test_a_token_user_with_the_session_cookie_is_not_csrf_checked(user, method, route):
+    # Authenticated by a token (a fresh user object, though the same user as
+    # the session's): no CSRF check, as DRF's [TokenAuthentication,
+    # SessionAuthentication] has it, for a write and before a 405.
+    grant(user, {"http.POST": [ROLE], "http.GET": [ROLE]}, "")
+    token = Token.objects.create(user=user)
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+    statuses = {}
+    for mount, header in (
+        ("drf", f"Token {token.key}"),
+        ("bearer", f"Bearer {user.username}"),
+    ):
+        response = client.generic(
+            method,
+            f"/{mount}/scoped-rbac/{route}",
+            '{"definition": {}}',
+            content_type="application/json",
+            headers={"Authorization": header},
+        )
+        statuses[mount] = response.status_code
+
+    expected = 201 if method == "POST" else 405
+    assert statuses == {"drf": expected, "bearer": expected}

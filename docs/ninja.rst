@@ -389,11 +389,14 @@ CSRF exemption.
 Consequences:
 
 * **Session-cookie APIs**: ninja's views are CSRF-exempt, so a cookie alone would
-  authorize a write. When the user is the session's, however it arrives (the
-  session itself, an auth callable returning ``request.user``, a ``NINJA_USER``
-  hook returning it), an unsafe request by an authenticated user must pass
-  Django's CSRF check, as DRF's ``SessionAuthentication`` enforces it: 403
-  ``"CSRF Failed: <reason>"``.
+  authorize a write. When the user is the session's user object, however it
+  arrives (the session itself, ``django_auth``, an auth callable returning
+  ``request.user``, a ``NINJA_USER`` hook returning it), an unsafe request by an
+  authenticated user must pass Django's CSRF check, as DRF's
+  ``SessionAuthentication`` enforces it: 403 ``"CSRF Failed: <reason>"``. A user
+  an auth found otherwise (a token, say) is not CSRF-checked, even with the same
+  user's session cookie, as DRF's ``TokenAuthentication`` before
+  ``SessionAuthentication``.
 * **API-key auth** (a ninja auth class whose ``request.auth`` is not a user) without a
   ``NINJA_USER`` hook authorizes as the anonymous user, never as the session's
   user whose cookie the request may also carry: set the hook to map the key to a

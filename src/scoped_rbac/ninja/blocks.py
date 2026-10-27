@@ -89,7 +89,8 @@ def resolve_user(request) -> None:
 
     Whichever it is, an inactive user (``is_active`` false) is the anonymous
     user, as DRF's authentication has it. When it is the session's user
-    (however it arrives: the session, an auth returning it, the hook), as
+    object (however it arrives: the session, an auth returning
+    ``request.user``, a hook returning it), as
     DRF's ``SessionAuthentication`` does, a request with an unsafe method by
     an authenticated (active) user must pass Django's CSRF check, else
     ``AccessDenied`` (403, ``"CSRF Failed: <reason>"``): ninja's views are
@@ -131,21 +132,15 @@ def resolve_user(request) -> None:
 
 
 def _is_same_user(user, session_user) -> bool:
-    """Whether `user` is the session's authenticated user (the same object, or
-    the same model and primary key)."""
-    if session_user is None or not getattr(session_user, "is_authenticated", False):
-        return False
-    if user is session_user:
-        return True
-    meta, session_meta = (
-        getattr(user, "_meta", None),
-        getattr(session_user, "_meta", None),
-    )
+    """Whether `user` is the session's authenticated user object itself (the
+    one Django's middleware set, which ``django_auth``, an auth callable
+    returning ``request.user`` and a ``NINJA_USER`` hook ``lambda r: r.user``
+    all return): not a user a token authenticated, though it be the same user,
+    as DRF checks CSRF only when ``SessionAuthentication`` authenticated."""
     return (
-        meta is not None
-        and session_meta is not None
-        and meta.concrete_model is session_meta.concrete_model
-        and user.pk == session_user.pk
+        session_user is not None
+        and getattr(session_user, "is_authenticated", False)
+        and user is session_user
     )
 
 
