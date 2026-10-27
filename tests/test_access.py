@@ -714,57 +714,6 @@ def test_request_contexts_decides_a_body_writing_no_context_by_method(
     )
 
 
-@pytest.mark.django_db
-def test_an_identical_passed_check_is_not_evaluated_again(user, monkeypatch):
-    grant(user, {"http.POST": [EXAMPLE]}, "A")
-    request = request_for(user, "POST")
-    permission = Permission("http.POST", EXAMPLE)
-    calls = []
-    may_request = access.may_request
-
-    def counting(*args, **kwargs):
-        calls.append(args)
-        return may_request(*args, **kwargs)
-
-    monkeypatch.setattr(access, "may_request", counting)
-    body = {"rbac_context": "A", "name": "x"}
-
-    access.authorize_request(request, permission, ["A"], body, list_request=False)
-    access.authorize_request(request, permission, ["A"], body, list_request=False)
-    assert len(calls) == 1
-    # The resource is keyed by identity: an equal copy is evaluated again, as
-    # is any other difference; a refusal is never recorded.
-    access.authorize_request(request, permission, ["A"], dict(body), list_request=False)
-    assert len(calls) == 2
-    access.authorize_request(
-        request, permission, ["A"], {**body, "name": "y"}, list_request=False
-    )
-    assert len(calls) == 3
-    for _ in range(2):
-        with pytest.raises(access.AccessDenied):
-            access.authorize_request(
-                request, permission, ["B"], body, list_request=False
-            )
-    assert len(calls) == 5
-
-
-@pytest.mark.django_db
-def test_a_passed_check_keeps_its_resource_so_its_id_is_not_reused(user, monkeypatch):
-    # The memo holds the resource it was keyed by: a later resource cannot
-    # get the id of one already collected and be taken for it.
-    grant(user, {"http.POST": [EXAMPLE]}, "A")
-    request = request_for(user, "POST")
-    permission = Permission("http.POST", EXAMPLE)
-    access.authorize_request(
-        request, permission, ["A"], {"rbac_context": "A"}, list_request=False
-    )
-    import gc
-
-    gc.collect()
-    (kept,) = access._passed_checks(request).values()
-    assert {"rbac_context": "A"} in kept
-
-
 @pytest.mark.parametrize(
     "body, contexts",
     [
@@ -888,3 +837,19 @@ def test_a_non_concrete_rbac_context_is_read_from_the_instance():
         _meta=_model_whose_rbac_context_is(field)._meta, rbac_context="A"
     )
     assert access._stored_column(instance, "default") == "A"
+
+
+@pytest.mark.django_db
+def test_a_body_changed_in_place_is_checked_again(user):
+    # The same body object, changed between two checks of a request: the
+    # second check sees the change (a condition on it is evaluated again).
+    grant(user, {"http.POST": {EXAMPLE: {"condition": "name == 'x'"}}}, "A")
+    request = request_for(user, "POST")
+    permission = Permission("http.POST", EXAMPLE)
+    body = {"rbac_context": "A", "name": "x"}
+    access.authorize_request(request, permission, ["A"], body, list_request=False)
+
+    body["name"] = "y"
+
+    with pytest.raises(access.AccessDenied):
+        access.authorize_request(request, permission, ["A"], body, list_request=False)

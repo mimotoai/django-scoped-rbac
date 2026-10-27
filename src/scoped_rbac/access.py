@@ -5,7 +5,6 @@ framework, so the DRF classes and other front ends can share it.
 """
 
 import functools
-import json
 import logging
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -554,20 +553,9 @@ def authorize_request(
     context" where nothing is written (a list, a GET, a PATCH or PUT writing
     no context: ``written=False``), is not.
 
-    A check that passed is recorded on the request (by its user, permission,
-    contexts, kind and the identity of its resource, which the record keeps
-    alive) and not evaluated again: a write's hooks make the identical check
-    up to three times (e.g. ninja's ``item_check``, then ``rbac_load`` or
-    ``authorize_write``, then scrudful's reload), with the same parsed body.
-    Any difference, an equal copy of the resource included, evaluates it
-    again; a refusal is never recorded.
+    Every call evaluates the check (a write's hooks may make it two or three
+    times, each seeing the body as it is then).
     """
-    key = _check_key(request, permission, contexts, resource, list_request)
-    if key is not None:
-        key = (*key, written)
-    passed = _passed_checks(request)
-    if key is not None and key in passed:
-        return
     if written:
         check_not_reserved(_flattened(contexts))
     if not may_request(
@@ -580,41 +568,6 @@ def authorize_request(
         and all(may_request(request, permission, [value], resource) for value in column)
     ):
         raise AccessDenied()
-    if key is not None:
-        # The user and resource are kept so that their ids, in the key, are
-        # not reused by other objects for the rest of the request.
-        passed[key] = (request_user(request), resource)
-
-
-_PASSED_CHECKS_ATTR = "_scoped_rbac_passed_checks"
-
-
-def _passed_checks(request) -> dict:
-    """The request-level checks that passed for `request`, each key mapped to
-    the user and resource it names by id (on the object itself: a DRF
-    ``Request`` and its ``HttpRequest`` keep their own)."""
-    try:
-        attributes = vars(request)
-    except TypeError:
-        return {}
-    return attributes.setdefault(_PASSED_CHECKS_ATTR, {})
-
-
-def _check_key(request, permission, contexts, resource, list_request):
-    """What makes two request-level checks identical: the same user
-    (``policy_for`` re-resolves when ``request.user`` changes) and the same
-    resource object (by identity, not by value), or ``None`` when it cannot be
-    told (a resource that is neither ``None`` nor a mapping): such a check is
-    always evaluated."""
-    user = request_user(request)
-    who = (id(user), getattr(user, "pk", None))
-    if resource is not None and not isinstance(resource, Mapping):
-        return None
-    try:
-        written = json.dumps(list(contexts), allow_nan=True)
-    except (TypeError, ValueError, RecursionError):
-        return None
-    return (who, permission, written, id(resource), list_request)
 
 
 def scope_queryset(

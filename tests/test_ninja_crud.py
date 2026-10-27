@@ -1243,52 +1243,6 @@ def test_a_crud_router_list_filters_its_rows_once(user, monkeypatch):
     assert len(calls) == 1
 
 
-_BODY_EVALUATIONS = []
-
-
-def _counting_operator(resource, configuration):
-    if isinstance(resource, dict) and "name" in resource:
-        _BODY_EVALUATIONS.append(resource)
-    return True
-
-
-@pytest.mark.parametrize("method", ["POST", "PUT"])
-def test_a_crud_write_evaluates_its_body_condition_once(user, monkeypatch, method):
-    # item_check's before, then rbac_load or the create's authorize_write, make
-    # the identical request-level check (same permission, contexts and body):
-    # the condition is evaluated once.
-    from scoped_rbac import conf
-
-    from .semantic.exchanges import call
-
-    sources = conf.scoped_rbac_settings().sources
-    monkeypatch.setattr(
-        conf,
-        "RESOLVED_SETTINGS",
-        conf.Settings([*sources, {"OPERATORS": {"counting": _counting_operator}}]),
-    )
-    _BODY_EVALUATIONS.clear()
-    counting = {"condition": {"operator": "counting"}}
-    grant(user, {f"http.{m}": {EXAMPLE: counting} for m in ("POST", "PUT")}, "A")
-    grant(user, {"http.GET": [EXAMPLE]}, "A")
-    target = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
-    path = "example/example-access-controlled-models/"
-    if method == "PUT":
-        path += f"{target.pk}/"
-
-    exchange = call(
-        "ninja",
-        user,
-        method,
-        path,
-        json={"name": "b", "rbac_context": "A"},
-        headers={"If-Match": "*"},
-    )
-
-    assert exchange.status in (200, 201), exchange
-    assert len(_BODY_EVALUATIONS) == 1
-
-
 @pytest.mark.parametrize("front_end", ["drf", "ninja"])
 @pytest.mark.parametrize("csrf", [True, False])
 @pytest.mark.django_db
