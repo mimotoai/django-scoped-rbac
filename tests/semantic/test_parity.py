@@ -341,3 +341,17 @@ def test_listed_contexts_are_checked_where_the_object_lands(
     for front_end in FRONT_ENDS:
         exchange = run(CASES_BY_ID[name], front_end, user, clock, monkeypatch)
         assert exchange.status == status, (front_end, exchange)
+
+
+MULTI_CASES = [c for c in CASES if c.id.startswith("multi-post-")]
+
+
+@pytest.mark.parametrize("case", MULTI_CASES, ids=[c.id for c in MULTI_CASES])
+@pytest.mark.django_db
+def test_list_and_non_object_bodies_never_500(case, user, clock, monkeypatch):
+    statuses = {
+        front_end: run(case, front_end, user, clock, monkeypatch).status
+        for front_end in FRONT_ENDS
+    }
+
+    assert statuses["drf"] == statuses["ninja"] < 500, statuses

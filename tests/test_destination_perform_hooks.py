@@ -9,6 +9,7 @@ from rest_framework import serializers
 from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from scoped_rbac import access
 from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
@@ -344,10 +345,9 @@ def test_annotated_rbac_contexts_into_granted_context_are_allowed(user):
 
 
 class BulkSerializer(ExampleNamedModelSerializer):
-    @classmethod
-    def contexts_from(cls, content):
-        items = content if isinstance(content, list) else [content]
-        return [item.get("rbac_context", "") for item in items]
+    contexts_from = staticmethod(
+        access.contexts_of_each(lambda item: [item.get("rbac_context", "")])
+    )
 
 
 class BulkCreateViewSet(NamedModelViewSet):

@@ -4,6 +4,7 @@ checks made against it, and the save/re-check sequence. It imports no web
 framework, so the DRF classes and other front ends can share it.
 """
 
+import functools
 import json
 import logging
 import unicodedata
@@ -327,10 +328,66 @@ def body_contexts(content) -> list | None:
 
 
 def body_mapping(content) -> Mapping:
-    """`content` (a parsed body) as ``contexts_from`` and conditions read it:
-    itself when it is a mapping, else ``{}`` (a JSON list, string, number or
-    null has no fields)."""
+    """`content` (a parsed body) as conditions read it: itself when it is a
+    mapping, else ``{}`` (a JSON list, string, number or null has no
+    fields)."""
     return content if isinstance(content, Mapping) else {}
+
+
+def contexts_body(content):
+    """`content` (a parsed body) as a ``contexts_from`` gets it, on both front
+    ends: a mapping or a list (e.g. a bulk create) as it is, ``{}`` for a JSON
+    string, number or null."""
+    return content if isinstance(content, (Mapping, list)) else {}
+
+
+def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
+    """
+    A ``contexts_from`` built from `item_contexts`, the contexts one object
+    body writes (or ``None``), that also takes a list body (a bulk create):
+    the union of what its object items write; an item that is not an object
+    writes none. ``None`` when nothing writes a context::
+
+        @access.contexts_of_each
+        def contexts_from(item):
+            if "rbac_context" not in item:
+                return None
+            return [item["rbac_context"]]
+    """
+
+    @functools.wraps(item_contexts)
+    def contexts_from(body):
+        items = body if isinstance(body, list) else [body]
+        written, writes = [], False
+        for item in items:
+            if not isinstance(item, Mapping):
+                continue
+            contexts = item_contexts(item)
+            if contexts is None:
+                continue
+            writes = True
+            written.extend(c for c in _listed(contexts) if c not in written)
+        return written if writes else None
+
+    return contexts_from
+
+
+def call_contexts_from(contexts_from, body):
+    """``contexts_from(body)``, failing closed: one that raises on a body
+    shape it does not expect (an ``AttributeError``, ``TypeError``,
+    ``KeyError`` or ``ValueError``, e.g. ``body.get`` on a list) names no
+    context that could be allowed (``[]``: the request is refused, 403), on
+    both front ends, rather than a 500. The error is logged."""
+    try:
+        return contexts_from(body)
+    except (AttributeError, TypeError, KeyError, ValueError):
+        logger.warning(
+            "contexts_from %r raised on a %s body: refused",
+            contexts_from,
+            type(body).__name__,
+            exc_info=True,
+        )
+        return []
 
 
 def request_contexts(method: str, content, contexts, *, put_keeps_context: bool):

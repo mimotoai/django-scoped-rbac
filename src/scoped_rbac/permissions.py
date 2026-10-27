@@ -166,12 +166,13 @@ class IsAuthorized(permissions.BasePermission):
             # conditions read {} for it (fail closed). A PUT that writes no
             # context keeps the object's (the viewset's post-save check sees
             # where it lands): checked as a PATCH.
-            data = request.data
-            content = data if isinstance(data, list) else access.body_mapping(data)
+            content = access.contexts_body(request.data)
             rbac_contexts, resource = access.request_contexts(
                 request.method,
                 content,
-                self.contexts_from(view, content),
+                access.call_contexts_from(
+                    lambda body: self.contexts_from(view, body), content
+                ),
                 put_keeps_context=True,
             )
         else:

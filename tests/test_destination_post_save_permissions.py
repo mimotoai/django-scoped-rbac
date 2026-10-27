@@ -3,6 +3,7 @@
 import pytest
 from rest_framework.permissions import BasePermission, IsAuthenticated
 
+from scoped_rbac import access
 from scoped_rbac.models import RoleAssignment
 from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.rest import RoleAssignmentViewSet
@@ -25,7 +26,7 @@ from .helpers import (
     with_permissions,
 )
 from .models import ExampleAccessControlledModel, ExampleBothContextsModel
-from .serializers import ExampleBothContextsModelSerializer
+from .serializers import ExampleBothContextsModelSerializer, ExampleNamedModelSerializer
 
 
 class NotLocked(BasePermission):
@@ -196,9 +197,13 @@ def test_a_create_does_not_grant_its_own_post_save_check(user):
 class AnyOneContextSerializer(ExampleBothContextsModelSerializer):
     """A multi-context body: any one of its contexts passes the request check."""
 
-    @classmethod
-    def contexts_from(cls, body):
-        return [body.get("rbac_context", ""), body.get("ctx_a", "")]
+    contexts_from = staticmethod(
+        access.contexts_of_each(
+            lambda item: (
+                [item[k] for k in ("rbac_context", "ctx_a") if k in item] or None
+            )
+        )
+    )
 
 
 class AnyOneContextViewSet(BothContextsViewSet):
@@ -244,3 +249,27 @@ def test_a_wrapped_default_contexts_from_keeps_a_puts_context(user, permission):
     assert response.status_code == 200, response.content
     target.refresh_from_db()
     assert (target.rbac_context, target.name) == ("A", "b")
+
+
+class RaisingContextsSerializer(ExampleNamedModelSerializer):
+    """An adopter contexts_from that assumes an object body."""
+
+    @classmethod
+    def contexts_from(cls, body):
+        return [body.get("rbac_context", "")]
+
+
+class RaisingContextsViewSet(NamedModelViewSet):
+    serializer_class = RaisingContextsSerializer
+
+
+@pytest.mark.parametrize("body", [[1], [{"rbac_context": "A"}]])
+@pytest.mark.django_db
+def test_a_contexts_from_raising_on_a_body_shape_refuses_it(user, body):
+    # body.get on a list: refused (403), as on ninja, not a 500.
+    grant(user, {"http.POST": [EXAMPLE]}, "A", "")
+
+    response = call_view(RaisingContextsViewSet, user, "post", body)
+
+    assert_permission_denied(response)
+    assert not ExampleAccessControlledModel.objects.exists()

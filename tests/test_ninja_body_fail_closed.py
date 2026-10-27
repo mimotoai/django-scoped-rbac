@@ -20,6 +20,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from scrudful.ninja import ScrudfulRouter, scrudful
 
+from scoped_rbac import access
 from scoped_rbac.ninja import (
     authorize_write,
     default_contexts_from,
@@ -61,6 +62,7 @@ def patch_plain(request, pk: str, payload: ExamplePatch, obj):
     return obj
 
 
+@access.contexts_of_each
 def defaulting_contexts(body):
     """A contexts_from that names "" for a body without context fields."""
     return [body.get("rbac_context", ""), *body.get("rbac_contexts", [])]
@@ -80,6 +82,7 @@ def patch_defaulting(request, pk: str, payload: ExamplePatch, obj):
     return obj
 
 
+@access.contexts_of_each
 def contract_contexts(body):
     """A contexts_from following the contract: the contexts the body writes,
     or None when it writes none."""
@@ -198,6 +201,7 @@ class NameIn(Schema):
     rbac_contexts: list[str] = []
 
 
+@access.contexts_of_each
 def multi_contexts(body):
     """An adopter's contexts_from for a writable multi-context field: the
     contexts the body writes (its rbac_context only if it has one), any one of
@@ -229,6 +233,7 @@ def put_multi(request, pk: str, payload: NameIn, obj):
 # docs/policies.rst.
 
 
+@access.contexts_of_each
 def documented_contexts_from(body):
     if "rbac_context" not in body and "rbac_contexts" not in body:
         return None  # writes no context

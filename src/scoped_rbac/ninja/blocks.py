@@ -322,11 +322,11 @@ def _item_request(
     """
     permission = _permission(request, iri)
     if _reads_body(request):
-        content = access.body_mapping(content)
+        content = access.contexts_body(content)
         contexts, resource = access.request_contexts(
             request.method,
             content,
-            contexts_from(content),
+            access.call_contexts_from(contexts_from, content),
             put_keeps_context=post_save_checked,
         )
         return permission, contexts, resource
@@ -385,8 +385,7 @@ def item_check(
         resolve_user(request)
         content = None
         if _reads_body(request):
-            body = request_json(request)
-            content = body if isinstance(body, dict) else {}
+            content = access.contexts_body(request_json(request))
         permission, contexts, resource = _item_request(
             request, iri, contexts_from, content, post_save_checked
         )
@@ -447,7 +446,7 @@ def rbac_load(
 
     def load(request, **params):
         resolve_user(request)
-        content = request_content(request) if _reads_body(request) else None
+        content = _contexts_content(request) if _reads_body(request) else None
         permission, contexts, resource = _item_request(
             request, iri, contexts_from, content, post_save_checked
         )
@@ -498,6 +497,18 @@ def rbac_load(
     return load
 
 
+def _contexts_content(request):
+    """The body a ``contexts_from`` gets, as :func:`access.contexts_body` makes
+    it on both front ends: :func:`request_content` (an object, or a form's
+    fields), or the list of a JSON list body (which ``request_content`` reads
+    as ``{}``)."""
+    content = request_content(request)
+    parsed = getattr(request, _PARSED_BODY_ATTR, _UNPARSED)
+    if not content and isinstance(parsed, list):
+        return parsed
+    return content
+
+
 def _check_patch_destination(request, permission, contexts_from, obj) -> None:
     """
     The destination of a PATCH that writes contexts, after the lookup and the
@@ -512,15 +523,15 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
     already refused it, a handler reading it later refuses it).
     """
     try:
-        content = access.body_mapping(request_content(request))
+        content = _contexts_content(request)
     except ninja_errors.HttpError:
         return
-    contexts = contexts_from(content)
+    contexts = access.call_contexts_from(contexts_from, content)
     if contexts is None:
         # It writes no context: the object keeps its own.
         return
     contexts = list(contexts)
-    resource = {**access.cel_mapping(request, obj), **content}
+    resource = {**access.cel_mapping(request, obj), **access.body_mapping(content)}
     access.authorize_request(
         request, permission, contexts, resource, list_request=False
     )

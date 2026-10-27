@@ -364,8 +364,12 @@ def crud_router(
     def create_item(request):
         resolve_user(request)
         content = request_json(request)
-        body = content if isinstance(content, dict) else {}
-        authorize_write(request, iri, contexts_from(body), body)
+        # As item_check's before: contexts_from gets a list body as it is (a
+        # list writes its objects' contexts), conditions read {} for it.
+        contexts = access.call_contexts_from(
+            contexts_from, access.contexts_body(content)
+        )
+        authorize_write(request, iri, contexts, access.body_mapping(content))
         values = validate_body(request, schema_in, content)
         return save_checked(
             request,

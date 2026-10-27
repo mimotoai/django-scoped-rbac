@@ -698,3 +698,29 @@ def test_an_identical_passed_check_is_not_evaluated_again(user, monkeypatch):
                 request, permission, ["B"], body, list_request=False
             )
     assert len(calls) == 4
+
+
+@pytest.mark.parametrize(
+    "body, contexts",
+    [
+        ({"rbac_context": "A"}, ["A"]),
+        ({}, None),
+        ([], None),
+        ([1, "x", None], None),
+        ([{}], None),
+        (
+            [{"rbac_context": "A"}, {"rbac_context": "B"}, {"rbac_context": "A"}],
+            ["A", "B"],
+        ),
+        ([1, {"rbac_context": "A"}, {}], ["A"]),
+    ],
+)
+def test_contexts_of_each_takes_a_list_body(body, contexts):
+    contexts_from = access.contexts_of_each(access.body_contexts)
+
+    assert contexts_from(body) == contexts
+
+
+def test_call_contexts_from_refuses_a_body_it_raises_on():
+    assert access.call_contexts_from(lambda body: [body.get("x")], [1]) == []
+    assert access.call_contexts_from(lambda body: [body["x"]], {}) == []

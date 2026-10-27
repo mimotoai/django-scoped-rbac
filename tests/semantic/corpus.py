@@ -1805,5 +1805,52 @@ HIDDEN_PAIRS = [
     if "-hidden" in c.id and c.id.replace("-hidden", "-missing") in _IDS
 ]
 
+# A multi-context resource (tests/multi_example.py): its contexts_from names the
+# contexts a body writes (any one allowed suffices), and a list body writes the
+# union of its objects' (a non-object item writes none). Both front ends answer
+# a list or non-object body alike, never a 500.
+MULTIS = "example/example-with-multiple-contexts/"
+_MULTI = "rbac.ExampleWithMultipleContexts"
+
+
+def _multi(*contexts):
+    def setup(user):
+        names = world()(user)
+        for context in contexts:
+            grant(user, {"http.POST": [_MULTI], "http.GET": [_MULTI]}, context)
+        return names
+
+    return setup
+
+
+for label, raw in (
+    ("object-a", '{"context_1": "A", "context_2": "A"}'),
+    ("object-a-b", '{"context_1": "A", "context_2": "B"}'),
+    ("object-b", '{"context_1": "B"}'),
+    ("object-empty", "{}"),
+    ("list-number", "[1]"),
+    ("list-empty", "[]"),
+    ("list-empty-object", "[{}]"),
+    ("list-b", '[{"context_1": "B"}]'),
+    ("list-a", '[{"context_1": "A"}]'),
+    ("list-a-and-b", '[{"context_1": "A"}, {"context_2": "B"}]'),
+    ("list-mixed", '[1, {"context_1": "A"}, "x", null]'),
+    ("string", '"x"'),
+    ("null", "null"),
+):
+    for grants_label, setup in (
+        ("in-a", _multi("A")),
+        ("in-a-and-empty", _multi("A", "")),
+    ):
+        case(
+            f"multi-post-{label}-{grants_label}",
+            setup,
+            "POST",
+            MULTIS,
+            content=raw,
+            content_type="application/json",
+        )
+
+
 CASES_BY_ID = {c.id: c for c in CASES}
 assert len(CASES_BY_ID) == len(CASES), "case ids must be unique"

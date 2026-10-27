@@ -9,6 +9,7 @@ from django.utils.timezone import now
 from rest_framework.permissions import BasePermission
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
+from scoped_rbac import access
 from scoped_rbac.models import Role, RoleAssignment
 from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.rest import AccessControlledModelViewSet
@@ -191,7 +192,7 @@ class ProjectIsAuthorized(IsAuthorized):
         return [obj.project]
 
     def contexts_from(self, view, content):
-        return [content.get("project", "")]
+        return access.contexts_of_each(lambda item: [item.get("project", "")])(content)
 
 
 class ProjectViewSet(AccessControlledModelViewSet):

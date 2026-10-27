@@ -314,3 +314,18 @@ def test_a_wrapped_default_contexts_from_is_the_default(user, rf, contexts_from,
 def test_item_check_takes_contexts_from_or_load_not_both():
     with pytest.raises(TypeError):
         item_check(EXAMPLE, contexts_from=default_contexts_from, load=load_example)
+
+
+def test_a_contexts_from_raising_on_a_body_shape_refuses_it(user, rf):
+    # The same refusal as DRF's: a contexts_from that raises on a list body
+    # names no context that could be allowed.
+    grant(user, {"http.POST": [EXAMPLE]}, "A", "")
+    before = item_check(
+        EXAMPLE, contexts_from=lambda body: [body.get("rbac_context", "")]
+    )["before"]
+    request = rf.post("/", "[1]", "application/json")
+    request.user = user
+    request._dont_enforce_csrf_checks = True
+
+    with pytest.raises(access.AccessDenied):
+        before(request)
