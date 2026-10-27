@@ -788,3 +788,41 @@ def test_a_detail_lookup_is_scoped_by_context_when_is_authorized_decides(
         assert calls == []
     else:
         assert calls, "filtered per object"
+
+
+@pytest.mark.parametrize("front_end", ["drf", "ninja"])
+@pytest.mark.parametrize(
+    "grant_context, definition",
+    [
+        ("*", {"http.GET": [EXAMPLE, EXAMPLE_LIST]}),
+        ("*", {"http.GET": {EXAMPLE: ONLY_OK, EXAMPLE_LIST: {"condition": "true"}}}),
+        ("A", {"http.GET": [EXAMPLE, EXAMPLE_LIST]}),
+    ],
+    ids=["outright-anywhere", "conditional-anywhere", "outright-in-a"],
+)
+@pytest.mark.django_db
+def test_objects_in_reserved_contexts_are_never_listed_or_read(
+    user, front_end, grant_context, definition
+):
+    from .semantic.exchanges import call
+
+    grant(user, definition, grant_context)
+    for context in ("A", "__x", "*", "\u200b__y"):
+        ExampleAccessControlledModel.objects.create(name="ok", rbac_context=context)
+    hidden = ExampleAccessControlledModel.objects.get(rbac_context="__x")
+
+    listed = call(front_end, user, "GET", "example/example-access-controlled-models/")
+    read = call(
+        front_end,
+        user,
+        "GET",
+        f"example/example-access-controlled-models/{hidden.pk}/",
+    )
+
+    assert listed.status == 200, listed
+    contexts = {entry["content"]["rbac_context"] for entry in listed.body["content"]}
+    assert contexts == {"A"}
+    # Hidden like a missing object (a conditional-only grantee gets the 403 of
+    # every detail request).
+    conditional_only = grant_context == "*" and isinstance(definition["http.GET"], dict)
+    assert read.status == (403 if conditional_only else 404), read

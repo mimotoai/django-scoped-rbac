@@ -574,19 +574,17 @@ def filter_authorized(
     """
     scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
     if scope.unrestricted:
-        return queryset
+        return exclude_reserved(queryset)
     if not (scope.outright or scope.conditional or scope.conditional_anywhere):
         return queryset.none()
+    # Objects stored in a reserved context are never listed.
+    queryset = exclude_reserved(queryset)
     allowed_pks = []
     if scope.conditional or scope.conditional_anywhere:
         candidates = queryset
         if not scope.conditional_anywhere:
             candidates = candidates.filter(rbac_context__in=scope.conditional)
-        # Objects stored in a reserved context are never listed (cf. outright,
-        # which list_scope computes without SOME_CONTEXT).
-        candidates = candidates.exclude(rbac_context=SOME_CONTEXT).exclude(
-            rbac_context__in=scope.outright
-        )
+        candidates = candidates.exclude(rbac_context__in=scope.outright)
         max_rows = conditional_list_max_rows()
         # One more than the limit tells a list over it, without reading the rest.
         bounded = candidates[: max_rows + 1]
@@ -609,21 +607,50 @@ def scope_by_context(
     """
     `queryset` restricted, by context only, to the objects `policy` may grant
     `permission` on: for a request for one object, whose condition (if any) is then
-    decided by the object check, so no condition is evaluated per row. Unless the
-    permission is granted outright in any context, objects stored in
-    `SOME_CONTEXT` are excluded. With a condition that applies in every context
-    nothing else is; otherwise only the contexts that grant `permission` outright
-    or may grant it by a condition are kept (none if there are none).
+    decided by the object check, so no condition is evaluated per row. Objects
+    stored in a reserved context (`SOME_CONTEXT`, any ``__``-prefixed one, ``*``)
+    are always excluded. With a grant or a condition that applies in every
+    context nothing else is; otherwise only the contexts that grant `permission`
+    outright or may grant it by a condition are kept (none if there are none).
     """
     scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
-    if scope.unrestricted:
-        return queryset
-    if scope.conditional_anywhere:
-        return queryset.exclude(rbac_context=SOME_CONTEXT)
-    contexts = scope.outright | scope.conditional
+    if scope.unrestricted or scope.conditional_anywhere:
+        return exclude_reserved(queryset)
+    contexts = {
+        c for c in scope.outright | scope.conditional if not is_reserved_context(c)
+    }
     if not contexts:
         return queryset.none()
     return queryset.filter(rbac_context__in=contexts)
+
+
+def exclude_reserved(queryset: QuerySet) -> QuerySet:
+    """
+    `queryset` without the objects stored in a reserved context
+    (:func:`is_reserved_context`, the predicate writes are refused by): those
+    whose ``rbac_context`` starts with ``__`` or is ``"*"`` in SQL, and those
+    whose context is reserved only once normalised (whitespace, invisible or
+    compatibility characters), found among the contexts that are not plain
+    printable ASCII (one query, usually empty).
+    """
+    try:
+        queryset.model._meta.get_field("rbac_context")
+    except FieldDoesNotExist:
+        # Contexts not stored in a column (e.g. from relations) cannot be
+        # filtered here; writes into reserved contexts are refused anyway.
+        return queryset
+    queryset = queryset.exclude(rbac_context__startswith=RESERVED_CONTEXT_PREFIX)
+    queryset = queryset.exclude(rbac_context=_ANY_CONTEXT)
+    unusual = (
+        queryset.exclude(rbac_context__regex=r"^[!-~]*$")
+        .order_by()
+        .values_list("rbac_context", flat=True)
+        .distinct()
+    )
+    reserved = [context for context in unusual if is_reserved_context(context)]
+    if reserved:
+        queryset = queryset.exclude(rbac_context__in=reserved)
+    return queryset
 
 
 def written_contexts(instance) -> list[str]:

@@ -81,7 +81,8 @@ def test_filter_authorized_matches_rbac_filter_today(user):
             ["ctx1", "ctx2"],
         ),
         ({"*": {EXAMPLE: {"condition": "false"}}}, ["ctx1", "ctx2", "ctx3"]),
-        ({"*": [EXAMPLE]}, ["ctx1", "ctx2", "ctx3", SOME_CONTEXT]),
+        # Objects in a reserved context are never read, even unrestricted.
+        ({"*": [EXAMPLE]}, ["ctx1", "ctx2", "ctx3"]),
         ({"ctx1": ["Other"]}, []),
     ],
     ids=["outright", "conditional", "conditional anywhere", "unrestricted", "none"],
