@@ -2,11 +2,14 @@
 
 import pytest
 from rest_framework.permissions import BasePermission, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.views import APIView
 
 from scoped_rbac import access
 from scoped_rbac.models import RoleAssignment
 from scoped_rbac.permissions import IsAuthorized
-from scoped_rbac.rest import RoleAssignmentViewSet
+from scoped_rbac.rest import AccessControlledAPIView, RoleAssignmentViewSet
 
 from .helpers import (
     BOTH_CONTEXTS,
@@ -299,3 +302,33 @@ def test_a_drf_update_reads_its_row_as_few_times_as_it_must(user):
     ]
     assert len(selects) == 3, selects
     assert response.data["name"] == "b"
+
+
+class UpsertView(AccessControlledAPIView, APIView):
+    """A view of the adopter's own, without the viewset's post-save check."""
+
+    permission_classes = [IsAuthorized]
+    resource_type_iri = EXAMPLE
+
+    def put(self, request):
+        return Response({"ok": True})
+
+
+@pytest.mark.django_db
+def test_a_view_without_a_post_save_check_checks_a_put_in_the_default(user):
+    # Only a view that re-checks after the save (AccessControlledModelViewSet)
+    # keeps the object's context for a PUT writing none; any other view checks
+    # it in "" (PUT only in B here: 403).
+    grant(user, {"http.PUT": [EXAMPLE]}, "B")
+    request = APIRequestFactory().put("/", {"name": "x"}, format="json")
+    force_authenticate(request, user)
+
+    response = UpsertView.as_view()(request).render()
+
+    assert response.status_code == 403, response.content
+    # In "" it is allowed (the default the PUT writes).
+    grant(user, {"http.PUT": [EXAMPLE]}, "")
+    request = APIRequestFactory().put("/", {"name": "x"}, format="json")
+    force_authenticate(request, user)
+    response = UpsertView.as_view()(request).render()
+    assert response.status_code == 200, response.content

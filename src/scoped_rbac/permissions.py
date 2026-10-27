@@ -107,8 +107,9 @@ class IsAuthorized(permissions.BasePermission):
         ``contexts_from``. `content` is a mapping (``{}`` for a JSON string,
         number or null), or the list of a list body (e.g. a bulk create),
         which a serializer's ``contexts_from`` must then handle."""
-        if hasattr(view.serializer_class, "contexts_from"):
-            return view.serializer_class.contexts_from(content)
+        serializer_class = getattr(view, "serializer_class", None)
+        if hasattr(serializer_class, "contexts_from"):
+            return serializer_class.contexts_from(content)
         return access.body_contexts(content)
 
     def has_object_permission(self, request, view, obj):
@@ -164,8 +165,10 @@ class IsAuthorized(permissions.BasePermission):
             # null) has no fields: {} to contexts_from, as in ninja. A list is
             # passed as it is to a serializer's contexts_from (a bulk create);
             # conditions read {} for it (fail closed). A PUT that writes no
-            # context keeps the object's (the viewset's post-save check sees
-            # where it lands): checked as a PATCH.
+            # context keeps the object's only on a view that checks where it
+            # lands after the save (rbac_put_keeps_context, set by
+            # AccessControlledModelViewSet): checked as a PATCH there, in ""
+            # anywhere else (fail closed).
             content = access.contexts_body(request.data)
             rbac_contexts, resource, written = access.request_contexts(
                 request.method,
@@ -176,7 +179,8 @@ class IsAuthorized(permissions.BasePermission):
                     where=f"{type(self).__name__}.contexts_from of "
                     f"{type(view).__name__}",
                 ),
-                put_keeps_context=True,
+                put_keeps_context=getattr(view, "rbac_put_keeps_context", False)
+                is True,
             )
         else:
             resource = None

@@ -657,6 +657,11 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     """
 
     pagination_class = RbacPagination
+    #: A PUT that writes no context keeps the object's (ModelSerializer's
+    #: update), checked where it lands by perform_update's post-save check: the
+    #: request-level check is then a PATCH's. A view without that check (the
+    #: default) checks such a PUT in "" (IsAuthorized).
+    rbac_put_keeps_context = True
     # JSON bodies only, as the ninja front end: another media type is a 415,
     # and a body read otherwise by its charset than as bytes a 400.
     parser_classes = [RbacJSONParser]
