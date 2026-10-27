@@ -260,11 +260,8 @@ def _stored_column(instance: models.Model, db: str):
     """`instance`'s ``rbac_context`` as stored in `db` (the row's), when it is a
     model field; else the instance's (e.g. a property), or `_NO_RBAC_CONTEXT`
     when it has none."""
-    try:
-        field = instance._meta.get_field("rbac_context")
-    except FieldDoesNotExist:
-        field = None
-    if field is not None and getattr(field, "concrete", False):
+    field = _context_column(instance)
+    if field is not None:
         stored = (
             type(instance)
             ._base_manager.using(db)
@@ -866,14 +863,20 @@ def scope_by_context(
 
 
 def has_context_column(model) -> bool:
-    """Whether `model` stores its context in an ``rbac_context`` field (which
-    querysets can filter on); a model with only ``rbac_contexts`` (e.g. from
+    """Whether `model` stores its context in a concrete ``rbac_context`` field
+    (a column, which querysets can filter on); a model with only ``rbac_contexts`` (e.g. from
     relations) is scoped per object."""
+    return _context_column(model) is not None
+
+
+def _context_column(model):
+    """`model`'s (or an instance's) ``rbac_context`` field if it is concrete (a
+    column), else ``None`` (none, or e.g. a relation of that name)."""
     try:
-        model._meta.get_field("rbac_context")
+        field = model._meta.get_field("rbac_context")
     except FieldDoesNotExist:
-        return False
-    return True
+        return None
+    return field if getattr(field, "concrete", False) else None
 
 
 def stored_in_reserved_context(obj) -> bool:
@@ -894,9 +897,7 @@ def exclude_reserved(queryset: QuerySet) -> QuerySet:
     save), so it is stored only by writes that bypass them (the ORM, the admin,
     fixtures).
     """
-    try:
-        queryset.model._meta.get_field("rbac_context")
-    except FieldDoesNotExist:
+    if not has_context_column(queryset.model):
         # Contexts not stored in a column (e.g. from relations) cannot be
         # filtered here; writes into reserved contexts are refused anyway.
         return queryset

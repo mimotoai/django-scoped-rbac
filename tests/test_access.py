@@ -851,3 +851,44 @@ def test_authorize_request_refuses_reserved_contexts_it_is_given(
     access.authorize_request(
         request, permission, [SOME_CONTEXT], None, list_request=False, written=False
     )
+
+
+def _model_whose_rbac_context_is(field):
+    def get_field(name):
+        from django.core.exceptions import FieldDoesNotExist
+
+        if name != "rbac_context" or field is None:
+            raise FieldDoesNotExist(name)
+        return field
+
+    return SimpleNamespace(_meta=SimpleNamespace(get_field=get_field))
+
+
+@pytest.mark.parametrize(
+    "field, column",
+    [
+        (None, False),
+        (SimpleNamespace(concrete=False, attname=None), False),  # e.g. a relation
+        (SimpleNamespace(concrete=True, attname="rbac_context"), True),
+    ],
+)
+def test_only_a_concrete_rbac_context_field_is_a_context_column(field, column):
+    model = _model_whose_rbac_context_is(field)
+    assert access.has_context_column(model) is column
+
+    class Untouched:
+        pass
+
+    queryset = Untouched()
+    queryset.model = model
+    if not column:
+        # Nothing to exclude by: the queryset as it is.
+        assert access.exclude_reserved(queryset) is queryset
+
+
+def test_a_non_concrete_rbac_context_is_read_from_the_instance():
+    field = SimpleNamespace(concrete=False, attname=None)
+    instance = SimpleNamespace(
+        _meta=_model_whose_rbac_context_is(field)._meta, rbac_context="A"
+    )
+    assert access._stored_column(instance, "default") == "A"
