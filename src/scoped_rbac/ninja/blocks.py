@@ -458,8 +458,11 @@ def rbac_load(
                 rows = access.scope_queryset(
                     rows, access.policy_for(request), permission, one_object=True
                 )
+            else:
+                # Missing to every method, as to GET (scope_queryset).
+                rows = access.exclude_reserved(rows)
             try:
-                return rows.get(**{lookup: params[lookup]})
+                obj = rows.get(**{lookup: params[lookup]})
             except (
                 rows.model.DoesNotExist,
                 TypeError,
@@ -467,6 +470,9 @@ def rbac_load(
                 DjangoValidationError,
             ):
                 raise access.ObjectNotFound() from None
+            if access.stored_in_reserved_context(obj):
+                raise access.ObjectNotFound()
+            return obj
 
         try:
             obj = access.authorized_object(

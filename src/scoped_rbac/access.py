@@ -638,6 +638,14 @@ def scope_by_context(
     return queryset.filter(rbac_context__in=contexts)
 
 
+def stored_in_reserved_context(obj) -> bool:
+    """Whether `obj`'s ``rbac_context`` column is a reserved context, normalised
+    (:func:`is_reserved_context`): such an object, which only a write that
+    bypassed both front ends can store, is missing (404) to every detail
+    request, for every method. No query: the fetched object's column."""
+    return is_reserved_context(getattr(obj, "rbac_context", None))
+
+
 def exclude_reserved(queryset: QuerySet) -> QuerySet:
     """
     `queryset` without the objects stored in a reserved context, as a filter of

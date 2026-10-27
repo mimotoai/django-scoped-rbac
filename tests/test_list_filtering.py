@@ -843,3 +843,50 @@ def test_excluding_reserved_contexts_adds_no_query(django_assert_num_queries):
         contexts = sorted(queryset.values_list("rbac_context", flat=True))
 
     assert contexts == ["A"]
+
+
+RESERVED_STORED = ["__SOME_CONTEXT__", "__x", "*", "​__x", "＊", " __x"]
+
+
+@pytest.mark.parametrize("front_end", ["drf", "ninja"])
+@pytest.mark.parametrize("context", RESERVED_STORED)
+@pytest.mark.parametrize(
+    "method, body",
+    [
+        ("GET", None),
+        ("HEAD", None),
+        ("PUT", {"name": "x", "rbac_context": "A"}),
+        ("PATCH", {"rbac_context": "A"}),
+        ("DELETE", None),
+    ],
+)
+@pytest.mark.django_db
+def test_an_object_stored_in_a_reserved_context_is_missing_for_every_method(
+    user, front_end, context, method, body
+):
+    # Stored by a write that bypassed both front ends (the ORM): hidden like a
+    # missing object for every method and every user, also once normalised.
+    from .semantic.exchanges import call
+
+    everything = {
+        m: [EXAMPLE, EXAMPLE_LIST]
+        for m in ("http.GET", "http.PUT", "http.PATCH", "http.DELETE")
+    }
+    grant(user, everything, "A")
+    grant(user, everything, "*")
+    stored = ExampleAccessControlledModel.objects.create(
+        name="stored", rbac_context=context
+    )
+
+    exchange = call(
+        front_end,
+        user,
+        method,
+        f"example/example-access-controlled-models/{stored.pk}/",
+        json=body,
+        headers={"If-Match": "*"},
+    )
+
+    assert exchange.status == 404, exchange
+    stored.refresh_from_db()
+    assert (stored.name, stored.rbac_context) == ("stored", context)

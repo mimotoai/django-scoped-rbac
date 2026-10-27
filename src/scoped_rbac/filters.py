@@ -8,7 +8,7 @@ except ImportError as exc:
 
 from rest_framework.filters import BaseFilterBackend
 
-from .access import ConditionalListTooLarge, scope_queryset
+from .access import ConditionalListTooLarge, exclude_reserved, scope_queryset
 from .permissions import (  # noqa: F401  (AccessAPIError re-exported)
     AccessAPIError,
     http_action_iri_for,
@@ -26,14 +26,19 @@ class RbacFilter(BaseFilterBackend):
     `AccessControlledAPIView.get_object` of a view whose permissions pass only
     when an `IsAuthorized` passes (see `get_object`), where it is filtered by
     context only (`scope_by_context`): the object check then decides a condition
-    once. Objects in reserved contexts are never kept.
+    once. Objects stored in a reserved context (an ``rbac_context`` starting
+    with ``__`` or equal to ``*``) are never kept, for any method; one reserved
+    only once normalised (e.g. ``"\\u200b__x"``), which only a write that
+    bypasses the API can store (model-level validation: GitLab #47), may be
+    listed, but every detail request answers 404 for it.
     """
 
     def filter_queryset(self, request, queryset, view):
         if request.method in ("GET", "HEAD"):
             return self.filter_queryset_for_get(request, queryset, view)
-        else:
-            return queryset
+        # Other methods are checked per object; an object stored in a reserved
+        # context is missing to them too (access.exclude_reserved).
+        return exclude_reserved(queryset)
 
     def filter_queryset_for_get(self, request, queryset, view):
         permission = Permission(

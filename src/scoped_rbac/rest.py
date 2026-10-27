@@ -568,7 +568,12 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
             _requires_is_authorized(permission) for permission in self.get_permissions()
         )
         try:
-            return super().get_object()
+            obj = super().get_object()
+            if access.stored_in_reserved_context(obj):
+                # Stored by a write that bypassed the API (the queryset
+                # excludes the plain forms): missing, for every method.
+                raise Http404
+            return obj
         except Http404:
             raise Http404 from None
         finally:
