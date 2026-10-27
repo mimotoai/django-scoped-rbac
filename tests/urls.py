@@ -10,6 +10,7 @@ from scoped_rbac.ninja import install_error_handlers
 from scoped_rbac.rest import UserViewSet
 
 from . import (
+    aliased_example,
     multi_example,
     rest,
     undeleted_example,
@@ -52,6 +53,10 @@ example_router.register(
     multi_example.MultiViewSet,
     basename="examplewithmultiplecontexts",
 )
+# A resource type other than the model's, through an annotated queryset.
+example_router.register(
+    r"aliased-examples", aliased_example.AliasedViewSet, basename="aliasedexample"
+)
 
 # The DRF mount of the conformance suite. Its namespace makes DRF's
 # NamespaceVersioning (the test settings' DEFAULT_VERSIONING_CLASS) reverse the
@@ -80,6 +85,7 @@ ninja_api.add_router(
 ninja_api.add_router(
     "example/example-with-multiple-contexts/", multi_example.ninja_router()
 )
+ninja_api.add_router("example/aliased-examples/", aliased_example.ninja_router())
 install_error_handlers(ninja_api)
 
 schema_view = get_schema_view("Test Scoped RBAC API", permission_classes=[AllowAny])

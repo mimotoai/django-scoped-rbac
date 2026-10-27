@@ -615,7 +615,12 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         if not leaves:
             return True
         return any(
-            access.may_read(request, obj.resource_type.iri, obj, leaf.contexts_for(obj))
+            access.may_read(
+                request,
+                self.resource_type_iri_for(request),
+                obj,
+                leaf.contexts_for(obj),
+            )
             for leaf in leaves
         )
 
@@ -816,11 +821,14 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         model = type(instance)
         db = router.db_for_write(model, instance=instance)
         try:
-            self._save_check().update(
+            persisted = self._save_check().update(
                 instance, lambda: self._save(serializer, save_kwargs), db=db
             )
         except access.AccessError as exc:
             raise drf_error(exc) from exc
+        # Answer with the object as read back through get_queryset(), whose
+        # annotations reflect the update (as ninja's save_checked does).
+        serializer.instance = persisted
 
     @staticmethod
     def _save(serializer, save_kwargs):

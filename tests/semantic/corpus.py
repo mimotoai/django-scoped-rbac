@@ -1915,5 +1915,58 @@ for cap, label in ((2, "at-limit"), (1, "over-limit")):
     )
 
 
+# A resource type other than the model's (tests/aliased_example.py): every
+# check, request or object, is on the view's (router's) type, never the
+# object's ``resource_type``; an update answers with the object read back
+# through the annotated queryset.
+ALIASED = "example/aliased-examples/"
+_ALIAS = "rbac.AliasedExample"
+_MODEL = "rbac.ExampleAccessControlledModel"
+for label, grants, method, row, body in (
+    ("get", {"A": {"http.GET": [_ALIAS]}}, "GET", "example", None),
+    ("get-model-type-only", {"A": {"http.GET": [_MODEL]}}, "GET", "example", None),
+    ("list", {"A": {"http.GET": [f"{_ALIAS}/list"]}}, "GET", None, None),
+    # Readable by the model's type only: hidden, not 403.
+    (
+        "delete-readable-as-model",
+        {"A": {"http.GET": [_MODEL]}, "B": {"http.DELETE": [_ALIAS]}},
+        "DELETE",
+        "example",
+        None,
+    ),
+    # Readable, deletable only as the model's type: 403.
+    (
+        "delete-deletable-as-model",
+        {
+            "A": {"http.GET": [_ALIAS], "http.DELETE": [_MODEL]},
+            "B": {"http.DELETE": [_ALIAS]},
+        },
+        "DELETE",
+        "example",
+        None,
+    ),
+    (
+        "patch",
+        {"A": {"http.GET": [_ALIAS], "http.PATCH": [_ALIAS]}},
+        "PATCH",
+        "example",
+        {"name": "renamed"},
+    ),
+    (
+        "put",
+        {"A": {"http.GET": [_ALIAS], "http.PUT": [_ALIAS]}},
+        "PUT",
+        "example",
+        {"name": "renamed again", "rbac_context": "A"},
+    ),
+):
+    case(
+        f"aliased-{label}",
+        world(**grants),
+        method,
+        ALIASED + ("" if row is None else "{" + row + "}/"),
+        json=body,
+    )
+
 CASES_BY_ID = {c.id: c for c in CASES}
 assert len(CASES_BY_ID) == len(CASES), "case ids must be unique"

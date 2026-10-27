@@ -62,6 +62,16 @@ def drf_error(exc, request=None):
     return AccessAPIError(exc)
 
 
+def view_permission(request, view) -> policy.Permission:
+    """The request's action on the view's resource type
+    (``view.resource_type_iri_for(request)``): every DRF check, request or
+    object, names the type as the view does (as ninja's router's IRI), whatever
+    the object's ``resource_type`` (a model need not have one)."""
+    return policy.Permission(
+        http_action_iri_for(request), view.resource_type_iri_for(request)
+    )
+
+
 # View classes already reported as lacking ``resource_type_iri_for``; each is logged
 # once. Tests clear it between cases.
 _REPORTED_VIEW_CLASSES: set[type] = set()
@@ -122,12 +132,7 @@ class IsAuthorized(permissions.BasePermission):
         if not contexts:
             # An object with no contexts is granted by no role; only superusers
             # may act on it (access.may_act_on: a None user is anonymous).
-            return access.may_act_on(
-                request,
-                policy.Permission(http_action_iri_for(request), obj.resource_type.iri),
-                obj,
-                [],
-            )
+            return access.may_act_on(request, view_permission(request, view), obj, [])
         return any(
             self.has_context_permission(request, view, obj, context)
             for context in contexts
@@ -140,12 +145,7 @@ class IsAuthorized(permissions.BasePermission):
         """
         if not hasattr(view, "resource_type_iri_for"):
             return _deny_unconfigured(request, view)
-        return access.may_act_in(
-            request,
-            policy.Permission(http_action_iri_for(request), obj.resource_type.iri),
-            context,
-            obj,
-        )
+        return access.may_act_in(request, view_permission(request, view), context, obj)
 
     def has_permission(self, request, view):
         """
@@ -186,9 +186,7 @@ class IsAuthorized(permissions.BasePermission):
             resource = None
             rbac_contexts = [SOME_CONTEXT]
             written = False
-        permission = policy.Permission(
-            http_action_iri_for(request), view.resource_type_iri_for(request)
-        )
+        permission = view_permission(request, view)
         # A GET or HEAD has no resource here, so a grant conditional on the objects'
         # fields is undetermined. Let it through only to a view whose per-object
         # checks (list filtering, object permissions) follow and fail closed (#5).

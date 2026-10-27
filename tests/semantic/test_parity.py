@@ -341,6 +341,14 @@ LISTED_CONTEXT_STATUSES = {
     "delegated-ra-create-other-role": 403,
     "delegated-ra-create-user": 201,
     "delegated-ra-create-other-user": 403,
+    # A resource type other than the model's: checked as the view's.
+    "aliased-get": 200,
+    "aliased-get-model-type-only": 403,
+    "aliased-list": 200,
+    "aliased-delete-readable-as-model": 404,
+    "aliased-delete-deletable-as-model": 403,
+    "aliased-patch": 200,
+    "aliased-put": 200,
 }
 
 
@@ -352,6 +360,18 @@ def test_listed_contexts_are_checked_where_the_object_lands(
     for front_end in FRONT_ENDS:
         exchange = run(CASES_BY_ID[name], front_end, user, clock, monkeypatch)
         assert exchange.status == status, (front_end, exchange)
+
+
+@pytest.mark.parametrize("name, name_length", [("patch", 7), ("put", 13)])
+@pytest.mark.django_db
+def test_an_update_answers_with_the_annotations_of_the_saved_object(
+    name, name_length, user, clock, monkeypatch
+):
+    for front_end in FRONT_ENDS:
+        exchange = run(
+            CASES_BY_ID[f"aliased-{name}"], front_end, user, clock, monkeypatch
+        )
+        assert json.loads(exchange.body)["name_length"] == name_length, front_end
 
 
 MULTI_CASES = [c for c in CASES if c.id.startswith("multi-")]
