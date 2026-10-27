@@ -694,13 +694,16 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   session's authenticated user (the same model and primary key, however
   obtained: the session, ``django_auth``, ``request.user`` or
   ``request.auser()`` in an auth, the user read again by an auth or a
-  ``NINJA_USER`` hook), an unsafe request must pass the CSRF check, unless it
-  carries a credential a browser does not send on its own (an
-  ``Authorization`` header, an ``APIKeyHeader`` / ``APIKeyQuery`` parameter of
-  the operation's auth); a hook returning ``request.user`` no longer bypasses
-  it. A user a token authenticated is not checked, even with the same user's
-  session cookie, as DRF's ``TokenAuthentication`` before
-  ``SessionAuthentication``.
+  ``NINJA_USER`` hook), an unsafe request must pass the CSRF check; a hook
+  returning ``request.user`` no longer bypasses it. It is decided by the auth
+  object that authenticated the request (recorded per operation), as DRF
+  decides by its authenticator: only a user an ``HttpBearer``,
+  ``HttpBasicAuth``, ``APIKeyHeader`` or ``APIKeyQuery`` authenticated is not
+  checked, even with the same user's session cookie, as DRF's
+  ``TokenAuthentication`` / ``BasicAuthentication`` before
+  ``SessionAuthentication``. An ``Authorization`` header or a key that did not
+  authenticate the request (an ambient Basic gate, a key added to a URL)
+  exempts nothing; an unknown authenticator is checked.
 
 * ninja: an auth whose ``request.auth`` is not a user (an API key, say), with
   no ``NINJA_USER`` hook, authorized as the session's user whose cookie the
