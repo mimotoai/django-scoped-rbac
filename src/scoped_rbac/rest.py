@@ -17,7 +17,6 @@ from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.db import models, router
 from django.http import Http404
 from django.urls import NoReverseMatch
-from rest_framework import status
 from rest_framework.exceptions import (
     APIException,
     AuthenticationFailed,
@@ -752,20 +751,22 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             for backend in self.filter_backends
         )
 
-    def get_success_headers(self, instance, request=None):
+    def get_success_headers(self, data=None, *args, **kwargs):
+        """
+        The ``Location`` of the object the create saved (which `perform_create`
+        records), whatever `data` is: DRF's ``CreateModelMixin.create`` passes
+        the response data (an earlier version of this class, the instance).
+        Without one saved object (e.g. ``many=True``), DRF's (the ``url`` of
+        `data`, if any). A detail route that does not exist (``NoReverseMatch``)
+        gives no ``Location``; any other error is raised.
+        """
+        created = getattr(self, "_rbac_created", None)
+        if not isinstance(created, models.Model):
+            return super().get_success_headers(data)
         try:
-            return {"Location": self.detail_url(instance, request)}
-        except (TypeError, KeyError, AttributeError, NoReverseMatch):
+            return {"Location": self.detail_url(created, self.request)}
+        except NoReverseMatch:
             return {}
-
-    def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        self.perform_create(serializer)
-        headers = self.get_success_headers(serializer.instance, request=request)
-        return Response(
-            serializer.data, status=status.HTTP_201_CREATED, headers=headers
-        )
 
     def perform_create(self, serializer, **save_kwargs):
         """
@@ -787,7 +788,7 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         # A reserved context is rejected by `check_not_reserved_context` (the
         # `check_reserved` hook), which raises the ValidationError itself.
         try:
-            self._save_check().create(
+            self._rbac_created = self._save_check().create(
                 lambda: self._save(serializer, save_kwargs), db=db
             )
         except access.AccessError as exc:
