@@ -693,6 +693,15 @@ _CANDIDATE_CHUNK_SIZE = 2000
 required by ``QuerySet.iterator()`` after ``prefetch_related()``."""
 
 
+class AnyOf:
+    """Several ``contexts_for``, any one of which allowing an object suffices
+    (DRF's ``|``-ed permissions): one entry of a list filter's sequence of
+    ``contexts_for``, each of which must allow an object."""
+
+    def __init__(self, contexts_fors: Iterable[Callable]):
+        self.contexts_fors = list(contexts_fors)
+
+
 def non_default_contexts_for(contexts_for):
     """`contexts_for` as the list filters take it: ``None`` for the default
     contexts (``None`` or :func:`object_contexts` itself, the column or the
@@ -700,7 +709,7 @@ def non_default_contexts_for(contexts_for):
     every one of which must allow an object (DRF's ``&``-ed permissions)."""
     if contexts_for is None or contexts_for is object_contexts:
         return None
-    if callable(contexts_for):
+    if callable(contexts_for) or isinstance(contexts_for, AnyOf):
         return [contexts_for]
     return list(contexts_for)
 
@@ -805,7 +814,8 @@ def _is_superuser(request) -> bool:
 def _filter_per_object(queryset, policy, permission, request, contexts_fors, scope):
     """
     `queryset` restricted to the objects `permission` is allowed on, for each
-    of `contexts_fors`, in any one of the usable contexts it gives
+    of `contexts_fors` (or, for an `AnyOf`, for any one of its), in any one of
+    the usable contexts it gives
     (:func:`usable_contexts`): an object with none is not listed, as its
     detail is a 404. Every object examined counts against
     ``CONDITIONAL_LIST_MAX_ROWS`` (`ConditionalListTooLarge` past it); one in
@@ -840,9 +850,13 @@ def _filter_per_object(queryset, policy, permission, request, contexts_fors, sco
         if count > max_rows:
             raise ConditionalListTooLarge()
         resource = []  # the object's CEL resource, built once if needed
-        if all(
-            allowed(obj, contexts_for(obj), resource) for contexts_for in contexts_fors
-        ):
+
+        def allows(contexts_for, obj=obj, resource=resource):
+            if isinstance(contexts_for, AnyOf):
+                return any(allows(option) for option in contexts_for.contexts_fors)
+            return allowed(obj, contexts_for(obj), resource)
+
+        if all(map(allows, contexts_fors)):
             allowed_pks.append(obj.pk)
     return queryset.filter(pk__in=allowed_pks)
 

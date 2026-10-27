@@ -149,7 +149,8 @@ def _get(viewset, user, pk=None):
 @pytest.mark.parametrize("folder_first", [False, True])
 @pytest.mark.parametrize(
     "granted, listed, detail",
-    [(["A"], set(), 403), (["A", "B"], {"x", "y"}, 200)],
+    # Granted in "A" only, neither is allowed by both: hidden (404), as missing.
+    [(["A"], set(), 404), (["A", "B"], {"x", "y"}, 200)],
 )
 @pytest.mark.django_db
 def test_and_ed_rbac_permissions_list_what_they_all_allow(
@@ -171,3 +172,32 @@ def test_and_ed_rbac_permissions_list_what_they_all_allow(
     assert {e["content"]["name"] for e in response.data["content"]} == listed
     for obj in (x, y):
         assert _get(viewset, user, obj.pk).status_code == detail
+
+
+@pytest.mark.parametrize("folder_first", [False, True])
+@pytest.mark.django_db
+def test_or_ed_rbac_permissions_list_what_any_allows(user, folder_first):
+    # IsAuthorized | FolderIsAuthorized: the detail passes if either does, so
+    # the list keeps an object either allows, and the lookup is not narrowed
+    # by the column.
+    from .folder_example import IRI, FolderIsAuthorized
+
+    permission = (
+        (FolderIsAuthorized | IsAuthorized)
+        if folder_first
+        else (IsAuthorized | FolderIsAuthorized)
+    )
+    viewset = _composed(permission)
+    grant(user, {"http.GET": [IRI, f"{IRI}/list"]}, "A")
+    x, y = derived("x", "A"), derived("y", "B")
+    ExampleFolder.objects.filter(pk=x.folder_id).update(ctx="B")
+    ExampleFolder.objects.filter(pk=y.folder_id).update(ctx="A")
+    z = derived("z", "C")  # allowed by neither
+
+    response = _get(viewset, user)
+
+    assert response.status_code == 200, response.content
+    assert {e["content"]["name"] for e in response.data["content"]} == {"x", "y"}
+    assert _get(viewset, user, x.pk).status_code == 200
+    assert _get(viewset, user, y.pk).status_code == 200
+    assert _get(viewset, user, z.pk).status_code == 404

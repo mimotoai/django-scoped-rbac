@@ -624,24 +624,29 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
 
     def is_readable(self, request, obj):
         """
-        True if any `IsAuthorized` (or subclass) in `get_permissions()`, including
-        those nested in DRF's `&`, `|` and `~`, allows ``http.GET`` on `obj` in one
-        of its `contexts_for(obj)`. A leaf under `~` counts like any other (as in
-        `get_post_save_permissions`). True if there is no such permission, so that
-        a denial by other permissions stays 403.
+        Whether `obj` is readable, which tells a 403 from a 404: with
+        `IsAuthorized` (or subclass) entries that must all pass (top-level, or
+        operands of DRF's `&`), if every one of them allows ``http.GET`` on
+        `obj` in one of its `contexts_for(obj)`; otherwise if any `IsAuthorized`
+        in `get_permissions()` (nested in `|` and `~` included; a leaf under `~`
+        counts like any other, as in `get_post_save_permissions`) does. True if
+        there is no such permission, so that a denial by other permissions
+        stays 403.
         """
-        leaves = self._rbac_permissions()
-        if not leaves:
-            return True
-        return any(
-            access.may_read(
+
+        def reads(leaf):
+            return access.may_read(
                 request,
                 self.resource_type_iri_for(request),
                 obj,
                 leaf.contexts_for(obj),
             )
-            for leaf in leaves
-        )
+
+        anded = self._anded_rbac_permissions()
+        if anded:
+            return all(map(reads, anded))
+        leaves = self._rbac_permissions()
+        return not leaves or any(map(reads, leaves))
 
 
 class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):

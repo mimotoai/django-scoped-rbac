@@ -212,9 +212,10 @@ Validators
    ``CONDITIONAL_LIST_MAX_ROWS``). With several ``IsAuthorized`` that must all
    pass (``permission_classes`` entries, operands of ``&``), one of them
    overriding it, an object is listed only if every one of them allows it, each
-   in its own ``contexts_for``. Under ``|`` or ``~`` the list uses the first
-   ``IsAuthorized``'s ``contexts_for`` (the detail lookup is filtered per object
-   there, see ``get_object``).
+   in its own ``contexts_for``; one they do not all allow is hidden from its
+   detail too (404). Otherwise, with an ``IsAuthorized`` under ``|`` or ``~``
+   overriding it, an object is listed if any ``IsAuthorized`` allows it, and the
+   detail lookup is not narrowed by the column.
 
 Pagination
    ``pagination_class`` (default ``rest.RbacPagination``: scrudful's

@@ -8,7 +8,7 @@ except ImportError as exc:
 
 from rest_framework.filters import BaseFilterBackend
 
-from .access import ConditionalListTooLarge, exclude_reserved, scope_queryset
+from .access import AnyOf, ConditionalListTooLarge, exclude_reserved, scope_queryset
 from .permissions import (  # noqa: F401  (AccessAPIError re-exported)
     AccessAPIError,
     custom_contexts_for,
@@ -67,8 +67,10 @@ class RbacFilter(BaseFilterBackend):
           operand of ``&``) overrides ``IsAuthorized.contexts_for``, the
           ``contexts_for`` of every such permission: an object is listed only
           if each allows it, as each must for its detail;
-        - else the overriding ``contexts_for`` of `view`'s first
-          ``IsAuthorized``, if it has one (under ``|`` or ``~``, too).
+        - else, if any ``IsAuthorized`` (under ``|`` or ``~``, too) overrides it,
+          any of every ``IsAuthorized``'s ``contexts_for``
+          (``access.AnyOf``): an object is listed if one of them allows it, as
+          ``|`` passes its detail.
 
         With one, the list is filtered per object and a detail lookup is not
         narrowed by the ``rbac_context`` column.
@@ -78,8 +80,9 @@ class RbacFilter(BaseFilterBackend):
         if any(custom_contexts_for(leaf) is not None for leaf in anded):
             return [leaf.contexts_for for leaf in anded]
         leaves = getattr(view, "_rbac_permissions", None)
-        for leaf in leaves() if leaves is not None else ():
-            return custom_contexts_for(leaf)
+        leaves = leaves() if leaves is not None else []
+        if any(custom_contexts_for(leaf) is not None for leaf in leaves):
+            return [AnyOf([leaf.contexts_for for leaf in leaves])]
         return None
 
     @staticmethod
