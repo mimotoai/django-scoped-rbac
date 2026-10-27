@@ -397,13 +397,15 @@ Consequences:
   403 ``"CSRF Failed: <reason>"``. It is decided by the auth object that
   authenticated the request (as DRF decides by its authenticator that
   succeeded), not by what else the request carries: only a user an
-  ``HttpBearer``, ``HttpBasicAuth``, ``APIKeyHeader`` or ``APIKeyQuery`` (or a
-  subclass) authenticated, with its own credential on the request (an
-  ``Authorization`` header of its scheme, ``Bearer`` or ``Basic``; its
-  ``param_name`` header or query parameter), is not CSRF-checked, even with the
-  same user's session cookie, as DRF's ``TokenAuthentication`` / ``BasicAuthentication`` before
+  ``HttpBearer``, ``HttpBasicAuth`` or ``APIKeyHeader`` (or a subclass)
+  authenticated, with its own credential on the request (an ``Authorization``
+  header of its scheme, ``Bearer`` or ``Basic``; its ``param_name`` header), is
+  not CSRF-checked, even with the same user's session cookie, as DRF's ``TokenAuthentication`` / ``BasicAuthentication`` before
   ``SessionAuthentication``. Always checked: a user ``django_auth`` (or another
-  ``APIKeyCookie``), an auth callable or a ``NINJA_USER`` hook gave, the session's
+  ``APIKeyCookie``), an ``APIKeyQuery`` (even with a valid key: any page can add
+  a query parameter to a cross-site form's action, so a query key with the
+  session's cookie needs the CSRF token; a client without the cookie is
+  unaffected), an auth callable or a ``NINJA_USER`` hook gave, the session's
   user without ``auth``, and a request whose authenticator is unknown (an
   operation ``install_error_handlers`` did not see, e.g. under ninja's
   ``TestClient``). An ``Authorization`` header or an API key that did not itself

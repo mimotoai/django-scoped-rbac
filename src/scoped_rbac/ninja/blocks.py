@@ -95,7 +95,7 @@ def resolve_user(request) -> None:
     pass Django's CSRF check, else ``AccessDenied`` (403, ``"CSRF Failed:
     <reason>"``): ninja's views are CSRF-exempt, and a cookie alone must not
     authorize a write. Only a user that an ``HttpBearer``,
-    ``HttpBasicAuth``, ``APIKeyHeader`` or ``APIKeyQuery`` authenticated (the
+    ``HttpBasicAuth`` or ``APIKeyHeader`` authenticated (the
     auth object that succeeded, :func:`_record_authenticator`), with its own
     credential on the request, is not checked.
 
@@ -164,12 +164,12 @@ def _authenticated_by_header_credential(request) -> bool:
     """Whether the auth object that authenticated `request` (recorded by
     :func:`_record_authenticator`) reads a credential a browser does not send
     on its own, and that credential is on the request: its ``Authorization``
-    header with its own scheme (``HttpBearer``, ``HttpBasicAuth``), its
-    ``param_name`` header (``APIKeyHeader``) or query parameter
-    (``APIKeyQuery``). ``False`` (CSRF-checked) when none was recorded, or
-    when it authenticated without its credential (e.g. falling back to the
-    session's user)."""
-    from ninja.security import APIKeyHeader, APIKeyQuery, HttpBasicAuth, HttpBearer
+    header with its own scheme (``HttpBearer``, ``HttpBasicAuth``) or its
+    ``param_name`` header (``APIKeyHeader``). ``False`` (CSRF-checked) when
+    none was recorded, when it authenticated without its credential (e.g.
+    falling back to the session's user), and for an ``APIKeyQuery``: any page
+    can add a query parameter to a cross-site form's action."""
+    from ninja.security import APIKeyHeader, HttpBasicAuth, HttpBearer
 
     authenticator = getattr(request, _AUTHENTICATOR_ATTR, None)
     if isinstance(authenticator, (HttpBearer, HttpBasicAuth)):
@@ -180,8 +180,6 @@ def _authenticated_by_header_credential(request) -> bool:
         )
     if isinstance(authenticator, APIKeyHeader):
         return bool(request.headers.get(authenticator.param_name))
-    if isinstance(authenticator, APIKeyQuery):
-        return bool(request.GET.get(authenticator.param_name))
     return False
 
 

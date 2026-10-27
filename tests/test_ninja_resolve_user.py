@@ -103,6 +103,16 @@ class KeyOrSession(APIKeyHeader):
         return request.user if request.user.is_authenticated else None
 
 
+class QueryKeyOrSession(APIKeyQuery):
+    # ninja calls authenticate for any key: an unknown one, the session's user.
+    param_name = "api_key"
+
+    def authenticate(self, request, key):
+        return _named_user(key) or (
+            request.user if request.user.is_authenticated else None
+        )
+
+
 class BearerOrSession(HttpBearer):
     # Without an Authorization header, the session's user.
     def __call__(self, request):
@@ -191,6 +201,10 @@ urlpatterns = [
     path("query-key/", api("query-key", UserKeyQuery()).urls),
     path("basic/", api("basic", Basic()).urls),
     path("key-or-session/", api("key-or-session", KeyOrSession()).urls),
+    path(
+        "query-key-or-session/",
+        api("query-key-or-session", QueryKeyOrSession()).urls,
+    ),
     path("bearer-or-session/", api("bearer-or-session", BearerOrSession()).urls),
     path(
         "query-or-session/",
@@ -328,7 +342,6 @@ def test_the_session_user_read_again_is_csrf_checked(user, monkeypatch, mount, t
     "mount, credential",
     [
         ("header-key", {"HTTP_X_USER_KEY": "{username}"}),
-        ("query-key", {"QUERY_STRING": "user_key={username}"}),
         ("bearer", {"HTTP_AUTHORIZATION": "Bearer {username}"}),
         ("basic", {"HTTP_AUTHORIZATION": "Basic {basic}"}),
     ],
@@ -367,6 +380,7 @@ def test_a_header_credential_that_authenticated_is_not_csrf_checked(
         # of its own on the request.
         ("key-or-session", {}),
         ("bearer-or-session", {}),
+        ("query-key-or-session", {"QUERY_STRING": "api_key=garbage"}),
     ],
 )
 @pytest.mark.parametrize("form", [False, True])
@@ -498,3 +512,25 @@ def test_an_unknown_ninja_fails_closed(user, unknown_ninja, caplog, session, sta
     assert response.status_code == status, response.content
     warnings = [r.getMessage() for r in caplog.get_records("setup")]
     assert any("does not recognise" in message for message in warnings)
+
+
+@pytest.mark.parametrize(
+    "session, token, status",
+    [(True, False, 403), (True, True, 201), (False, False, 201)],
+)
+def test_a_query_key_never_exempts_the_session_user(user, session, token, status):
+    # Any page can add a query parameter to a form's action: a query key, even
+    # a valid one, never exempts the session's user from the CSRF check. A
+    # client without the session's cookie is unaffected.
+    grant(user, {"http.POST": [ROLE], "http.GET": [ROLE]}, "")
+    client = Client(enforce_csrf_checks=True)
+    headers = {"QUERY_STRING": f"user_key={user.username}"}
+    if session:
+        client.force_login(user)
+    if token:
+        client.cookies["csrftoken"] = CSRF_SECRET
+        headers["HTTP_X_CSRFTOKEN"] = CSRF_SECRET
+
+    response = post_role(client, "query-key", **headers)
+
+    assert response.status_code == status, response.content

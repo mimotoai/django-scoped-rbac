@@ -698,11 +698,12 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   returning ``request.user`` no longer bypasses it. It is decided by the auth
   object that authenticated the request (recorded per operation), as DRF
   decides by its authenticator: only a user an ``HttpBearer``,
-  ``HttpBasicAuth``, ``APIKeyHeader`` or ``APIKeyQuery`` authenticated is not
-  checked, even with the same user's session cookie, as DRF's
+  ``HttpBasicAuth`` or ``APIKeyHeader`` authenticated is not checked (never
+  an ``APIKeyQuery``'s, even with a valid key: a cross-site form can add any
+  query parameter), even with the same user's session cookie, as DRF's
   ``TokenAuthentication`` / ``BasicAuthentication`` before
   ``SessionAuthentication``, provided its own credential is on the request (an
-  ``Authorization`` header of its scheme, its key header or query parameter).
+  ``Authorization`` header of its scheme, its key header).
   An ``Authorization`` header or a key that did not authenticate the request
   (an ambient Basic gate, a key added to a URL), or such an auth that
   authenticated without its credential (falling back to the session), exempts
