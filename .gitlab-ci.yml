@@ -22,6 +22,10 @@ lint:
     - uv sync --locked
     - uv run ruff check
     - uv run ruff format --check
+    # PyPI refuses an upload whose README doesn't render (0.11.1's first publish
+    # failed this way); build and check the package metadata on every pipeline.
+    - uv build -q -o build/dist-check
+    - uv run --no-project --with "twine==7.0.0" twine check --strict build/dist-check/*
   after_script:
     - uv cache prune --ci
 
