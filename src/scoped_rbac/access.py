@@ -695,12 +695,14 @@ required by ``QuerySet.iterator()`` after ``prefetch_related()``."""
 
 
 class AnyOf:
-    """Several ``contexts_for``, any one of which allowing an object suffices
-    (DRF's ``|``-ed permissions): one entry of a list filter's sequence of
-    ``contexts_for``, each of which must allow an object."""
+    """Alternatives, any one of which allowing an object suffices (DRF's
+    ``|``): one entry of a list filter's sequence of ``contexts_for``, each of
+    which must allow an object. Each option is a ``contexts_for``, or a
+    sequence of entries (``contexts_for`` or ``AnyOf``) that must all allow
+    it."""
 
-    def __init__(self, contexts_fors: Iterable[Callable]):
-        self.contexts_fors = list(contexts_fors)
+    def __init__(self, options: Iterable):
+        self.options = list(options)
 
 
 def non_default_contexts_for(contexts_for):
@@ -854,7 +856,12 @@ def _filter_per_object(queryset, policy, permission, request, contexts_fors, sco
 
         def allows(contexts_for, obj=obj, resource=resource):
             if isinstance(contexts_for, AnyOf):
-                return any(allows(option) for option in contexts_for.contexts_fors)
+                return any(
+                    all(map(allows, option))
+                    if isinstance(option, (list, tuple))
+                    else allows(option)
+                    for option in contexts_for.options
+                )
             return allowed(obj, contexts_for(obj), resource)
 
         if all(map(allows, contexts_fors)):

@@ -62,23 +62,15 @@ class RbacFilter(BaseFilterBackend):
         """
         The contexts the list and the detail lookup of `view` are filtered by,
         as its object checks read them (``None``: the default contexts):
-
-        - if an ``IsAuthorized`` (or subclass) that must pass (top-level, or an
-          operand of ``&``) overrides ``IsAuthorized.contexts_for``, the
-          ``contexts_for`` of every such permission: an object is listed only
-          if each allows it, as each must for its detail;
-        - else, if any ``IsAuthorized`` (under ``|`` or ``~``, too) overrides it,
-          any of every ``IsAuthorized``'s ``contexts_for``
-          (``access.AnyOf``): an object is listed if one of them allows it, as
-          ``|`` passes its detail.
-
-        With one, the list is filtered per object and a detail lookup is not
-        narrowed by the ``rbac_context`` column.
+        ``view.rbac_list_contexts_for()`` when it has one
+        (``AccessControlledAPIView``'s: the requirement of its permissions),
+        else, if an ``IsAuthorized`` overrides ``contexts_for``, any of every
+        ``IsAuthorized``'s (``access.AnyOf``). With one, the list is filtered
+        per object and a detail lookup is not narrowed by the column.
         """
-        anded = getattr(view, "_anded_rbac_permissions", None)
-        anded = anded() if anded is not None else []
-        if any(custom_contexts_for(leaf) is not None for leaf in anded):
-            return [leaf.contexts_for for leaf in anded]
+        list_contexts_for = getattr(view, "rbac_list_contexts_for", None)
+        if list_contexts_for is not None:
+            return list_contexts_for()
         leaves = getattr(view, "_rbac_permissions", None)
         leaves = leaves() if leaves is not None else []
         if any(custom_contexts_for(leaf) is not None for leaf in leaves):

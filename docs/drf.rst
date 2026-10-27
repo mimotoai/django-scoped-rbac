@@ -209,13 +209,17 @@ Validators
    list filter per object in those contexts (``RbacFilter``) and the detail
    lookup unnarrowed by the ``rbac_context`` column, as the object check reads
    them, so a list never shows an object its detail hides (see
-   ``CONDITIONAL_LIST_MAX_ROWS``). With several ``IsAuthorized`` that must all
-   pass (``permission_classes`` entries, operands of ``&``), one of them
-   overriding it, an object is listed only if every one of them allows it, each
-   in its own ``contexts_for``; one they do not all allow is hidden from its
-   detail too (404). Otherwise, with an ``IsAuthorized`` under ``|`` or ``~``
-   overriding it, an object is listed if any ``IsAuthorized`` allows it, and the
-   detail lookup is not narrowed by the column.
+   ``CONDITIONAL_LIST_MAX_ROWS``). The list and the detail's visibility (403 or
+   404) read one requirement of the permissions
+   (``AccessControlledAPIView.rbac_requirement``): every ``permission_classes``
+   entry and every operand of ``&`` is required, each ``IsAuthorized`` in its own
+   ``contexts_for``; a ``|`` is met by either operand, and an operand of ``|``
+   that is not an RBAC permission (``AllowAny``, one of your own) offers no
+   alternative (the list, and the detail lookup filtered the same way, show only
+   what RBAC allows); ``~`` requires nothing (with only ``~``, an object is listed
+   if any ``IsAuthorized`` allows it). So with ``[IsAuthorized,
+   FolderIsAuthorized | X]`` an object is listed only if both the column and
+   the folder allow it, and one they do not is a 404 on its detail too.
 
 Pagination
    ``pagination_class`` (default ``rest.RbacPagination``: scrudful's

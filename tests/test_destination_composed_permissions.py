@@ -201,3 +201,47 @@ def test_or_ed_rbac_permissions_list_what_any_allows(user, folder_first):
     assert _get(viewset, user, x.pk).status_code == 200
     assert _get(viewset, user, y.pk).status_code == 200
     assert _get(viewset, user, z.pk).status_code == 404
+
+
+class _DenyObjects(IsAuthenticated):
+    """Never allows an object (a non-RBAC operand of ``|``)."""
+
+    def has_object_permission(self, request, view, obj):
+        return False
+
+
+@pytest.mark.parametrize(
+    "permissions, listed, x_detail",
+    [
+        # Required: IsAuthorized (column) and FolderIsAuthorized (folder); the
+        # | with a non-RBAC permission adds no alternative to the folder's.
+        ("mixed", set(), 404),
+        # Under |, a non-RBAC operand grants nothing as far as the list (and
+        # the detail lookup, filtered the same way) is concerned.
+        ("folder-or-deny", {"x"}, 200),
+    ],
+)
+@pytest.mark.django_db
+def test_mixed_compositions_list_what_their_detail_shows(
+    user, permissions, listed, x_detail
+):
+    from .folder_example import IRI, FolderIsAuthorized
+
+    viewset = _composed(
+        *(
+            [IsAuthorized, FolderIsAuthorized | _DenyObjects]
+            if permissions == "mixed"
+            else [FolderIsAuthorized | _DenyObjects]
+        )
+    )
+    grant(user, {"http.GET": [IRI, f"{IRI}/list"]}, "A")
+    # x: column "B", folder moved to "A"; y: column and folder "C".
+    x, y = derived("x", "B"), derived("y", "C")
+    ExampleFolder.objects.filter(pk=x.folder_id).update(ctx="A")
+
+    response = _get(viewset, user)
+
+    assert response.status_code == 200, response.content
+    assert {e["content"]["name"] for e in response.data["content"]} == listed
+    assert _get(viewset, user, x.pk).status_code == x_detail
+    assert _get(viewset, user, y.pk).status_code == 404

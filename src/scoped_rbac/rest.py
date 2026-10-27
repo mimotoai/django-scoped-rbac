@@ -123,14 +123,49 @@ def _leaf_permissions(permission):
             yield from _leaf_permissions(operand)
 
 
-def _anded_permissions(permission):
-    """The permissions that must all pass for `permission` to: itself, or
-    each operand of DRF's `&`, recursively (not under `|` or `~`)."""
+def _rbac_requirement(permission) -> list:
+    """
+    What `permission` requires of an object as far as RBAC is concerned, as a
+    list of entries that must all allow it: an `IsAuthorized` (or subclass)
+    leaf (in its own ``contexts_for``), or an `access.AnyOf` of alternative
+    requirements (DRF's ``|``). Both operands of ``&`` are required; an
+    operand of ``|`` that is no RBAC permission (e.g. ``AllowAny``, a
+    permission of your own) offers no alternative, so the list and the detail
+    lookup (filtered the same way) show only what RBAC allows; ``~`` and any
+    other permission require nothing.
+    """
+    if isinstance(permission, IsAuthorized):
+        return [permission]
+    operands = (getattr(permission, "op1", None), getattr(permission, "op2", None))
     if isinstance(permission, AND):
-        return _anded_permissions(getattr(permission, "op1", None)) + (
-            _anded_permissions(getattr(permission, "op2", None))
-        )
-    return [] if permission is None else [permission]
+        return [entry for operand in operands for entry in _rbac_requirement(operand)]
+    if isinstance(permission, OR):
+        options = [
+            requirement
+            for requirement in map(_rbac_requirement, operands)
+            if requirement
+        ]
+        return [access.AnyOf(options)] if options else []
+    return []
+
+
+def _requirement_leaves(requirement):
+    for entry in requirement:
+        if isinstance(entry, access.AnyOf):
+            for option in entry.options:
+                yield from _requirement_leaves(option)
+        else:
+            yield entry
+
+
+def _requirement_contexts_for(requirement):
+    """`requirement` with each `IsAuthorized` as its ``contexts_for``."""
+    return [
+        access.AnyOf(map(_requirement_contexts_for, entry.options))
+        if isinstance(entry, access.AnyOf)
+        else entry.contexts_for
+        for entry in requirement
+    ]
 
 
 def _requires_is_authorized(permission) -> bool:
@@ -623,15 +658,33 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
             for leaf in _leaf_permissions(permission)
         ]
 
-    def _anded_rbac_permissions(self):
-        """The `IsAuthorized` (or subclass) entries of `get_permissions()` that
-        must all pass: top-level ones, and operands of DRF's `&`."""
+    def rbac_requirement(self):
+        """What `get_permissions()` require of an object as far as RBAC is
+        concerned (:func:`_rbac_requirement` of each, all required): the one
+        requirement both the list (`RbacFilter`) and the detail's visibility
+        (`is_readable`) read."""
         return [
-            leaf
+            entry
             for permission in self.get_permissions()
-            for leaf in _anded_permissions(permission)
-            if isinstance(leaf, IsAuthorized)
+            for entry in _rbac_requirement(permission)
         ]
+
+    def rbac_list_contexts_for(self):
+        """The ``contexts_for`` `RbacFilter` filters by: ``None`` (the default
+        contexts) unless an `IsAuthorized` of `rbac_requirement` overrides
+        ``contexts_for``, then that requirement (each of its permissions in its
+        own ``contexts_for``); with no requirement (e.g. only under ``~``), if
+        one overrides it, any of every `IsAuthorized`'s."""
+        requirement = self.rbac_requirement()
+        if requirement:
+            leaves = _requirement_leaves(requirement)
+            if any(custom_contexts_for(leaf) is not None for leaf in leaves):
+                return _requirement_contexts_for(requirement)
+            return None
+        leaves = self._rbac_permissions()
+        if any(custom_contexts_for(leaf) is not None for leaf in leaves):
+            return [access.AnyOf([leaf.contexts_for for leaf in leaves])]
+        return None
 
     def _rbac_permissions(self):
         """The `IsAuthorized` (or subclass) leaves of `get_permissions()`."""
@@ -641,14 +694,13 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
 
     def is_readable(self, request, obj):
         """
-        Whether `obj` is readable, which tells a 403 from a 404: with
-        `IsAuthorized` (or subclass) entries that must all pass (top-level, or
-        operands of DRF's `&`), if every one of them allows ``http.GET`` on
-        `obj` in one of its `contexts_for(obj)`; otherwise if any `IsAuthorized`
-        in `get_permissions()` (nested in `|` and `~` included; a leaf under `~`
-        counts like any other, as in `get_post_save_permissions`) does. True if
-        there is no such permission, so that a denial by other permissions
-        stays 403.
+        Whether `obj` is readable, which tells a 403 from a 404: if
+        `rbac_requirement` (the one the list is filtered by) is met with
+        ``http.GET``, each `IsAuthorized` in its own `contexts_for(obj)`;
+        without a requirement (e.g. only under ``~``), if any `IsAuthorized`
+        allows it (a leaf under `~` counts like any other, as in
+        `get_post_save_permissions`). True if there is no `IsAuthorized`, so
+        that a denial by other permissions stays 403.
         """
 
         def reads(leaf):
@@ -659,9 +711,14 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
                 leaf.contexts_for(obj),
             )
 
-        anded = self._anded_rbac_permissions()
-        if anded:
-            return all(map(reads, anded))
+        def meets(entry):
+            if isinstance(entry, access.AnyOf):
+                return any(all(map(meets, option)) for option in entry.options)
+            return reads(entry)
+
+        requirement = self.rbac_requirement()
+        if requirement:
+            return all(map(meets, requirement))
         leaves = self._rbac_permissions()
         return not leaves or any(map(reads, leaves))
 
