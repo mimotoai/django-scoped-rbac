@@ -85,8 +85,9 @@ def resolve_user(request) -> None:
     - else Django's (the authentication middleware's) ``request.user`` stays:
       the session's user (the anonymous user when the request has none, as
       without the middleware, or when the user is inactive, as DRF's
-      ``SessionAuthentication`` has it). Then, as DRF's ``SessionAuthentication`` does, a
-      request with an unsafe method by an authenticated (active) user must pass
+      ``SessionAuthentication`` has it). Then, as DRF's
+      ``SessionAuthentication`` does, a request with an unsafe method by an
+      authenticated (active) user must pass
       Django's CSRF check, else ``AccessDenied`` (403, ``"CSRF Failed: <reason>"``):
       ninja's views are CSRF-exempt, and a cookie alone must not authorize a
       write. A ``NINJA_USER`` hook returning the session's user (e.g.

@@ -353,7 +353,9 @@ authorized:
 * Otherwise ``request.auth`` if a ninja auth class authenticated a user.
 * Otherwise Django's ``request.user``: the session's user. A request without one
   (an API mounted without Django's authentication middleware) is the anonymous
-  user's, for the error handlers too: a denial is 401.
+  user's, for the error handlers too: a denial is 401. An inactive session user
+  (kept by e.g. ``AllowAllUsersModelBackend``) is the anonymous user too, as with
+  DRF's ``SessionAuthentication``: no grants, no CSRF exemption.
 
 Consequences:
 

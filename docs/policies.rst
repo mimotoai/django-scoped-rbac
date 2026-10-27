@@ -471,6 +471,22 @@ such as ``{"http.POST": {"rbac.RoleAssignment": {"condition":
 save, on both front ends. An operator function still gets the object itself
 (``policy.RequestResource`` hands CEL the fields and operators the instance).
 
+**A RoleAssignment's references are not visibility-checked, by design.** An
+assigner may point an assignment at any Role (and at any user), whatever contexts
+they may read: the role or user IRI of a body is resolved without a check of the
+user's grants on it. So a body naming a role or user that does not exist is a 400
+(``"Not a role of this API."``, ``"Not a user of this API."``) where one that
+exists is not, which tells an assigner which primary keys exist. This is a
+deliberate consequence of that decision, the same on both front ends; grant
+``http.POST`` / ``http.PUT`` on ``rbac.RoleAssignment`` accordingly.
+
+**Models without an rbac_context column** (contexts only from ``rbac_contexts``,
+e.g. relations) are scoped per object: a list evaluates each object in any one of
+its contexts (``contexts_for``; at most ``CONDITIONAL_LIST_MAX_ROWS`` objects, as
+for conditional grants), a detail lookup leaves the object check to decide that
+one object; an unrestricted policy (a superuser, a grant in ``"*"``) lists every
+object.
+
 Objects stored in a reserved context are hidden, whatever the policy (a grant or
 condition in ``"*"``, a superuser's):
 

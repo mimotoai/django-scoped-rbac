@@ -882,8 +882,9 @@ def persisted_copy(
     Read the saved `instance`'s row from `db` once, through `queryset` (if it
     is of `instance`'s model), so annotations are present, else (or if it left
     the queryset) the base manager; refresh `instance` from it (for the
-    response) and return it (for the checks). ``ImproperlyConfigured`` if `instance` was saved
-    to another database than `db` (the save could not be checked or rolled back).
+    response) and return it (for the checks). ``ImproperlyConfigured`` if
+    `instance` was saved to another database than `db` (the save could not be
+    checked or rolled back).
     """
     if instance._state.db != db:
         raise ImproperlyConfigured(

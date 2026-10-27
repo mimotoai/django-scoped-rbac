@@ -186,7 +186,8 @@ Validators
    one that does (a list writes the union of its objects' contexts; a
    non-object item writes none). One that raises on a body shape it does not
    expect (``AttributeError``, ``TypeError``, ``KeyError``, ``ValueError``)
-   refuses the request (403) on both front ends, rather than a 500. Without it, ``access.body_contexts``: the column
+   refuses the request (403) on both front ends, rather than a 500, and is
+   logged at ERROR with its traceback, naming the view: fix it. Without it, ``access.body_contexts``: the column
    the body writes, its ``rbac_context`` (``None`` when absent; a repeated (list)
    ``rbac_context`` needs each of its values), not its ``rbac_contexts``. The object is then checked
    where it lands, after the save (``check_post_save_permissions``, after a

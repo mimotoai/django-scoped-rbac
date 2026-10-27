@@ -233,6 +233,19 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
+* **Behaviour change (both front ends):** a model without an ``rbac_context``
+  column (contexts only from ``rbac_contexts``) is scoped per object: a list
+  keeps the objects allowed in any one of their contexts (``contexts_for``, at
+  most ``CONDITIONAL_LIST_MAX_ROWS`` evaluated), a detail lookup is decided by
+  the object check. Every GET on such a model was a 500 (``FieldError``),
+  also on master through ``RbacFilter``.
+
+* ``access.authorize_request(..., written=True)``: the contexts it is given are
+  refused when reserved (400) whatever the resource is (a mapping, a list, a
+  payload, ``None``); pass ``written=False`` only for the library's own
+  ``SOME_CONTEXT`` (any context, where nothing is written).
+  ``access.request_contexts`` returns ``(contexts, resource, written)``.
+
 * **Behaviour change (both front ends):** a create is also checked in the
   created object's ``rbac_context`` column, as an update moving it is, besides
   any one of its contexts (``contexts_for``): ``rbac_contexts`` ``["A"]`` with
@@ -550,6 +563,28 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   removed (``delete`` made DRF list DELETE as allowed on list routes).
 
 **Fixed:**
+
+* ``authorize_write`` for a PATCH writing no context was a 400 (it took the
+  library's ``__SOME_CONTEXT__`` for a reserved context the body names), and a
+  reserved context passed with a list or payload resource (a bulk create) was
+  not refused: the refusal now follows where the contexts come from, not the
+  resource's type.
+
+* DRF answered 403 (401 anonymous) for an object stored in a context reserved
+  only once normalised, where ninja answered 404: the reserved check now comes
+  before the object permissions, a 404 on both.
+
+* ninja kept an inactive session user (e.g. with
+  ``AllowAllUsersModelBackend``), granting their roles without a CSRF check;
+  it is the anonymous user now, as with DRF's ``SessionAuthentication``.
+
+* The memo of passed request-level checks is keyed by the request's user (a
+  check passed for one user answered for the next after ``request.user``
+  changed). A ``contexts_from`` that raises on a body shape is logged at ERROR
+  with its traceback, naming the view or operation (still refused, 403).
+
+* A checked save reads its row once after the save (twice before: a refresh
+  and a fresh copy), besides the stored column read before an update.
 
 * An operator condition on a RoleAssignment got a dict instead of the instance
   on this branch (an operator reading ``resource.user_id`` was a 500): operator
