@@ -372,20 +372,24 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
     return contexts_from
 
 
-def call_contexts_from(contexts_from, body):
+def call_contexts_from(contexts_from, body, *, where: str | None = None):
     """``contexts_from(body)``, failing closed: one that raises on a body
     shape it does not expect (an ``AttributeError``, ``TypeError``,
     ``KeyError`` or ``ValueError``, e.g. ``body.get`` on a list) names no
     context that could be allowed (``[]``: the request is refused, 403), on
-    both front ends, rather than a 500. The error is logged."""
+    both front ends, rather than a 500. It is most likely a bug in the
+    ``contexts_from``: the error is logged at ERROR with its traceback, naming
+    `where` (the view or operation) and the ``contexts_from``."""
     try:
         return contexts_from(body)
     except (AttributeError, TypeError, KeyError, ValueError):
-        logger.warning(
-            "contexts_from %r raised on a %s body: refused",
+        logger.exception(
+            "contexts_from %r%s raised on a %s body; the request is refused "
+            "(403). Fix it to take every body shape (see "
+            "access.contexts_of_each).",
             contexts_from,
+            f" ({where})" if where else "",
             type(body).__name__,
-            exc_info=True,
         )
         return []
 
@@ -527,7 +531,7 @@ def authorize_request(
     ``rbac_load`` or ``authorize_write``, then scrudful's reload). Any
     difference evaluates it again; a refusal is never recorded.
     """
-    key = _check_key(permission, contexts, resource, list_request)
+    key = _check_key(request, permission, contexts, resource, list_request)
     passed = _passed_checks(request)
     if key is not None and key in passed:
         return
@@ -560,10 +564,13 @@ def _passed_checks(request) -> set:
     return attributes.setdefault(_PASSED_CHECKS_ATTR, set())
 
 
-def _check_key(permission, contexts, resource, list_request):
-    """What makes two request-level checks identical, or ``None`` when it
-    cannot be told (a resource that is neither ``None`` nor a JSON mapping):
-    such a check is always evaluated."""
+def _check_key(request, permission, contexts, resource, list_request):
+    """What makes two request-level checks identical (the same user too:
+    ``policy_for`` re-resolves when ``request.user`` changes), or ``None`` when
+    it cannot be told (a resource that is neither ``None`` nor a JSON
+    mapping): such a check is always evaluated."""
+    user = request_user(request)
+    who = (id(user), getattr(user, "pk", None))
     if resource is None:
         body = None
     elif isinstance(resource, Mapping):
@@ -577,7 +584,7 @@ def _check_key(permission, contexts, resource, list_request):
         written = json.dumps(list(contexts), allow_nan=True)
     except (TypeError, ValueError, RecursionError):
         return None
-    return (permission, written, body, list_request)
+    return (who, permission, written, body, list_request)
 
 
 def scope_queryset(

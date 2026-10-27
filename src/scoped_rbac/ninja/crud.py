@@ -367,7 +367,7 @@ def crud_router(
         # As item_check's before: contexts_from gets a list body as it is (a
         # list writes its objects' contexts), conditions read {} for it.
         contexts = access.call_contexts_from(
-            contexts_from, access.contexts_body(content)
+            contexts_from, access.contexts_body(content), where=f"create of {iri}"
         )
         authorize_write(request, iri, contexts, access.body_mapping(content))
         values = validate_body(request, schema_in, content)

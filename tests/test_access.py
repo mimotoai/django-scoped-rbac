@@ -724,3 +724,35 @@ def test_contexts_of_each_takes_a_list_body(body, contexts):
 def test_call_contexts_from_refuses_a_body_it_raises_on():
     assert access.call_contexts_from(lambda body: [body.get("x")], [1]) == []
     assert access.call_contexts_from(lambda body: [body["x"]], {}) == []
+
+
+def test_a_raising_contexts_from_is_logged_as_an_error(caplog):
+    def contexts_from(body):
+        return [body.get("rbac_context")]
+
+    with caplog.at_level("ERROR", logger="scoped_rbac.access"):
+        contexts = access.call_contexts_from(contexts_from, [1], where="ProjectView")
+
+    assert contexts == []
+    (record,) = [r for r in caplog.records if r.name == "scoped_rbac.access"]
+    assert record.levelname == "ERROR"
+    assert record.exc_info is not None and record.exc_info[0] is AttributeError
+    assert "ProjectView" in record.getMessage()
+    assert "contexts_from" in record.getMessage()
+
+
+@pytest.mark.django_db
+def test_a_passed_check_is_not_reused_for_another_user(user, django_user_model):
+    # policy_for re-resolves when request.user changes: the memo of passed
+    # checks must not answer for the previous user.
+    other = django_user_model.objects.create(username="other")
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    request = request_for(user, "POST")
+    permission = Permission("http.POST", EXAMPLE)
+    body = {"rbac_context": "A"}
+    access.authorize_request(request, permission, ["A"], body, list_request=False)
+
+    request.user = other
+
+    with pytest.raises(access.AccessDenied):
+        access.authorize_request(request, permission, ["A"], body, list_request=False)

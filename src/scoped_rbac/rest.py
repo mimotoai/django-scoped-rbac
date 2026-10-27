@@ -268,7 +268,7 @@ def exception_handler(exc, context):
     if isinstance(exc, access.AccessError):
         # Raised by the adopter's own code (e.g. a view calling
         # access.authorized_list): answered as the front ends answer it.
-        exc = _drf_error(exc, context.get("request"))
+        exc = drf_error(exc, context.get("request"))
         if isinstance(exc, NotAuthenticated):
             # The challenge APIView.handle_exception gives DRF's own
             # NotAuthenticated, which it saw before this conversion.
@@ -385,9 +385,6 @@ def _render_as_json(request, view):
             break
     request.accepted_renderer = renderer
     request.accepted_media_type = renderer.media_type
-
-
-_drf_error = drf_error
 
 
 class SemanticHTTPHeaders:
@@ -783,7 +780,7 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
                 lambda: self._save(serializer, save_kwargs), db=db
             )
         except access.AccessError as exc:
-            raise _drf_error(exc) from exc
+            raise drf_error(exc) from exc
 
     def perform_update(self, serializer, **save_kwargs):
         """
@@ -817,7 +814,7 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
                 instance, lambda: self._save(serializer, save_kwargs), db=db
             )
         except access.AccessError as exc:
-            raise _drf_error(exc) from exc
+            raise drf_error(exc) from exc
 
     @staticmethod
     def _save(serializer, save_kwargs):

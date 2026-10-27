@@ -326,7 +326,7 @@ def _item_request(
         contexts, resource = access.request_contexts(
             request.method,
             content,
-            access.call_contexts_from(contexts_from, content),
+            access.call_contexts_from(contexts_from, content, where=iri),
             put_keeps_context=post_save_checked,
         )
         return permission, contexts, resource
@@ -385,7 +385,7 @@ def item_check(
         resolve_user(request)
         content = None
         if _reads_body(request):
-            content = access.contexts_body(request_json(request))
+            content = request_json(request)
         permission, contexts, resource = _item_request(
             request, iri, contexts_from, content, post_save_checked
         )
@@ -526,7 +526,9 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
         content = _contexts_content(request)
     except ninja_errors.HttpError:
         return
-    contexts = access.call_contexts_from(contexts_from, content)
+    contexts = access.call_contexts_from(
+        contexts_from, content, where=f"PATCH of {permission.resource_type}"
+    )
     if contexts is None:
         # It writes no context: the object keeps its own.
         return

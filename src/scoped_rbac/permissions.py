@@ -171,7 +171,10 @@ class IsAuthorized(permissions.BasePermission):
                 request.method,
                 content,
                 access.call_contexts_from(
-                    lambda body: self.contexts_from(view, body), content
+                    lambda body: self.contexts_from(view, body),
+                    content,
+                    where=f"{type(self).__name__}.contexts_from of "
+                    f"{type(view).__name__}",
                 ),
                 put_keeps_context=True,
             )
