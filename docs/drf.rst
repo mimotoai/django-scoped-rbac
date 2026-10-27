@@ -336,6 +336,15 @@ CEL evaluation per candidate. Each model used under a field condition needs
 ``to_cel()``. A ``get_queryset`` calling ``filter_queryset`` inside ``get_object``
 gets the context-only scope.
 
+Composed permissions: a detail lookup (``get_object``) is narrowed by context only
+when ``IsAuthorized``'s object check must pass (an ``IsAuthorized``, either operand
+of ``&``, both operands of ``|``). With ``IsAuthorized | X``, whose ``X`` may allow
+the object without its condition (a DRF permission's ``has_object_permission``
+allows by default), or ``~IsAuthorized``, the detail GET is filtered per object as
+a list is, so that an object whose condition denies stays a 404 like a missing one;
+it then evaluates a condition per candidate and can answer the 400
+``conditional_list_too_large`` past ``CONDITIONAL_LIST_MAX_ROWS``.
+
 Not in the contract
 ===================
 

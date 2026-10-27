@@ -359,10 +359,13 @@ A PUT or POST is checked twice, on both front ends:
 
 #. **Before the save**, at the request level, in the contexts the body writes. By
    default (``access.body_contexts``) that is the column it writes, its
-   ``rbac_context`` (``""`` when a POST has none; a PUT without one keeps the
-   object's, as DRF's ``ModelSerializer`` update and ninja's ``exclude_unset``
-   do, and is checked as a PATCH: in ``SOME_CONTEXT``, then on the object's
-   current contexts, see ``access.request_contexts``); a repeated (list) ``rbac_context``,
+   ``rbac_context`` (``""`` when a POST has none). A PUT without one keeps the
+   object's where the write is checked after the save (DRF's ``ModelSerializer``
+   update, ``crud_router``'s ``exclude_unset`` with ``save_checked``) and is
+   checked as a PATCH: in ``SOME_CONTEXT``, then on the object's current contexts
+   (``access.request_contexts``); through ninja's ``rbac_load`` alone it is
+   checked in ``""``, the default its handler may write. A repeated (list)
+   ``rbac_context``,
    such as a form field given more than once, needs **each** of its values (the
    object has one ``rbac_context``, which may be any of them). A body's
    ``rbac_contexts`` is not among them. A body naming a reserved context
@@ -370,12 +373,23 @@ A PUT or POST is checked twice, on both front ends:
    400 ``reserved_rbac_context``, whatever the user's grants. A PATCH is checked in
    the contexts it writes too (only if it writes ``rbac_context``: without it the
    object keeps its own), by ``rbac_load`` after the object check, as DRF's
-   post-save check does (``crud_router``, whose ``save_checked`` checks it after
-   the save, passes ``check_patch_destination=False``). This is all that
-   ``rbac_load`` alone (an operation without ``save_checked``) guarantees: the
-   object is written only in a column the user may write. A model that writes
-   several contexts names them in a ``contexts_from`` of its own (below), where
-   **any one** allowed suffices. The resource conditions read is the request body.
+   post-save check does. ``rbac_load`` and ``item_check`` take
+   ``post_save_checked``:
+
+   * ``False`` (the default, ``rbac_load`` alone, no ``save_checked``): what the
+     handler may write is checked before the save, a PUT without
+     ``rbac_context`` in ``""``, a PATCH in the contexts it writes. This is all it
+     guarantees: the object is written only in a column the user may write.
+   * ``True`` (the operation saves with ``save_checked``, as ``crud_router``
+     does): DRF's exact order. A PUT without ``rbac_context`` keeps the object's,
+     a PATCH's destination is checked after the body's validation, and
+     ``save_checked`` checks where the object lands, a move told from the stored
+     row.
+
+   A model that writes several contexts names them in a ``contexts_from`` of its
+   own (below), where **any one** allowed suffices. The resource conditions read
+   is the request body.
+
 #. **After the save**, in the contexts the object actually ends up in, in the same
    transaction (a denial rolls the write back): after an update, the method must
    be allowed in any one of the saved object's contexts (``contexts_for``) and, if
@@ -449,10 +463,13 @@ save, on both front ends. An operator function still gets the object itself
 (``policy.RequestResource`` hands CEL the fields and operators the instance).
 
 Objects stored in a reserved context (``__``-prefixed, ``__SOME_CONTEXT__``,
-``"*"``, or one reserved once normalised) are never listed or read, whatever the
+or ``"*"``) are never listed or read, whatever the
 policy (a grant or condition in ``"*"``, a superuser's): ``filter_authorized`` and
-``scope_by_context`` exclude them (``access.exclude_reserved``), for a model with
-an ``rbac_context`` column.
+``scope_by_context`` exclude them in the query itself (``access.exclude_reserved``),
+for a model with an ``rbac_context`` column. A context reserved only once
+normalised (e.g. ``"\u200b__x"``, ``"\uff0a"``) is refused at every write through
+either front end, so it can be stored only by writes that bypass them (the ORM,
+the admin, fixtures), which the read-time filter does not match.
 
 
 Wire format

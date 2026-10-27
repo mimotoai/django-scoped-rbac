@@ -245,20 +245,25 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   request level, then on the object's current contexts
   (``access.request_contexts``). A user who may PUT only in ``A`` can PUT a role
   in ``A`` without naming its ``rbac_context`` (it was a 403, checked in
-  ``""``). A POST keeps the ``""`` default. Note for ninja handlers: one that
-  writes a schema default for an omitted ``rbac_context`` moves the object
-  unchecked unless it saves with ``save_checked``.
+  ``""``). A POST keeps the ``""`` default. ninja: this is ``crud_router``'s
+  answer (``post_save_checked=True``); ``rbac_load`` and ``item_check`` by
+  default still check a PUT that omits ``rbac_context`` in ``""``, since a
+  handler without ``save_checked`` may write a schema default there.
 
 * **Behaviour change (both front ends):** objects stored in a reserved context
   are never listed or read, whatever the policy, a grant or condition in
-  ``"*"`` and a superuser's included (``access.exclude_reserved``; only
-  ``__SOME_CONTEXT__`` was excluded, and not for an unrestricted policy).
+  ``"*"`` and a superuser's included (``access.exclude_reserved``, a filter of
+  the list's own query: an ``rbac_context`` starting with ``__`` or equal to
+  ``"*"``; only ``__SOME_CONTEXT__`` was excluded, and not for an unrestricted
+  policy).
 
 * DRF: a detail lookup is narrowed by context only (no per-row condition, no
   ``conditional_list_too_large`` on a single-object GET) whenever
   ``IsAuthorized``'s object check must pass, through ``&`` and both sides of
   ``|`` too; ``IsAuthorized | X`` (``X`` may allow the object alone) and
-  ``~IsAuthorized`` keep the per-object filter.
+  ``~IsAuthorized`` keep the per-object filter, so that a hidden object stays a
+  404: a detail GET on such a view evaluates a condition per candidate and can
+  answer ``conditional_list_too_large``.
 
 * **Behaviour change (both front ends):** a PUT's or POST's body naming a
   reserved context (``__``-prefixed, ``__SOME_CONTEXT__`` included, under which
@@ -271,8 +276,10 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 * ninja: ``rbac_load`` checks a PATCH that writes contexts (by default its
   ``rbac_context``, only if it has one) in them, after the object check, as
   DRF's post-save check does; reserved ones are a 400. Pass
-  ``check_patch_destination=False`` from an operation that saves with
-  ``save_checked`` to answer in DRF's exact order (``crud_router`` does).
+  ``post_save_checked=True`` to ``rbac_load`` and ``item_check`` from an
+  operation that saves with ``save_checked`` to answer in DRF's exact order
+  (``crud_router`` does): a PUT without ``rbac_context`` then keeps the object's
+  and a PATCH's destination is checked after the body's validation.
 
 * The default contexts of a PUT's or POST's request-level check
   (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
