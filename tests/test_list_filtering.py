@@ -890,3 +890,35 @@ def test_an_object_stored_in_a_reserved_context_is_missing_for_every_method(
     assert exchange.status == 404, exchange
     stored.refresh_from_db()
     assert (stored.name, stored.rbac_context) == ("stored", context)
+
+
+@pytest.mark.parametrize("front_end", ["drf", "ninja"])
+@pytest.mark.parametrize(
+    "method, who",
+    [("GET", "user"), ("DELETE", "user"), ("PATCH", "user"), ("GET", "anonymous")],
+)
+@pytest.mark.django_db
+def test_a_normalised_reserved_object_is_missing_before_permissions(
+    user, front_end, method, who
+):
+    # Readable through "*" and deletable in B (not the object's): the object
+    # check would refuse (403 / 401); the reserved check comes first, a 404.
+    from .semantic.exchanges import call
+
+    grant(user, {"http.GET": [EXAMPLE, EXAMPLE_LIST]}, "*")
+    grant(user, {"http.DELETE": [EXAMPLE], "http.PATCH": [EXAMPLE]}, "B")
+    stored = ExampleAccessControlledModel.objects.create(
+        name="stored", rbac_context="​__x"
+    )
+
+    exchange = call(
+        front_end,
+        None if who == "anonymous" else user,
+        method,
+        f"example/example-access-controlled-models/{stored.pk}/",
+        json={"name": "y"} if method == "PATCH" else None,
+        headers={"If-Match": "*"},
+    )
+
+    assert exchange.status == 404, exchange
+    assert ExampleAccessControlledModel.objects.filter(name="stored").exists()

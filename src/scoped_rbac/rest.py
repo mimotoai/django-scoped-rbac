@@ -562,12 +562,7 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
             _requires_is_authorized(permission) for permission in self.get_permissions()
         )
         try:
-            obj = super().get_object()
-            if access.stored_in_reserved_context(obj):
-                # Stored by a write that bypassed the API (the queryset
-                # excludes the plain forms): missing, for every method.
-                raise Http404
-            return obj
+            return super().get_object()
         except Http404:
             raise Http404 from None
         finally:
@@ -579,7 +574,13 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         cannot read (see `is_readable`) is a 404, for every method and every user:
         a 403 (or, for the anonymous user, a 401 `NotAuthenticated`) would reveal
         that the object exists. A readable object's denial stays 403 / 401.
+
+        First, an object stored in a context reserved once normalised (a write
+        that bypassed the API stored it; the queryset excludes the plain forms)
+        is missing, a 404, before any permission is asked, as in ninja.
         """
+        if access.stored_in_reserved_context(obj):
+            raise Http404
         try:
             super().check_object_permissions(request, obj)
         except (PermissionDenied, NotAuthenticated):
