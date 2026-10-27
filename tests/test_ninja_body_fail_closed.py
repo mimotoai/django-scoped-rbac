@@ -30,7 +30,7 @@ from scoped_rbac.ninja import (
 
 from .helpers import EXAMPLE, MULTI, grant
 from .models import ExampleAccessControlledModel, ExampleWithMultipleContexts
-from .test_ninja_blocks import ExampleIn, ExampleOut, _updater
+from .test_ninja_blocks import ExampleIn, ExampleOut, ExamplePatch, _updater
 
 pytestmark = [pytest.mark.urls(__name__), pytest.mark.django_db]
 
@@ -49,6 +49,15 @@ def _write(obj, payload):
 @scrudful(load=load)
 def put_plain(request, pk: str, payload: ExampleIn, obj):
     return _write(obj, payload)
+
+
+@router.patch("/plain/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def patch_plain(request, pk: str, payload: ExamplePatch, obj):
+    for name, value in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, name, value)
+    obj.save()
+    return obj
 
 
 @router.put("/async/{pk}/", response=ExampleOut)
@@ -555,3 +564,59 @@ def test_the_documented_multi_context_contexts_from(user, route, contexts, statu
     assert response.status_code == status, response.content
     obj.refresh_from_db()
     assert obj.rbac_contexts == (contexts if status == 200 else ["", ""])
+
+
+def patch(user, route, item, body):
+    client = Client()
+    client.force_login(user)
+    return client.generic(
+        "PATCH",
+        f"/ninja/{route}/{item.pk}/",
+        json.dumps(body),
+        content_type="application/json",
+        headers={"If-Match": "*"},
+    )
+
+
+@pytest.mark.parametrize(
+    "body, status, code",
+    [
+        ({"rbac_context": "B"}, 403, "permission_denied"),
+        ({"rbac_context": "__x"}, 400, "reserved_rbac_context"),
+        ({"rbac_context": "__SOME_CONTEXT__"}, 400, "reserved_rbac_context"),
+        ({"rbac_context": "*"}, 400, "reserved_rbac_context"),
+    ],
+)
+def test_a_patch_through_rbac_load_alone_checks_its_destination(
+    user, body, status, code
+):
+    # rbac_load alone (no save_checked): a PATCH that writes rbac_context is
+    # checked in it (after the lookup, as DRF's post-save check is), and a
+    # reserved one is refused.
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="")
+
+    response = patch(user, "plain", item, body)
+
+    assert_refused(response, item, status, code)
+
+
+def test_a_patch_without_rbac_context_keeps_the_objects(user):
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = patch(user, "plain", item, {"name": "x"})
+
+    assert response.status_code == 200, response.content
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("A", "x")
+
+
+@pytest.mark.parametrize("route", ["plain", "async"])
+@pytest.mark.parametrize("context", ["__SOME_CONTEXT__", "__x", "*"])
+def test_a_reserved_context_is_refused_before_the_save(user, item, route, context):
+    # Every grant is also in __SOME_CONTEXT__: a body naming it (or another
+    # reserved context) must not pass the request-level check.
+    response = put(user, route, item, json.dumps({**INTO_B, "rbac_context": context}))
+
+    assert_refused(response, item, 400, "reserved_rbac_context")

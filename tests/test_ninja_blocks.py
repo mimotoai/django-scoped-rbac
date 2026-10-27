@@ -1102,3 +1102,85 @@ def test_save_checked_checks_a_created_objects_context(user, granted, allowed):
                 save=save,
             )
     assert ExampleAccessControlledModel.objects.filter(name="x").exists() is allowed
+
+
+def test_save_checked_create_checks_with_the_policy_from_before_the_save(user):
+    # Nothing built the request's policy before save_checked (no
+    # authorize_write): the create must not grant its own post-save check.
+    from scoped_rbac.models import RoleAssignment
+
+    from .helpers import RA, make_role
+
+    granting = make_role({"http.POST": [RA]})
+    request = RequestFactory().post("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+
+    with pytest.raises(access.AccessDenied):
+        save_checked(
+            request,
+            RA,
+            instance=None,
+            model=RoleAssignment,
+            save=lambda: RoleAssignment.objects.create(
+                user=user, role=granting, rbac_context="B"
+            ),
+        )
+    assert not RoleAssignment.objects.filter(user=user).exists()
+
+
+def test_only_the_saved_objects_load_is_excused_after_save_checked(user):
+    # scrudful loads the written object again after the write: that load (the
+    # same load, same path parameters) answers None if the object left the
+    # user's reach. Any other load in the request is checked as usual.
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    mine = make("mine", "A")
+    hidden = make("hidden", "Z")
+    request = RequestFactory().patch("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+    other_load = rbac_load(ExampleAccessControlledModel, EXAMPLE)
+
+    obj = load_example(request, pk=mine.pk)
+
+    def save():
+        obj.rbac_context = "A"
+        obj.save()
+        return obj
+
+    save_checked(request, EXAMPLE, instance=obj, save=save)
+    # The hidden object, through the same load or another one: 404 as usual.
+    with pytest.raises(access.ObjectNotFound):
+        load_example(request, pk=hidden.pk)
+    with pytest.raises(access.ObjectNotFound):
+        other_load(request, pk=hidden.pk)
+    # The saved object, moved out of reach by someone else: excused (None).
+    ExampleAccessControlledModel.objects.filter(pk=mine.pk).update(rbac_context="Z")
+    assert load_example(request, pk=mine.pk) is None
+    with pytest.raises(access.ObjectNotFound):
+        other_load(request, pk=mine.pk)
+
+
+@pytest.mark.parametrize(
+    "body, status, code",
+    [
+        ({"rbac_context": "B"}, 403, "permission_denied"),
+        ({"rbac_context": "__x"}, 400, "reserved_rbac_context"),
+        ({"rbac_context": "*"}, 400, "reserved_rbac_context"),
+    ],
+)
+def test_a_save_checked_patch_is_checked_in_its_destination(user, body, status, code):
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    target = make("a", "A")
+
+    response = send(
+        client(user),
+        "patch",
+        f"/blocks/examples/{target.pk}",
+        body,
+        **{"If-Match": "*"},
+    )
+
+    assert_problem(response, status, code)
+    target.refresh_from_db()
+    assert target.rbac_context == "A"

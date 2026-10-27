@@ -273,6 +273,15 @@ def cel_resource(request, resource):
     return resource
 
 
+def cel_mapping(request, obj) -> Mapping:
+    """The fields a condition reads for `obj` (:func:`cel_resource`), as a
+    mapping: ``{}`` for an object that gives none."""
+    resource = cel_resource(request, obj)
+    if hasattr(resource, "to_cel"):
+        resource = resource.to_cel()
+    return resource if isinstance(resource, Mapping) else {}
+
+
 def body_contexts(content) -> list:
     """
     The default contexts of the request-level check of a PUT or POST
@@ -390,7 +399,14 @@ def authorize_request(
     (a form field given more than once, of which a single-valued form
     parameter reads one value) needs `permission` in each of its values: the
     object's one ``rbac_context`` may be any of them.
+
+    A body naming a reserved context (``__``-prefixed, ``__SOME_CONTEXT__``
+    included, under which every grant is also held, or ``"*"``) is refused
+    first, whatever the user's grants (`ReservedContext`, 400), as the
+    post-save check refuses an object saved in one.
     """
+    if isinstance(resource, Mapping):
+        check_not_reserved(_flattened(contexts))
     if not may_request(
         request, permission, contexts, resource, allow_undetermined=list_request
     ):
@@ -635,6 +651,13 @@ class SaveCheck:
         # context is rejected. Defaults: `self.persisted` / `ReservedContext`.
         self._persisted = persisted or self.persisted
         self._check_reserved = check_reserved or self.check_not_reserved_context
+        # Build (and cache) the request's policy before any save. Not redundant:
+        # with e.g. `X | IsAuthorized`, DRF's OR short-circuits at X before the
+        # save (and ninja's save_checked may run without an earlier check), so
+        # the first policy_for call would otherwise be the post-save check's,
+        # and it would see grants the write itself made (a RoleAssignment the
+        # user creates for themself, or their own one moved to another context).
+        policy_for(request)
 
     def check_not_reserved_context(self, instance):
         check_not_reserved(self.written_contexts(instance))
@@ -645,6 +668,8 @@ class SaveCheck:
             for instance in created_items(result):
                 if is_saved_instance(instance):
                     persisted = self._persisted(instance, db)
+                    # The same order as an update's: a reserved context (400)
+                    # first, then the post-save permission check (403).
                     self._check_reserved(persisted)
                     if has_contexts(persisted):
                         # As an update's: the object as saved, in any one of
@@ -657,11 +682,6 @@ class SaveCheck:
     ) -> models.Model:
         pk_before = instance.pk
         column_before = getattr(instance, "rbac_context", _NO_RBAC_CONTEXT)
-        # Not redundant: with e.g. `X | IsAuthorized`, DRF's OR short-circuits at X
-        # before the save, so without this line the first policy_for call would be
-        # the post-save check's, and it would see grants the update itself created
-        # (e.g. the user's own RoleAssignment moved to another context).
-        policy_for(self.request)
         with transaction.atomic(using=db):
             saved = save()
             if saved.pk != pk_before:
@@ -671,8 +691,8 @@ class SaveCheck:
             moved_column = column_after is not _NO_RBAC_CONTEXT and (
                 column_before is _NO_RBAC_CONTEXT or column_after != column_before
             )
-            self.recheck(persisted, column_after if moved_column else None)
             self._check_reserved(persisted)
+            self.recheck(persisted, column_after if moved_column else None)
         return persisted
 
     def persisted(self, instance: models.Model, db: str) -> models.Model:

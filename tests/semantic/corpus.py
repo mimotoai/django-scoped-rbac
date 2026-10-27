@@ -450,6 +450,36 @@ for r in RESOURCES:
         )
 
 
+# Reserved contexts: refused (400) whatever the user's grants, before the save
+# for a body that names one (every grant is also held in __SOME_CONTEXT__), and
+# for a PATCH after the object check (DRF: after the save, the reserved check
+# before the permission check).
+
+for r in RESOURCES:
+    item, row = r.item(), r.row
+    for label, context in (
+        ("some-context", "__SOME_CONTEXT__"),
+        ("reserved-no-grant", "__x"),
+        ("star", "*"),
+    ):
+        for method, body in (("PUT", r.body), ("PATCH", r.patch)):
+            case(
+                f"{r.name}-{method.lower()}-into-{label}",
+                world(A=EDIT),
+                method,
+                item,
+                _body_in(body, context),
+                if_match(row),
+            )
+        case(
+            f"{r.name}-create-into-{label}",
+            world(A=EDIT),
+            "POST",
+            r.list_path,
+            _body_in(r.body, context),
+        )
+
+
 # Creates
 
 for r in RESOURCES:

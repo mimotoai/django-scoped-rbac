@@ -309,6 +309,12 @@ LISTED_CONTEXT_STATUSES = {
     "listed-into-b-contexts-str-put": 403,
     "listed-into-b-contexts-list-post": 403,
     "listed-into-b-contexts-str-post": 403,
+    **{
+        f"{name}-{method}-into-{label}": 400
+        for name in ("role", "ra", "example")
+        for method in ("put", "patch", "create")
+        for label in ("some-context", "reserved-no-grant", "star")
+    },
     # A create conditional on the RoleAssignment's role or user IRI.
     "delegated-ra-create-role": 201,
     "delegated-ra-create-other-role": 403,

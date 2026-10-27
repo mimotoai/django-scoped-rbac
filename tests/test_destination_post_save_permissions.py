@@ -10,6 +10,7 @@ from scoped_rbac.rest import RoleAssignmentViewSet
 from .helpers import (
     BOTH_CONTEXTS,
     EXAMPLE,
+    RA,
     AllowAll,
     BothContextsViewSet,
     DenyAll,
@@ -17,7 +18,10 @@ from .helpers import (
     assert_permission_denied,
     call_view,
     grant,
+    make_role,
+    role_link,
     scrudful_preconditions,
+    user_link,
     with_permissions,
 )
 from .models import ExampleAccessControlledModel, ExampleBothContextsModel
@@ -167,3 +171,22 @@ def test_unchanged_rbac_context_column_follows_rbac_contexts(
     target.refresh_from_db()
     assert target.ctx_a == (new_ctx_a if status == 200 else "A")
     assert target.rbac_context == "C"
+
+
+@pytest.mark.django_db
+def test_a_create_does_not_grant_its_own_post_save_check(user):
+    # AllowAll | IsAuthorized short-circuits before the save: the post-save
+    # check must still use the policy from before the create, not one built
+    # after it that includes the assignment it just made (a self-grant).
+    granting = make_role({"http.POST": [RA], "http.GET": [RA]})
+    viewset = with_permissions(RoleAssignmentViewSet, AllowAll | IsAuthorized)
+
+    response = call_view(
+        viewset,
+        user,
+        "post",
+        {"user": user_link(user), "role": role_link(granting), "rbac_context": "B"},
+    )
+
+    assert_permission_denied(response)
+    assert not RoleAssignment.objects.filter(user=user).exists()

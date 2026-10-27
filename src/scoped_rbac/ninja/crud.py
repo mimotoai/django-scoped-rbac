@@ -297,6 +297,9 @@ def crud_router(
         contexts_for=contexts_for,
         contexts_from=contexts_from,
         queryset=queryset,
+        # save_checked checks a PATCH's destination after the body's
+        # validation, as DRF's post-save check does.
+        check_patch_destination=False,
     )
 
     # The request-level check of the item and create operations, before the

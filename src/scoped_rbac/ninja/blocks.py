@@ -378,6 +378,7 @@ def rbac_load(
     contexts_from: Callable[[Mapping], Sequence[str]] = default_contexts_from,
     queryset: QuerySet | None = None,
     lookup: str = "pk",
+    check_patch_destination: bool = True,
 ) -> Callable[..., models.Model]:
     """
     A scrudful ``load`` callable ``(request, **params)`` for item operations on
@@ -396,10 +397,20 @@ def rbac_load(
     3. :func:`access.check_object_access` in ``contexts_for(obj)``.
 
     scrudful calls it again after a 2xx PUT or PATCH, for the validators of
-    what was written. After a :func:`save_checked` write, a lookup or check that
+    what was written. When that object (this load's, with the same path
+    parameters) was saved by :func:`save_checked`, a lookup or check that
     fails (the write moved the object out of `queryset`, say) returns ``None``
     instead: the write is answered without validators, as DRF's front end
-    answers it, not with a 404 or 403 for a committed write.
+    answers it, not with a 404 or 403 for a committed write. Any other load in
+    the request is checked as usual.
+
+    A PATCH that writes contexts (by default its ``rbac_context``) is also
+    checked in them, after the object check, as DRF's post-save check of the
+    new ``rbac_context`` is; reserved ones are refused (400). An operation that
+    saves with :func:`save_checked`, which checks the destination after the
+    save as DRF does (after the body's validation), may pass
+    ``check_patch_destination=False`` to answer in DRF's exact order
+    (``crud_router`` does); without ``save_checked``, keep it.
     """
 
     def load(request, **params):
@@ -426,7 +437,7 @@ def rbac_load(
                 raise access.ObjectNotFound() from None
 
         try:
-            return access.authorized_object(
+            obj = access.authorized_object(
                 request,
                 permission,
                 fetch,
@@ -434,12 +445,42 @@ def rbac_load(
                 contexts=contexts,
                 resource=resource,
             )
+            if check_patch_destination and request.method == "PATCH":
+                _check_patch_destination(request, permission, contexts_from, obj)
         except access.AccessError:
-            if getattr(request, _SAVED, False):
+            if _saved_through(request, load, params):
                 return None
             raise
+        _record_load(request, load, params, obj)
+        return obj
 
     return load
+
+
+def _check_patch_destination(request, permission, contexts_from, obj) -> None:
+    """
+    The destination of a PATCH that writes contexts, after the lookup and the
+    object check (where DRF's post-save check of the new ``rbac_context``
+    comes): the contexts the body writes (by default its ``rbac_context``, only
+    if it has one: a PATCH without it keeps the object's), reserved ones
+    refused (400), else one of them must allow the method, with the object as
+    the PATCH would leave it as the resource. A body that cannot be read is
+    not checked here: nothing is written from it (a typed body parameter has
+    already refused it, a handler reading it later refuses it).
+    """
+    try:
+        content = request_content(request)
+    except ninja_errors.HttpError:
+        return
+    if contexts_from is default_contexts_from and "rbac_context" not in content:
+        return
+    contexts = list(contexts_from(content))
+    if not contexts:
+        return
+    resource = {**access.cel_mapping(request, obj), **content}
+    access.authorize_request(
+        request, permission, contexts, resource, list_request=False
+    )
 
 
 def authorized_list(request, queryset: QuerySet, iri: str) -> QuerySet:
@@ -555,9 +596,41 @@ def _written_contexts(contexts_for):
     return written_contexts
 
 
-#: The request attribute :func:`save_checked` sets once a write passed its
-#: checks (see :func:`rbac_load`).
+#: The request attributes recording, for :func:`rbac_load`, the objects each
+#: of its loads returned (by load and path parameters) and those
+#: :func:`save_checked` then saved.
+_LOADED = "_scoped_rbac_loaded"
 _SAVED = "_scoped_rbac_saved"
+
+
+def _load_key(load, params) -> tuple:
+    return (id(load), tuple(sorted((k, str(v)) for k, v in params.items())))
+
+
+def _record_load(request, load, params, obj) -> None:
+    loaded = getattr(request, _LOADED, None)
+    if loaded is None:
+        loaded = {}
+        setattr(request, _LOADED, loaded)
+    loaded[_load_key(load, params)] = (obj._meta.concrete_model, obj.pk)
+
+
+def _record_saved(request, instances) -> None:
+    saved = getattr(request, _SAVED, None)
+    if saved is None:
+        saved = set()
+        setattr(request, _SAVED, saved)
+    for instance in instances:
+        if access.is_saved_instance(instance):
+            saved.add((instance._meta.concrete_model, instance.pk))
+
+
+def _saved_through(request, load, params) -> bool:
+    """Whether this `load` with these `params` returned an object that
+    :func:`save_checked` then saved in this request: scrudful loading it again
+    after the write, for the validators."""
+    loaded = getattr(request, _LOADED, {}).get(_load_key(load, params))
+    return loaded is not None and loaded in getattr(request, _SAVED, ())
 
 
 def save_checked(
@@ -608,10 +681,11 @@ def save_checked(
         if model is None:
             raise TypeError("save_checked needs model= or queryset= for a create")
         saved = check.create(save, db=router.db_for_write(model))
+        _record_saved(request, access.created_items(saved))
     else:
         db = router.db_for_write(type(instance), instance=instance)
         saved = check.update(instance, save, db=db)
-    setattr(request, _SAVED, True)
+        _record_saved(request, [saved])
     return saved
 
 
