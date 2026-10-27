@@ -158,7 +158,9 @@ def pydantic_error_code(error: dict) -> str:
     kind = error.get("type", "")
     if kind == "missing":
         return "required"
-    if kind.endswith("_type") and error.get("input") is None:
+    if kind.endswith("_type") and "input" in error and error["input"] is None:
+        # Only a value known to be null: ninja's error dicts drop "input", and
+        # a wrong-type value without it is "invalid", as DRF answers it.
         return "null"
     if kind == "string_too_short":
         return "min_length"

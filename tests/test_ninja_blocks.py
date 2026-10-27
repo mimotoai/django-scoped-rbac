@@ -1261,3 +1261,51 @@ def test_save_checked_sees_a_move_made_before_it_was_called(user, granted, allow
             save_checked(request, BOTH_CONTEXTS, instance=obj, save=save)
     obj.refresh_from_db()
     assert obj.rbac_context == ("B" if allowed else "A")
+
+
+@pytest.mark.parametrize(
+    "error, code",
+    [
+        (
+            {"type": "string_type", "loc": ("body", "payload", "name"), "msg": "x"},
+            "invalid",
+        ),
+        (
+            {
+                "type": "string_type",
+                "loc": ("body", "payload", "name"),
+                "msg": "x",
+                "input": None,
+            },
+            "null",
+        ),
+        (
+            {
+                "type": "int_type",
+                "loc": ("body", "payload", "n"),
+                "msg": "x",
+                "input": "a",
+            },
+            "invalid",
+        ),
+    ],
+    ids=["no-input", "input-none", "input-str"],
+)
+def test_a_type_error_is_null_only_for_a_known_none(error, code):
+    # ninja's error dicts drop "input": a wrong-type value is "invalid" unless
+    # the input is known to be None ("null").
+    from scoped_rbac.ninja.blocks import _validation_errors
+
+    errors = _validation_errors(NinjaValidationError([error]))
+
+    assert [c for _, c, _ in errors] == [code]
+
+
+@pytest.mark.parametrize("value, code", [([1], "invalid"), (None, "null")])
+def test_ninjas_own_type_errors_are_null_only_for_null(value, code):
+    response = send(
+        client(), "post", "/blocks/validate", {"title": "t", "inner": {"count": value}}
+    )
+
+    assert_problem(response, 400, "invalid")
+    assert response.json()["errors"]["inner.count"][0]["code"] == code
