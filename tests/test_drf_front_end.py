@@ -598,3 +598,25 @@ def test_rbac_pagination_reports_both_bad_page_parameters():
         "page": ["invalid"],
         "page_size": ["min_value"],
     }
+
+
+@pytest.mark.django_db
+def test_contexts_from_of_the_serializer_get_serializer_class_gives(user):
+    # A viewset choosing its serializer in get_serializer_class (no
+    # serializer_class): IsAuthorized reads that serializer's contexts_from.
+    from .helpers import call_view
+    from .models import ExampleWithMultipleContexts
+    from .multi_example import MultiSerializer, MultiViewSet
+
+    class Dynamic(MultiViewSet):
+        serializer_class = None
+
+        def get_serializer_class(self):
+            return MultiSerializer
+
+    iri = ExampleWithMultipleContexts.resource_type.iri
+    grant(user, {"http.POST": [iri], "http.GET": [iri]}, "A")
+
+    response = call_view(Dynamic, user, "post", {"context_1": "A", "context_2": "A"})
+
+    assert response.status_code == 201, response.content

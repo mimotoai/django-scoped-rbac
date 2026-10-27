@@ -128,8 +128,17 @@ class IsAuthorized(permissions.BasePermission):
         model writing several contexts names them in its serializer's
         ``contexts_from``. `content` is a mapping (``{}`` for a JSON string,
         number or null), or the list of a list body (e.g. a bulk create),
-        which a serializer's ``contexts_from`` must then handle."""
+        which a serializer's ``contexts_from`` must then handle. The
+        serializer is the view's ``get_serializer_class()`` (when it has one),
+        else its ``serializer_class``."""
         serializer_class = getattr(view, "serializer_class", None)
+        get_serializer_class = getattr(view, "get_serializer_class", None)
+        if callable(get_serializer_class):
+            try:
+                serializer_class = get_serializer_class()
+            except AssertionError:
+                pass  # GenericAPIView's, without a serializer_class
+
         if hasattr(serializer_class, "contexts_from"):
             return serializer_class.contexts_from(content)
         return access.body_contexts(content)
