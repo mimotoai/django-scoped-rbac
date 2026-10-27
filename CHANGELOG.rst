@@ -234,26 +234,34 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 **Changed:**
 
 * **Behaviour change (both front ends):** a model without an ``rbac_context``
-  column (contexts only from ``rbac_contexts``), and any model with a custom
-  ``contexts_for``, is scoped per object, so that a list shows what a detail
-  request shows: a list keeps the objects allowed in any one of their contexts
-  (``contexts_for``), a detail lookup is not narrowed by context and is decided
-  by the object check. Every object the list examines counts against
-  ``CONDITIONAL_LIST_MAX_ROWS`` (400 ``conditional_list_too_large`` past it,
-  whose message now reads "This list needs checking object by object on more
-  objects than the configured limit; ..."); an unrestricted policy (a grant in
-  ``"*"``, a superuser's) lists without it. A large list of such a model needs
-  the column and the default contexts, or an unrestricted grant. A
+  column (contexts only from ``rbac_contexts``), a model with the column that
+  defines its own ``rbac_contexts`` (a class attribute such as a property, or
+  a queryset annotation: ``access.listed_per_object``), and any model with a
+  custom ``contexts_for``, is scoped per object, so that a list shows exactly
+  what a detail request shows: a list keeps the objects allowed in any one of
+  their usable contexts (``contexts_for``; none, none listed), a detail lookup
+  is not narrowed by context and is decided by the object check. Every object
+  the list examines counts against ``CONDITIONAL_LIST_MAX_ROWS`` (400
+  ``conditional_list_too_large`` past it, whose message now reads "This list
+  needs checking object by object on more objects than the configured limit;
+  ..."), a grant in ``"*"`` included; only a superuser's list is not scanned. A
+  large table of such a model needs the column and the default contexts. A
   ``contexts_for`` is custom when declared: DRF, an ``IsAuthorized`` subclass
-  overriding it (``permissions.custom_contexts_for``); ninja, ``contexts_for=``
-  given to ``crud_router``, ``rbac_load``, ``list_check`` or
-  ``authorized_list`` (their default is now ``None``). With a custom
+  overriding it (``permissions.custom_contexts_for``; even an override
+  returning ``super()``'s opts in); ninja, ``contexts_for=`` given to
+  ``crud_router``, ``rbac_load``, ``list_check`` or ``authorized_list`` (their
+  default is now ``None``; passing ``access.object_contexts`` is the default
+  too, ``access.non_default_contexts_for``). DRF: when several
+  ``IsAuthorized`` must all pass (``permission_classes`` entries, operands of
+  ``&``) and one overrides ``contexts_for``, an object is listed only if every
+  one allows it, each in its own contexts, as its detail requires; under ``|``
+  or ``~`` the first ``IsAuthorized``'s ``contexts_for`` is used. With a custom
   ``contexts_for`` a column model's list was filtered by the column while its
   detail was decided by ``contexts_for``: a listed object could be a 404. Every
   GET on a model without the column was a 500 (``FieldError``), also on master
   through ``RbacFilter``. ``contexts_for`` is called once per object: prefetch
-  the relations it reads in the view's queryset (see *Models without an
-  rbac_context column* in the policies documentation).
+  the relations it reads in the view's queryset (see *Models listed per
+  object* in the policies documentation).
 
 * **Behaviour change (both front ends):** an object's reserved contexts
   (``__``-prefixed, ``__SOME_CONTEXT__`` included, under which every grant is
@@ -263,14 +271,15 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   per-object list filter): ``rbac_contexts`` of ``["__SOME_CONTEXT__"]`` made
   an object readable by anyone with a grant anywhere. An object whose only
   contexts are reserved has none: only a superuser may read or act on it (404
-  to everyone else), and no list but an unrestricted one includes it.
+  to everyone else), and only a superuser's list includes it.
 
 * **Behaviour change (both front ends):** a create's save must return what it
   created (``access.SaveCheck.create``: DRF's ``perform_create``, ninja's
-  ``save_checked``): the saved instance, or the saved instances of a
-  ``many=True`` create. Anything else (``None``, e.g.
-  ``save_checked(..., instance=None, save=obj.save)``, or a serializer whose
-  ``create()`` returns an unsaved instance) is rolled back with a
+  ``save_checked``): the saved instance, or a non-empty list, tuple or
+  ``QuerySet`` of saved instances (a ``many=True`` create). Anything else
+  (``None``, e.g. ``save_checked(..., instance=None, save=obj.save)``; an
+  empty result; a str, bytes, mapping, iterator or generator; a serializer
+  whose ``create()`` returns an unsaved instance) is rolled back with a
   ``TypeError``: what was saved could not be checked, and was kept unchecked
   (no reserved-context or post-save check). An update's save may still return
   ``None`` for the instance itself.
