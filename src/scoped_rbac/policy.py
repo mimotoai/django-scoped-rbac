@@ -483,6 +483,24 @@ class Expression(Condition):
         return cls(*_condition_parts(json_policy, str))
 
 
+class RequestResource:
+    """
+    An object as the conditions of one request read it: a CEL expression reads
+    `fields` (its ``to_cel()``, which may hold request-dependent values such as
+    a RoleAssignment's ``user`` and ``role`` IRIs), an operator function gets
+    `instance`, the object itself (as it always did).
+    """
+
+    __slots__ = ("instance", "fields")
+
+    def __init__(self, instance, fields):
+        self.instance = instance
+        self.fields = fields
+
+    def to_cel(self):
+        return self.fields
+
+
 class Operator(Condition):
     """A condition evaluated by a registered operator function (see
     :func:`scoped_rbac.conf.operators`), configured by a dict whose ``"operator"``
@@ -520,8 +538,10 @@ class Operator(Condition):
         return operators().get(self.operator_name)
 
     def evaluate_condition(self, resource):
-        # The operator gets a copy of the configuration, so that it cannot
-        # change the condition.
+        # The operator gets the object itself (not the fields CEL reads), and a
+        # copy of the configuration, so that it cannot change the condition.
+        if isinstance(resource, RequestResource):
+            resource = resource.instance
         return _decision(self.resolved_operator(resource, self.configuration))
 
     @property

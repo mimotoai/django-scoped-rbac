@@ -595,3 +595,51 @@ def test_role_assignment_iris_are_computed_once_per_request(user, monkeypatch):
 
     assert rows.count() == 5
     assert calls == {"user": 1, "role": 1}
+
+
+def _is_own_assignment(resource, configuration):
+    # An adopter operator reading the model instance's attributes, as on
+    # master (it got the RoleAssignment itself).
+    if resource is None:
+        return None
+    return resource.user_id == configuration["user_id"]
+
+
+@pytest.mark.django_db
+def test_operators_get_the_instance_cel_gets_its_fields(user, monkeypatch):
+    from django.contrib.auth import get_user_model
+    from django.test import RequestFactory
+
+    from scoped_rbac import conf
+    from scoped_rbac.models import RoleAssignment
+
+    from .helpers import RA, assign, make_role
+
+    sources = conf.scoped_rbac_settings().sources
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([*sources, {"OPERATORS": {"is_own": _is_own_assignment}}]),
+    )
+    other = get_user_model().objects.create(username="other")
+    role = make_role({})
+    mine = assign(user, role, "A")
+    theirs = assign(other, role, "A")
+    own = {"condition": {"operator": "is_own", "user_id": user.pk}}
+    grant(user, {"http.GET": {f"{RA}/list": own}}, "A")
+    grant(user, {"http.GET": {RA: own}}, "A")
+    request = RequestFactory().get("/")
+    request.user = user
+    permission = Permission("http.GET", RA)
+
+    # Detail: the operator reads the instance's user_id.
+    assert access.may_act_in(request, permission, "A", mine) is True
+    assert access.may_act_in(request, permission, "A", theirs) is False
+    # List: filtered per object with the same operator.
+    rows = access.authorized_list(
+        request,
+        RoleAssignment.objects.filter(rbac_context="A"),
+        Permission("http.GET", f"{RA}/list"),
+    )
+    assert mine in rows and theirs not in rows
+    assert {row.user_id for row in rows} == {user.pk}

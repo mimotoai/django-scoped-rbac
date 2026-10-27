@@ -289,7 +289,8 @@ def cel_resource(request, resource):
     the policy reads).
     """
     if request is not None and hasattr(resource, "cel_resource"):
-        return resource.cel_resource(request)
+        # CEL reads the fields; operator functions still get the object.
+        return policy.RequestResource(resource, resource.cel_resource(request))
     return resource
 
 
