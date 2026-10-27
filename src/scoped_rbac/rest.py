@@ -555,9 +555,9 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         evaluated per row. Otherwise (e.g. ``AllowAny``, ``IsAuthorized | X``
         whose ``X`` may allow the object alone, or ``~IsAuthorized``), and
         anywhere else, including a detail action or a list whose URL has a
-        keyword named like the lookup, `RbacFilter` filters per object. An override must call
-        ``super().get_object()``; otherwise the lookup is filtered per object, which
-        is slower but correct.
+        keyword named like the lookup, `RbacFilter` filters per object. An
+        override must call ``super().get_object()``; otherwise the lookup is
+        filtered per object, which is slower but correct.
 
         A `get_queryset()` that calls `filter_queryset` runs inside the lookup and
         gets the context-only scope; derive data from an unfiltered queryset with

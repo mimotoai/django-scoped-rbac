@@ -233,6 +233,33 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 **Changed:**
 
+* **Behaviour change (both front ends):** a create is also checked in the
+  created object's ``rbac_context`` column, as an update moving it is, besides
+  any one of its contexts (``contexts_for``): ``rbac_contexts`` ``["A"]`` with
+  ``rbac_context`` ``"C"`` and no grant in ``C`` is a 403 (it was created and
+  listed in ``C``). An update tells a move of the column from the stored row.
+
+* **Behaviour change (both front ends):** a PUT whose body writes no context
+  keeps the object's (DRF's ``ModelSerializer`` update, ninja's
+  ``exclude_unset``) and is checked as a PATCH: in ``SOME_CONTEXT`` at the
+  request level, then on the object's current contexts
+  (``access.request_contexts``). A user who may PUT only in ``A`` can PUT a role
+  in ``A`` without naming its ``rbac_context`` (it was a 403, checked in
+  ``""``). A POST keeps the ``""`` default. Note for ninja handlers: one that
+  writes a schema default for an omitted ``rbac_context`` moves the object
+  unchecked unless it saves with ``save_checked``.
+
+* **Behaviour change (both front ends):** objects stored in a reserved context
+  are never listed or read, whatever the policy, a grant or condition in
+  ``"*"`` and a superuser's included (``access.exclude_reserved``; only
+  ``__SOME_CONTEXT__`` was excluded, and not for an unrestricted policy).
+
+* DRF: a detail lookup is narrowed by context only (no per-row condition, no
+  ``conditional_list_too_large`` on a single-object GET) whenever
+  ``IsAuthorized``'s object check must pass, through ``&`` and both sides of
+  ``|`` too; ``IsAuthorized | X`` (``X`` may allow the object alone) and
+  ``~IsAuthorized`` keep the per-object filter.
+
 * **Behaviour change (both front ends):** a PUT's or POST's body naming a
   reserved context (``__``-prefixed, ``__SOME_CONTEXT__`` included, under which
   every grant is also held, or ``"*"``) is refused at the request-level check,
@@ -493,6 +520,23 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   removed (``delete`` made DRF list DELETE as allowed on list routes).
 
 **Fixed:**
+
+* An operator condition on a RoleAssignment got a dict instead of the instance
+  on this branch (an operator reading ``resource.user_id`` was a 500): operator
+  functions get the object, as before; CEL reads its fields
+  (``policy.RequestResource``).
+
+* DRF: ``IsAuthorized.has_permission`` raises an ``AccessError`` other than a
+  denial as its DRF exception (``permissions.drf_error``): a body naming a
+  reserved context is a 400 also without scoped-rbac's exception handler (it
+  was a 500). An object without contexts is denied to a ``None`` user
+  (``UNAUTHENTICATED_USER = None``) instead of a 500.
+
+* ninja: ``save_checked(save=obj.save)`` (a save returning ``None``) failed with
+  an ``AttributeError``; a handler that changed ``obj.rbac_context`` before
+  ``save_checked`` had the move unchecked; a PATCH through ``rbac_load`` with a
+  ``contexts_from`` naming ``""`` for a body without context fields was checked
+  in ``""`` though it moves nothing.
 
 * **Security:** a create's post-save check could use a policy first built after
   the save, which included the grants the create itself made: with DRF's

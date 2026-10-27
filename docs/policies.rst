@@ -234,9 +234,10 @@ only grant is conditional. Unless the list is unrestricted, objects stored in
 model instance without it raises ``TypeError``.
 
 Only the lookup of one object in ``AccessControlledAPIView.get_object`` (as in
-``retrieve``), on a view whose ``get_permissions()`` includes an ``IsAuthorized``
-at the top level (not only inside a composition such as ``IsAuthorized | X``), is
-narrowed by context only: to the contexts that may grant the
+``retrieve``), on a view one of whose ``get_permissions()`` passes only when an
+``IsAuthorized`` in it passes (an ``IsAuthorized``, either operand of ``&``, both
+operands of ``|``; not ``IsAuthorized | X`` where ``X`` may allow the object
+alone, nor ``~IsAuthorized``), is narrowed by context only: to the contexts that may grant the
 permission, outright or by a condition, or not at all where a condition applies in
 every context. No condition is evaluated per row; the object check then decides the
 object's condition once, and an object it denies is a 404 like a missing one. Every
@@ -358,7 +359,10 @@ A PUT or POST is checked twice, on both front ends:
 
 #. **Before the save**, at the request level, in the contexts the body writes. By
    default (``access.body_contexts``) that is the column it writes, its
-   ``rbac_context`` (``""`` when it has none); a repeated (list) ``rbac_context``,
+   ``rbac_context`` (``""`` when a POST has none; a PUT without one keeps the
+   object's, as DRF's ``ModelSerializer`` update and ninja's ``exclude_unset``
+   do, and is checked as a PATCH: in ``SOME_CONTEXT``, then on the object's
+   current contexts, see ``access.request_contexts``); a repeated (list) ``rbac_context``,
    such as a form field given more than once, needs **each** of its values (the
    object has one ``rbac_context``, which may be any of them). A body's
    ``rbac_contexts`` is not among them. A body naming a reserved context
@@ -375,11 +379,12 @@ A PUT or POST is checked twice, on both front ends:
 #. **After the save**, in the contexts the object actually ends up in, in the same
    transaction (a denial rolls the write back): after an update, the method must
    be allowed in any one of the saved object's contexts (``contexts_for``) and, if
-   its ``rbac_context`` changed, in the new one; after a create, likewise in any
-   one of the created object's contexts (``contexts_for``: e.g. a context its
-   ``save()`` derives, its tags', or its parent's when ``contexts_for`` says so),
-   whatever the body named (an object without contexts, such as a ``User``, is
-   not checked). An unsafe write needs the permission where the object lands.
+   its ``rbac_context`` changed (told from the stored row), in the new one; after
+   a create, likewise in any one of the created object's contexts
+   (``contexts_for``: e.g. a context its ``save()`` derives, its tags', or its
+   parent's when ``contexts_for`` says so) and in its ``rbac_context`` column,
+   which it writes as an update moving it does, whatever the body named (an
+   object without contexts, such as a ``User``, is not checked). An unsafe write needs the permission where the object lands.
    The resource conditions read is the **saved object**: its
    ``to_cel()``, or ``cel_resource(request)`` where defined. A reserved context is
    refused first (400), then the permission (403). The user's grants are those
@@ -440,7 +445,14 @@ conditions its ``user`` and ``role`` IRIs as the API's bodies carry them (the
 request), next to ``rbac_context``, ``user_id`` and ``role_id``: a delegation grant
 such as ``{"http.POST": {"rbac.RoleAssignment": {"condition":
 "role.endsWith('/roles/7/')"}}}`` ("may assign role 7") holds before and after the
-save, on both front ends.
+save, on both front ends. An operator function still gets the object itself
+(``policy.RequestResource`` hands CEL the fields and operators the instance).
+
+Objects stored in a reserved context (``__``-prefixed, ``__SOME_CONTEXT__``,
+``"*"``, or one reserved once normalised) are never listed or read, whatever the
+policy (a grant or condition in ``"*"``, a superuser's): ``filter_authorized`` and
+``scope_by_context`` exclude them (``access.exclude_reserved``), for a model with
+an ``rbac_context`` column.
 
 
 Wire format

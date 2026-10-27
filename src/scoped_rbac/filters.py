@@ -23,9 +23,10 @@ class RbacFilter(BaseFilterBackend):
     the request. GET and HEAD are filtered; other methods are checked per object.
 
     A queryset is filtered per object (`filter_authorized`), except inside
-    `AccessControlledAPIView.get_object` of a view with a top-level `IsAuthorized`
-    permission, where it is filtered by context only (`scope_by_context`): the
-    object check then decides a condition once.
+    `AccessControlledAPIView.get_object` of a view whose permissions pass only
+    when an `IsAuthorized` passes (see `get_object`), where it is filtered by
+    context only (`scope_by_context`): the object check then decides a condition
+    once. Objects in reserved contexts are never kept.
     """
 
     def filter_queryset(self, request, queryset, view):
