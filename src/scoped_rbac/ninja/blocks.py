@@ -94,10 +94,9 @@ def resolve_user(request) -> None:
     DRF's ``SessionAuthentication`` does, a request with an unsafe method must
     pass Django's CSRF check, else ``AccessDenied`` (403, ``"CSRF Failed:
     <reason>"``): ninja's views are CSRF-exempt, and a cookie alone must not
-    authorize a write. A request an auth or hook resolved that carries a
-    credential a browser does not send on its own (an ``Authorization``
-    header, an ``APIKeyHeader`` / ``APIKeyQuery`` parameter of the path's auth)
-    is not checked.
+    authorize a write. Only a user that an ``HttpBearer``,
+    ``HttpBasicAuth``, ``APIKeyHeader`` or ``APIKeyQuery`` authenticated (the
+    auth object that succeeded, :func:`_record_authenticator`) is not checked.
 
     The hook is called once per request: the user it gives is kept, so every
     check of the request (including the post-save re-check) sees the same user
@@ -129,7 +128,7 @@ def resolve_user(request) -> None:
     request.user = user
     if session or (
         _is_session_user(request, user, session_user)
-        and not _has_non_cookie_credential(request)
+        and not (hook is None and _authenticated_by_header_credential(request))
     ):
         _enforce_session_csrf(request)
     if session:
@@ -156,21 +155,77 @@ def _is_session_user(request, user, session_user) -> bool:
     return str(user.pk) == str(session_pk)
 
 
-def _has_non_cookie_credential(request) -> bool:
-    """Whether `request` carries a credential a browser does not send on its
-    own, as a cookie: an ``Authorization`` header, or the header or query
-    parameter of an ``APIKeyHeader`` / ``APIKeyQuery`` among the path's auth
-    objects."""
-    if request.META.get("HTTP_AUTHORIZATION"):
-        return True
-    from ninja.security import APIKeyHeader, APIKeyQuery
+#: Set on a request to the auth object (of an operation) that authenticated it.
+_AUTHENTICATOR_ATTR = "_scoped_rbac_authenticator"
 
-    for auth in _path_auth_callbacks(request):
-        if isinstance(auth, APIKeyHeader) and request.headers.get(auth.param_name):
-            return True
-        if isinstance(auth, APIKeyQuery) and request.GET.get(auth.param_name):
-            return True
-    return False
+
+def _header_credential_auths() -> tuple:
+    """The ninja auth classes whose credential a browser does not send on its
+    own: as DRF's Token and Basic authentication, a request they
+    authenticated is not CSRF-checked. ``APIKeyQuery`` counts only as the
+    authenticator (a valid key, not one an attacker may add to a URL)."""
+    from ninja.security import APIKeyHeader, APIKeyQuery, HttpBasicAuth, HttpBearer
+
+    return (HttpBearer, HttpBasicAuth, APIKeyHeader, APIKeyQuery)
+
+
+def _authenticated_by_header_credential(request) -> bool:
+    """Whether the auth object that authenticated `request` (recorded by
+    :func:`_record_authenticator`) reads a credential a browser does not send
+    on its own. ``False`` (CSRF-checked) when none was recorded."""
+    authenticator = getattr(request, _AUTHENTICATOR_ATTR, None)
+    return isinstance(authenticator, _header_credential_auths())
+
+
+def _record_authenticator(operation) -> None:
+    """Make `operation` record, on the request, the auth object that
+    authenticated it: ninja's ``_run_authentication`` (1.7), for this
+    operation, with the success recorded. An operation this is not done for
+    records nothing, so its session users are CSRF-checked (fail closed)."""
+    if getattr(operation, _AUTHENTICATOR_ATTR, False):
+        return
+    from ninja.errors import AuthenticationError
+    from ninja.utils import is_async_callable
+
+    def is_async(callback):
+        return is_async_callable(callback) or getattr(callback, "is_async", False)
+
+    def succeeded(request, callback, result):
+        request.auth = result
+        setattr(request, _AUTHENTICATOR_ATTR, callback)
+
+    if inspect.iscoroutinefunction(operation._run_authentication):
+
+        async def run_authentication(request):
+            for callback in operation.auth_callbacks:
+                try:
+                    if is_async(callback):
+                        pending = callback(request)
+                        result = None if pending is None else await pending
+                    else:
+                        result = await sync_to_async(callback)(request)
+                except Exception as exc:
+                    return operation.api.on_exception(request, exc)
+                if result:
+                    succeeded(request, callback, result)
+                    return None
+            return operation.api.on_exception(request, AuthenticationError())
+
+    else:
+
+        def run_authentication(request):
+            for callback in operation.auth_callbacks:
+                try:
+                    result = _run_sync(callback(request))
+                except Exception as exc:
+                    return operation.api.on_exception(request, exc)
+                if result:
+                    succeeded(request, callback, result)
+                    return None
+            return operation.api.on_exception(request, AuthenticationError())
+
+    operation._run_authentication = run_authentication
+    setattr(operation, _AUTHENTICATOR_ATTR, True)
 
 
 class _CSRFCheck(CsrfViewMiddleware):
@@ -1489,6 +1544,8 @@ def mark_detail_routes(api: NinjaAPI, patterns) -> None:
                 api, pattern.callback, _detail_mark(operations)
             )
             setattr(pattern.callback, _OPERATIONS_ATTR, list(operations))
+            for operation in operations:
+                _record_authenticator(operation)
             setattr(
                 pattern.callback,
                 _AUTH_ATTR,

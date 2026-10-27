@@ -2,19 +2,27 @@
 session's user only with a CSRF check on unsafe methods, however it arrives;
 an ``auth`` whose ``request.auth`` is not a user is the anonymous user."""
 
+import base64
+
 import pytest
+from asgiref.sync import sync_to_async
+from django.contrib.auth import authenticate
 from django.test import Client
 from django.urls import include, path
-from ninja import NinjaAPI
-from ninja.security import APIKeyHeader, APIKeyQuery, HttpBearer
-from rest_framework.authentication import SessionAuthentication, TokenAuthentication
+from ninja import Form, NinjaAPI, Router
+from ninja.security import APIKeyHeader, APIKeyQuery, HttpBasicAuth, HttpBearer
+from rest_framework.authentication import (
+    BasicAuthentication,
+    SessionAuthentication,
+    TokenAuthentication,
+)
 from rest_framework.authtoken.models import Token
 from rest_framework.routers import SimpleRouter
 from scrudful.ninja import ScrudfulRouter
 
 import scoped_rbac.ninja.api
 from scoped_rbac import conf
-from scoped_rbac.ninja import install_error_handlers
+from scoped_rbac.ninja import authorize_write, install_error_handlers
 from scoped_rbac.rest import RoleViewSet
 
 from .helpers import ROLE, grant
@@ -62,6 +70,29 @@ class UserKeyQuery(APIKeyQuery):
         return _named_user(key)
 
 
+#: The Basic credentials of the `user` fixture, given the password "pw".
+BASIC_TOKEN = base64.b64encode(b"context-a-admin:pw").decode()
+
+
+class Basic(HttpBasicAuth):
+    def authenticate(self, request, username, password):
+        return authenticate(request, username=username, password=password)
+
+
+class UnknownQueryKey(APIKeyQuery):
+    param_name = "api_key"
+
+    def authenticate(self, request, key):
+        return None  # no key is valid
+
+
+class UnknownHeaderKey(APIKeyHeader):
+    param_name = "X-API-Key"
+
+    def authenticate(self, request, key):
+        return None
+
+
 class Key(APIKeyHeader):
     param_name = "X-API-Key"
 
@@ -81,8 +112,38 @@ class TokenRoles(RoleViewSet):
     authentication_classes = [TokenAuthentication, SessionAuthentication]
 
 
-token_router = SimpleRouter()
-token_router.register("roles", TokenRoles, basename="role")
+class SessionRoles(RoleViewSet):
+    authentication_classes = [SessionAuthentication]
+
+
+class BasicRoles(RoleViewSet):
+    authentication_classes = [BasicAuthentication, SessionAuthentication]
+
+
+def _drf_router(viewset):
+    router = SimpleRouter()
+    router.register("roles", viewset, basename="role")
+    return router
+
+
+token_router = _drf_router(TokenRoles)
+
+
+def _publish_router():
+    # An adopter's operation taking a form (what a cross-site HTML form sends).
+    router = Router()
+
+    @router.post("/publish")
+    def publish(request, name: Form[str]):
+        authorize_write(request, ROLE, [""])
+        return {"by": request.user.username, "name": name}
+
+    @router.post("/publish-async")
+    async def publish_async(request, name: Form[str]):
+        await sync_to_async(authorize_write)(request, ROLE, [""])
+        return {"name": name}
+
+    return router
 
 
 def api(namespace, auth=None):
@@ -93,6 +154,7 @@ def api(namespace, auth=None):
         **({} if auth is None else {"auth": auth}),
     )
     built.add_router("scoped-rbac/", scoped_rbac.ninja.api.router())
+    built.add_router("", _publish_router())
     install_error_handlers(built)
     return built
 
@@ -106,6 +168,17 @@ urlpatterns = [
     path("reloaded/", api("reloaded", reloaded_session_auth).urls),
     path("header-key/", api("header-key", UserKeyHeader()).urls),
     path("query-key/", api("query-key", UserKeyQuery()).urls),
+    path("basic/", api("basic", Basic()).urls),
+    path(
+        "query-or-session/",
+        api("query-or-session", [UnknownQueryKey(), async_session_auth]).urls,
+    ),
+    path(
+        "header-or-session/",
+        api("header-or-session", [UnknownHeaderKey(), async_session_auth]).urls,
+    ),
+    path("drf-session/scoped-rbac/", include(_drf_router(SessionRoles).urls)),
+    path("drf-basic/scoped-rbac/", include(_drf_router(BasicRoles).urls)),
     path("drf/scoped-rbac/", include(token_router.urls)),
     path("semantic/", include("scoped_rbac.semantic_urls")),
 ]
@@ -233,22 +306,81 @@ def test_the_session_user_read_again_is_csrf_checked(user, monkeypatch, mount, t
     [
         ("header-key", {"HTTP_X_USER_KEY": "{username}"}),
         ("query-key", {"QUERY_STRING": "user_key={username}"}),
-        # An Authorization header is not a browser's cookie-only request, even
-        # if the auth then gives the session's user.
-        ("authed", {"HTTP_AUTHORIZATION": "Custom anything"}),
+        ("bearer", {"HTTP_AUTHORIZATION": "Bearer {username}"}),
+        ("basic", {"HTTP_AUTHORIZATION": "Basic {basic}"}),
     ],
 )
-def test_a_non_cookie_credential_with_the_session_cookie_is_not_csrf_checked(
+def test_a_header_credential_that_authenticated_is_not_csrf_checked(
     user, mount, credential
 ):
+    # The authenticator that succeeded read a credential a browser does not
+    # send on its own (as DRF's Token / Basic authentication): not checked,
+    # even with the same user's session cookie.
+    user.set_password("pw")
+    user.save()
     grant(user, {"http.POST": [ROLE], "http.GET": [ROLE]}, "")
     client = Client(enforce_csrf_checks=True)
     client.force_login(user)
-    headers = {k: v.format(username=user.username) for k, v in credential.items()}
+    headers = {
+        k: v.format(username=user.username, basic=BASIC_TOKEN)
+        for k, v in credential.items()
+    }
 
     response = post_role(client, mount, **headers)
 
     assert response.status_code == 201, response.content
+
+
+@pytest.mark.parametrize(
+    "mount, credential",
+    [
+        # An unknown key alongside a session auth: the session authenticated.
+        ("query-or-session", {"QUERY_STRING": "api_key=garbage"}),
+        ("header-or-session", {"HTTP_X_API_KEY": "garbage"}),
+        # Credentials a browser re-sends on its own (an ambient Basic gate).
+        ("async", {"HTTP_AUTHORIZATION": "Basic {basic}"}),
+        ("authed", {"HTTP_AUTHORIZATION": "Custom anything"}),
+    ],
+)
+@pytest.mark.parametrize("form", [False, True])
+def test_a_credential_the_session_authenticated_beside_is_csrf_checked(
+    user, mount, credential, form
+):
+    # Only the authenticator that succeeded counts: the session's (or a plain
+    # callable's) is always CSRF-checked, whatever else the request carries.
+    grant(user, {"http.POST": [ROLE], "http.GET": [ROLE]}, "")
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+    headers = {k: v.format(basic=BASIC_TOKEN) for k, v in credential.items()}
+
+    if form:
+        response = client.post(f"/{mount}/publish", {"name": "evil"}, **headers)
+    else:
+        response = post_role(client, mount, **headers)
+
+    assert response.status_code == 403, response.content
+    assert b"CSRF Failed" in response.content
+
+
+@pytest.mark.parametrize("authenticators, status", [("session", 403), ("basic", 201)])
+def test_drf_decides_csrf_by_its_authenticator_too(user, authenticators, status):
+    # DRF's parity of the two tests above, with Basic credentials and the
+    # session cookie: SessionAuthentication alone checks CSRF (403), Basic
+    # authentication that succeeded does not (201).
+    user.set_password("pw")
+    user.save()
+    grant(user, {"http.POST": [ROLE], "http.GET": [ROLE]}, "")
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+
+    response = client.post(
+        f"/drf-{authenticators}/scoped-rbac/roles/",
+        {"definition": {}},
+        content_type="application/json",
+        HTTP_AUTHORIZATION=f"Basic {BASIC_TOKEN}",
+    )
+
+    assert response.status_code == status, response.content
 
 
 @pytest.mark.parametrize("mount", ["async", "reloaded"])
@@ -262,3 +394,21 @@ def test_the_session_user_is_csrf_checked_before_a_405(user, mount):
 
     assert response.status_code == 403, response.content
     assert b"CSRF Failed" in response.content
+
+
+@pytest.mark.parametrize(
+    "mount, credential, status",
+    [
+        ("async", {}, 403),
+        ("bearer", {"HTTP_AUTHORIZATION": "Bearer {username}"}, 200),
+    ],
+)
+def test_an_async_operation_decides_csrf_as_a_sync_one(user, mount, credential, status):
+    grant(user, {"http.POST": [ROLE]}, "")
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+    headers = {k: v.format(username=user.username) for k, v in credential.items()}
+
+    response = client.post(f"/{mount}/publish-async", {"name": "x"}, **headers)
+
+    assert response.status_code == status, response.content
