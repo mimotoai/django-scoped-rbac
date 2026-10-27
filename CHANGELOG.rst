@@ -701,9 +701,15 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   ``HttpBasicAuth``, ``APIKeyHeader`` or ``APIKeyQuery`` authenticated is not
   checked, even with the same user's session cookie, as DRF's
   ``TokenAuthentication`` / ``BasicAuthentication`` before
-  ``SessionAuthentication``. An ``Authorization`` header or a key that did not
-  authenticate the request (an ambient Basic gate, a key added to a URL)
-  exempts nothing; an unknown authenticator is checked.
+  ``SessionAuthentication``, provided its own credential is on the request (an
+  ``Authorization`` header of its scheme, its key header or query parameter).
+  An ``Authorization`` header or a key that did not authenticate the request
+  (an ambient Basic gate, a key added to a URL), or such an auth that
+  authenticated without its credential (falling back to the session), exempts
+  nothing; an unknown authenticator is checked. The copy of ninja's
+  authentication loop that records the authenticator is installed only for
+  ninja 1.7.0's / 1.7.1's code (by the digest of its source); with any other,
+  a warning is logged once and every session user is CSRF-checked.
 
 * ninja: an auth whose ``request.auth`` is not a user (an API key, say), with
   no ``NINJA_USER`` hook, authorized as the session's user whose cookie the
