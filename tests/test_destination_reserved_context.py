@@ -405,3 +405,20 @@ def test_a_body_naming_a_reserved_context_is_a_400_with_any_handler(
 
     assert response.status_code == 400, response.content
     assert "reserved" in response.content.decode().lower()
+
+
+def test_check_not_reserved_context_raises_drf_validation_error():
+    # Its boundary is DRF's, as on master: an override catching
+    # ValidationError keeps working.
+    from rest_framework.exceptions import ValidationError
+
+    from .helpers import NamedModelViewSet
+
+    viewset = NamedModelViewSet()
+    viewset.get_permissions = lambda: []
+    obj = ExampleAccessControlledModel(name="x", rbac_context="__x")
+
+    with pytest.raises(ValidationError) as raised:
+        viewset.check_not_reserved_context(obj)
+
+    assert raised.value.get_codes() == ["reserved_rbac_context"]

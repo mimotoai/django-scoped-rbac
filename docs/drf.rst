@@ -205,10 +205,16 @@ Validators
    A method of the permission class, taking the object (default
    ``access.object_contexts``: the model's ``rbac_contexts``, else ``[rbac_context]``).
    Subclass ``IsAuthorized`` and set it in ``permission_classes``. Overriding it
-   makes the list filter per object in those contexts (``RbacFilter``) and the
-   detail lookup unnarrowed by the ``rbac_context`` column, as the object check
-   reads them, so a list never shows an object its detail hides (see
-   ``CONDITIONAL_LIST_MAX_ROWS``).
+   (even with one that returns ``super()``'s: it cannot be told apart) makes the
+   list filter per object in those contexts (``RbacFilter``) and the detail
+   lookup unnarrowed by the ``rbac_context`` column, as the object check reads
+   them, so a list never shows an object its detail hides (see
+   ``CONDITIONAL_LIST_MAX_ROWS``). With several ``IsAuthorized`` that must all
+   pass (``permission_classes`` entries, operands of ``&``), one of them
+   overriding it, an object is listed only if every one of them allows it, each
+   in its own ``contexts_for``. Under ``|`` or ``~`` the list uses the first
+   ``IsAuthorized``'s ``contexts_for`` (the detail lookup is filtered per object
+   there, see ``get_object``).
 
 Pagination
    ``pagination_class`` (default ``rest.RbacPagination``: scrudful's

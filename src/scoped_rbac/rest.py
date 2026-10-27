@@ -123,6 +123,16 @@ def _leaf_permissions(permission):
             yield from _leaf_permissions(operand)
 
 
+def _anded_permissions(permission):
+    """The permissions that must all pass for `permission` to: itself, or
+    each operand of DRF's `&`, recursively (not under `|` or `~`)."""
+    if isinstance(permission, AND):
+        return _anded_permissions(getattr(permission, "op1", None)) + (
+            _anded_permissions(getattr(permission, "op2", None))
+        )
+    return [] if permission is None else [permission]
+
+
 def _requires_is_authorized(permission) -> bool:
     """
     Whether `permission`'s object check passes only if an `IsAuthorized` (or
@@ -596,6 +606,16 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
             for leaf in _leaf_permissions(permission)
         ]
 
+    def _anded_rbac_permissions(self):
+        """The `IsAuthorized` (or subclass) entries of `get_permissions()` that
+        must all pass: top-level ones, and operands of DRF's `&`."""
+        return [
+            leaf
+            for permission in self.get_permissions()
+            for leaf in _anded_permissions(permission)
+            if isinstance(leaf, IsAuthorized)
+        ]
+
     def _rbac_permissions(self):
         """The `IsAuthorized` (or subclass) leaves of `get_permissions()`."""
         return [
@@ -788,7 +808,7 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         """
         db = router.db_for_write(self.model_for(serializer))
         # A reserved context is rejected by `check_not_reserved_context` (the
-        # `check_reserved` hook), an AccessError raised as its DRF equivalent.
+        # `check_reserved` hook), which raises the ValidationError itself.
         try:
             self._rbac_created = self._save_check().create(
                 lambda: self._save(serializer, save_kwargs), db=db
@@ -917,13 +937,15 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
 
     def check_not_reserved_context(self, instance):
         """
-        Raise ``access.ReservedContext`` (a 400 ``reserved_rbac_context``, as
-        ``perform_create`` / ``perform_update`` raise every ``AccessError``:
-        :func:`permissions.drf_error`) if any of `instance`'s contexts is
-        reserved (:func:`access.is_reserved_context`). An extension point:
-        ``SaveCheck`` calls it after the save.
+        Raise a DRF `ValidationError` (400, code ``reserved_rbac_context``) if
+        any of `instance`'s contexts is reserved
+        (:func:`access.is_reserved_context`). An extension point: ``SaveCheck``
+        calls it after the save.
         """
-        access.check_not_reserved(self._written_contexts(instance))
+        try:
+            access.check_not_reserved(self._written_contexts(instance))
+        except access.ReservedContext as exc:
+            raise drf_error(exc) from None
 
 
 class RoleViewSet(AccessControlledModelViewSet):

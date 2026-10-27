@@ -15,11 +15,14 @@ from .helpers import (
     assert_permission_denied,
     assert_reserved_context_rejected,
     call_view,
+    derived,
     grant,
     scrudful_preconditions,
     with_permissions,
 )
 from .models import (
+    ExampleDerivedContextModel,
+    ExampleFolder,
     ExampleProjectModel,
 )
 
@@ -107,3 +110,64 @@ def test_patch_and_post_into_granted_context_via_composed_permission_are_allowed
     target.refresh_from_db()
     assert target.project == "B"
     assert ExampleProjectModel.objects.filter(project="A").count() == 1
+
+
+# AND-ed IsAuthorized leaves with different contexts_for: a list keeps only the
+# objects every one of them allows, as the detail requires (DRF only).
+
+
+def _composed(*permission_classes):
+    from rest_framework import serializers
+
+    from .folder_example import FolderDocViewSet
+
+    class Serializer(serializers.ModelSerializer):
+        class Meta:
+            model = ExampleDerivedContextModel
+            fields = ["id", "name"]
+
+    return type(
+        "Composed",
+        (FolderDocViewSet,),
+        {
+            "serializer_class": Serializer,
+            "permission_classes": list(permission_classes),
+        },
+    )
+
+
+def _get(viewset, user, pk=None):
+    from rest_framework.test import APIRequestFactory, force_authenticate
+
+    request = APIRequestFactory().get("/")
+    force_authenticate(request, user=user)
+    action = "list" if pk is None else "retrieve"
+    kwargs = {} if pk is None else {"pk": str(pk)}
+    return viewset.as_view({"get": action})(request, **kwargs).render()
+
+
+@pytest.mark.parametrize("folder_first", [False, True])
+@pytest.mark.parametrize(
+    "granted, listed, detail",
+    [(["A"], set(), 403), (["A", "B"], {"x", "y"}, 200)],
+)
+@pytest.mark.django_db
+def test_and_ed_rbac_permissions_list_what_they_all_allow(
+    user, folder_first, granted, listed, detail
+):
+    from .folder_example import IRI, FolderIsAuthorized
+
+    leaves = [IsAuthorized, FolderIsAuthorized]
+    viewset = _composed(*(reversed(leaves) if folder_first else leaves))
+    grant(user, {"http.GET": [IRI, f"{IRI}/list"]}, *granted)
+    # x: column "A", folder moved to "B"; y: column "B", folder moved to "A".
+    x, y = derived("x", "A"), derived("y", "B")
+    ExampleFolder.objects.filter(pk=x.folder_id).update(ctx="B")
+    ExampleFolder.objects.filter(pk=y.folder_id).update(ctx="A")
+
+    response = _get(viewset, user)
+
+    assert response.status_code == 200, response.content
+    assert {e["content"]["name"] for e in response.data["content"]} == listed
+    for obj in (x, y):
+        assert _get(viewset, user, obj.pk).status_code == detail
