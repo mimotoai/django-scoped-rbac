@@ -7,6 +7,7 @@ DRF's answer (400 ``parse_error``, 415), never authorized as ``{}``; a body
 whose declared charset reads it otherwise than ninja's parser is refused too.
 """
 
+import functools
 import io
 import json
 
@@ -77,6 +78,39 @@ def patch_defaulting(request, pk: str, payload: ExamplePatch, obj):
         setattr(obj, name, value)
     obj.save()
     return obj
+
+
+def contract_contexts(body):
+    """A contexts_from following the contract: the contexts the body writes,
+    or None when it writes none."""
+    if "rbac_context" not in body:
+        return None
+    return [body["rbac_context"]]
+
+
+load_contract = rbac_load(
+    ExampleAccessControlledModel, EXAMPLE, contexts_from=contract_contexts
+)
+load_wrapped_default = rbac_load(
+    ExampleAccessControlledModel,
+    EXAMPLE,
+    contexts_from=functools.partial(default_contexts_from),
+)
+
+
+@router.patch("/contract/{pk}/", response=ExampleOut)
+@scrudful(load=load_contract)
+def patch_contract(request, pk: str, payload: ExamplePatch, obj):
+    for name, value in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, name, value)
+    obj.save()
+    return obj
+
+
+@router.put("/wrapped/{pk}/", response=ExampleOut)
+@scrudful(load=load_wrapped_default)
+def put_wrapped(request, pk: str, payload: ExampleIn, obj):
+    return _write(obj, payload)
 
 
 @router.put("/async/{pk}/", response=ExampleOut)
@@ -168,6 +202,8 @@ def multi_contexts(body):
     """An adopter's contexts_from for a writable multi-context field: the
     contexts the body writes (its rbac_context only if it has one), any one of
     which suffices (as docs/policies.rst shows it)."""
+    if "rbac_context" not in body and "rbac_contexts" not in body:
+        return None  # writes no context
     contexts = body.get("rbac_contexts", [])
     contexts = list(contexts) if isinstance(contexts, list) else [contexts]
     if "rbac_context" in body:
@@ -194,6 +230,8 @@ def put_multi(request, pk: str, payload: NameIn, obj):
 
 
 def documented_contexts_from(body):
+    if "rbac_context" not in body and "rbac_contexts" not in body:
+        return None  # writes no context
     contexts = body.get("rbac_contexts", [])
     contexts = list(contexts) if isinstance(contexts, list) else [contexts]
     if "rbac_context" in body:
@@ -644,20 +682,42 @@ def test_a_reserved_context_is_refused_before_the_save(user, item, route, contex
 
 
 @pytest.mark.parametrize(
-    "body, status", [({"name": "x"}, 200), ({"rbac_context": "B"}, 403)]
+    "route, body, status",
+    [
+        # contexts_from returns the contexts the body writes, or None.
+        ("contract", {"name": "x"}, 200),
+        ("contract", {"rbac_context": "B"}, 403),
+        ("contract", {"rbac_context": ""}, 403),
+        # One that names "" for a body without context fields declares that it
+        # writes "": checked there, always (no comparison with an empty body).
+        ("defaulting", {"name": "x"}, 403),
+        ("defaulting", {"rbac_context": ""}, 403),
+    ],
 )
-def test_a_patch_writing_no_context_is_not_destination_checked(user, body, status):
-    # A contexts_from of the adopter's own names "" for a body without context
-    # fields: a PATCH that writes none (its contexts are those of an empty
-    # body) moves nothing, so it is not checked in them.
+def test_a_patch_is_destination_checked_in_what_contexts_from_says_it_writes(
+    user, route, body, status
+):
     grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
     item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
 
-    response = patch(user, "defaulting", item, body)
+    response = patch(user, route, item, body)
 
     assert response.status_code == status, response.content
     item.refresh_from_db()
     assert item.rbac_context == "A"
+
+
+def test_a_wrapped_default_contexts_from_behaves_as_the_default(user):
+    # No identity check decides the PUT's semantics: a wrapped default
+    # (functools.partial) checks a PUT omitting rbac_context in "" too.
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = put(user, "wrapped", item, json.dumps({"name": "x"}))
+
+    assert response.status_code == 403, response.content
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("A", "a")
 
 
 @pytest.mark.parametrize("route", ["plain", "async"])

@@ -303,48 +303,57 @@ def cel_mapping(request, obj) -> Mapping:
     return resource if isinstance(resource, Mapping) else {}
 
 
-def body_contexts(content) -> list:
+def body_contexts(content) -> list | None:
     """
-    The default contexts of the request-level check of a PUT or POST
-    (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``,
-    and the ninja ``default_contexts_from``): the column the body writes, its
-    ``rbac_context`` (``""`` when the body has none), each value of a list
-    (e.g. a form field given more than once), each of which
-    :func:`authorize_request` then requires. A body's ``rbac_contexts`` is
-    not among them: a model that writes several contexts names them in a
-    ``contexts_from`` of its own (any one allowed suffices there). A body that
-    is not a mapping writes ``""``.
+    The contexts a request body writes, the default ``contexts_from``
+    (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
+    the ninja ``default_contexts_from``): its ``rbac_context`` column, each
+    value of a list (e.g. a form field given more than once, each of which
+    :func:`authorize_request` then requires), or ``None`` when the body has
+    none (it writes no context; :func:`request_contexts` then decides by
+    method). A body's ``rbac_contexts`` is not among them: a model that writes
+    several contexts names them in a ``contexts_from`` of its own (any one
+    allowed suffices there).
+
+    The ``contexts_from`` contract, for every front end and building block:
+    given the body as a mapping (``{}`` for a body that is not a JSON object,
+    see :func:`body_mapping`), return the contexts it writes (a list), or
+    ``None`` when it writes none.
     """
-    if not isinstance(content, Mapping):
-        return [DEFAULT_CONTEXT]
-    return _listed(content.get("rbac_context", DEFAULT_CONTEXT))
+    if not isinstance(content, Mapping) or "rbac_context" not in content:
+        return None
+    return _listed(content["rbac_context"])
 
 
-def request_contexts(
-    method: str, content, contexts, *, default: bool, put_keeps_context: bool = True
-):
+def body_mapping(content) -> Mapping:
+    """`content` (a parsed body) as ``contexts_from`` and conditions read it:
+    itself when it is a mapping, else ``{}`` (a JSON list, string, number or
+    null has no fields)."""
+    return content if isinstance(content, Mapping) else {}
+
+
+def request_contexts(method: str, content, contexts, *, put_keeps_context: bool):
     """
-    The contexts and resource of a PUT's or POST's request-level check:
-    `contexts`, from the body (``contexts_from``), with the body as the
-    resource, except for a PUT that writes no context, which keeps the
-    object's (DRF's ``ModelSerializer`` update, ninja's ``exclude_unset``): it
-    is checked as a PATCH is, in ``SOME_CONTEXT`` without a resource, then on
-    the object's current contexts, its destination only if it writes one. A
-    PUT writes a context when its body has an ``rbac_context`` (`default`: the
-    contexts come from :func:`body_contexts`), or, with a ``contexts_from`` of
-    your own, when that names any. A POST keeps the ``""`` default, and so
-    does a PUT when not `put_keeps_context` (an operation whose handler may
-    write a schema default for an omitted ``rbac_context`` and that has no
-    post-save check: ninja's ``rbac_load`` alone).
+    The contexts and resource of a PUT's or POST's request-level check, from
+    `contexts`, what ``contexts_from`` says the body writes (a list, or
+    ``None`` for no context), with the body as the resource:
+
+    - the contexts the body writes, when it writes any (an empty list writes
+      none that could be allowed: refused);
+    - for a POST that writes none, the default column ``""``;
+    - for a PUT that writes none: with `put_keeps_context` (the write is
+      checked after the save: DRF's ``ModelSerializer`` update, ninja's
+      ``crud_router`` with ``save_checked``) it keeps the object's context and
+      is checked as a PATCH, in ``SOME_CONTEXT`` without a resource, then on
+      the object's current contexts; without it (ninja's ``rbac_load`` alone,
+      whose handler may write a schema default), in ``""``;
+    - for a PATCH that writes none, as for any PATCH: in ``SOME_CONTEXT``.
     """
-    resource = content if isinstance(content, Mapping) else {}
-    if method == "PUT" and put_keeps_context:
-        if default:
-            writes = isinstance(content, Mapping) and "rbac_context" in content
-        else:
-            writes = bool(contexts)
-        if not writes:
+    resource = body_mapping(content)
+    if contexts is None:
+        if method == "PATCH" or (method == "PUT" and put_keeps_context):
             return [SOME_CONTEXT], None
+        return [DEFAULT_CONTEXT], resource
     return list(contexts), resource
 
 

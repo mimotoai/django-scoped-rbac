@@ -415,11 +415,16 @@ check (the post-save check then reads the contexts the object ends up in). It mu
 return **only the contexts the body actually writes**: no ``""`` default for a
 column the body omits or the model doesn't have, which would let a user who may
 write in ``""`` pass the check for a body that writes only other contexts. A body
-that writes no context gets an empty list, which is refused.
+that writes no context gets ``None`` (the contract of every ``contexts_from``):
+a POST is then checked in ``""``, a PUT in ``""`` (``rbac_load`` alone) or as
+keeping the object's context (with ``post_save_checked``), a PATCH not in a
+destination. An empty list is refused.
 
 .. code-block:: python
 
    def contexts_from(body):
+       if "rbac_context" not in body and "rbac_contexts" not in body:
+           return None  # the body writes no context
        contexts = body.get("rbac_contexts", [])
        contexts = list(contexts) if isinstance(contexts, list) else [contexts]
        if "rbac_context" in body:  # only if the model has this column

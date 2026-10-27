@@ -6,6 +6,7 @@ POST's body), the throttles, then the lookup, preconditions and validation.
 (The parity corpus covers ``crud_router``'s operations, tests/semantic/corpus.py.)
 """
 
+import functools
 import json
 import sys
 from dataclasses import dataclass
@@ -22,6 +23,7 @@ from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create
 from scoped_rbac import access
 from scoped_rbac.ninja import (
     authorize_write,
+    default_contexts_from,
     install_error_handlers,
     item_check,
     rbac_load,
@@ -269,10 +271,46 @@ def test_item_check_checks_a_put_in_the_bodys_contexts(user, rf):
         before(put("[]"))
     # ...but kept as the object's, in SOME_CONTEXT (allowed: PUT in B), for an
     # operation that saves with save_checked.
-    item_check(EXAMPLE, post_save_checked=True)["before"](put("[]"))
+    keeping = rbac_load(ExampleAccessControlledModel, EXAMPLE, post_save_checked=True)
+    item_check(EXAMPLE, load=keeping)["before"](put("[]"))
     # A POST writes "" by default: not allowed.
     request = rf.post("/", "[]", "application/json")
     request.user = user
     request._dont_enforce_csrf_checks = True
     with pytest.raises(access.AccessDenied):
         before(request)
+
+
+@pytest.mark.parametrize(
+    "contexts_from",
+    [
+        None,
+        functools.partial(default_contexts_from),
+        lambda b: default_contexts_from(b),
+    ],
+    ids=["default", "partial", "lambda"],
+)
+@pytest.mark.parametrize("keeps", [False, True])
+def test_a_wrapped_default_contexts_from_is_the_default(user, rf, contexts_from, keeps):
+    # A PUT writing no context: in "" (refused, PUT only in A) by default, kept
+    # (SOME_CONTEXT) with post_save_checked; the same for a wrapped default.
+    grant(user, {"http.PUT": [EXAMPLE]}, "A")
+    kwargs = {} if contexts_from is None else {"contexts_from": contexts_from}
+    load = rbac_load(
+        ExampleAccessControlledModel, EXAMPLE, post_save_checked=keeps, **kwargs
+    )
+    before = item_check(EXAMPLE, load=load)["before"]
+    request = rf.put("/", json.dumps({"name": "x"}), "application/json")
+    request.user = user
+    request._dont_enforce_csrf_checks = True
+
+    if keeps:
+        before(request)
+    else:
+        with pytest.raises(access.AccessDenied):
+            before(request)
+
+
+def test_item_check_takes_contexts_from_or_load_not_both():
+    with pytest.raises(TypeError):
+        item_check(EXAMPLE, contexts_from=default_contexts_from, load=load_example)

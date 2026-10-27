@@ -100,12 +100,15 @@ class IsAuthorized(permissions.BasePermission):
         return access.object_contexts(obj)
 
     def contexts_from(self, view, content):
+        """The contexts the body `content` writes, or ``None`` when it writes
+        none: the serializer's ``contexts_from`` when it has one, else the
+        written column, ``rbac_context`` (:func:`access.body_contexts`). A
+        model writing several contexts names them in its serializer's
+        ``contexts_from``. `content` is a mapping (``{}`` for a JSON string,
+        number or null), or the list of a list body (e.g. a bulk create),
+        which a serializer's ``contexts_from`` must then handle."""
         if hasattr(view.serializer_class, "contexts_from"):
             return view.serializer_class.contexts_from(content)
-        # The written column, rbac_context ("" when absent, and for a body
-        # that is not an object, which the serializer then rejects). A model
-        # writing several contexts names them in its serializer's
-        # contexts_from (access.body_contexts).
         return access.body_contexts(content)
 
     def has_object_permission(self, request, view, obj):
@@ -157,18 +160,19 @@ class IsAuthorized(permissions.BasePermission):
             # Not served: let the view answer 405, as for any user.
             return True
         if request.method in ("PUT", "POST"):
-            content = request.data
-            # A condition reads the body's fields: a body that is not an object
-            # (a JSON list, string or null) has none, so a condition fails closed.
-            # A PUT that writes no context is checked as a PATCH.
+            # A body that is not an object or a list (a JSON string, number or
+            # null) has no fields: {} to contexts_from, as in ninja. A list is
+            # passed as it is to a serializer's contexts_from (a bulk create);
+            # conditions read {} for it (fail closed). A PUT that writes no
+            # context keeps the object's (the viewset's post-save check sees
+            # where it lands): checked as a PATCH.
+            data = request.data
+            content = data if isinstance(data, list) else access.body_mapping(data)
             rbac_contexts, resource = access.request_contexts(
                 request.method,
                 content,
                 self.contexts_from(view, content),
-                default=(
-                    type(self).contexts_from is IsAuthorized.contexts_from
-                    and not hasattr(view.serializer_class, "contexts_from")
-                ),
+                put_keeps_context=True,
             )
         else:
             resource = None

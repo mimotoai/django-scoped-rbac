@@ -221,3 +221,26 @@ def test_a_create_needs_its_rbac_context_like_an_update(user, granted, status):
 
     assert response.status_code == status, response.content
     assert ExampleBothContextsModel.objects.exists() is (status == 201)
+
+
+class WrappedIsAuthorized(IsAuthorized):
+    """Wraps the default contexts_from: must behave exactly as the default."""
+
+    def contexts_from(self, view, content):
+        return super().contexts_from(view, content)
+
+
+@pytest.mark.parametrize("permission", [IsAuthorized, WrappedIsAuthorized])
+@pytest.mark.django_db
+def test_a_wrapped_default_contexts_from_keeps_a_puts_context(user, permission):
+    # A PUT that writes no rbac_context keeps the object's (A, granted), with
+    # the default contexts_from or one that wraps it.
+    grant(user, {"http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    target = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    viewset = with_permissions(NamedModelViewSet, permission)
+
+    response = call_view(viewset, user, "put", {"name": "b"}, pk=target.pk)
+
+    assert response.status_code == 200, response.content
+    target.refresh_from_db()
+    assert (target.rbac_context, target.name) == ("A", "b")

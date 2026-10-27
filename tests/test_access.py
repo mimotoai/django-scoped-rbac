@@ -481,18 +481,20 @@ def test_conditional_list_max_rows_must_be_a_positive_int(monkeypatch, value):
 @pytest.mark.parametrize(
     "content, contexts",
     [
-        ({}, [""]),
+        # None: the body writes no context (request_contexts decides by method).
+        ({}, None),
         ({"rbac_context": "A"}, ["A"]),
+        ({"rbac_context": ""}, [""]),
         ({"rbac_context": ["A"]}, ["A"]),
         ({"rbac_context": ["A", "B"]}, ["A", "B"]),
         ({"rbac_context": []}, []),
         # rbac_contexts is not the written column: a contexts_from of the
         # model's own names it.
-        ({"rbac_contexts": ["A", "B"]}, [""]),
-        ({"rbac_contexts": "A"}, [""]),
+        ({"rbac_contexts": ["A", "B"]}, None),
+        ({"rbac_contexts": "A"}, None),
         ({"rbac_context": "A", "rbac_contexts": ["B"]}, ["A"]),
-        ([1, 2], [""]),
-        (None, [""]),
+        ([1, 2], None),
+        (None, None),
     ],
 )
 def test_body_contexts_is_the_written_column(content, contexts):
@@ -644,3 +646,24 @@ def test_operators_get_the_instance_cel_gets_its_fields(user, monkeypatch):
     )
     assert mine in rows and theirs not in rows
     assert {row.user_id for row in rows} == {user.pk}
+
+
+@pytest.mark.parametrize(
+    "method, contexts, keeps, expected",
+    [
+        ("POST", None, False, ([""], {"n": 1})),
+        ("POST", None, True, ([""], {"n": 1})),
+        ("PUT", None, False, ([""], {"n": 1})),
+        ("PUT", None, True, ([SOME_CONTEXT], None)),
+        ("PATCH", None, False, ([SOME_CONTEXT], None)),
+        ("PUT", ["A"], True, (["A"], {"n": 1})),
+        ("POST", [], False, ([], {"n": 1})),
+    ],
+)
+def test_request_contexts_decides_a_body_writing_no_context_by_method(
+    method, contexts, keeps, expected
+):
+    assert (
+        access.request_contexts(method, {"n": 1}, contexts, put_keeps_context=keeps)
+        == expected
+    )

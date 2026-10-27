@@ -307,7 +307,7 @@ def crud_router(
     # throttles as in DRF (a PUT's or POST's body read first: one that is not
     # JSON is a 415 or 400 before the rest). load and authorize_write check
     # again (fail closed).
-    check = item_check(iri, contexts_from=contexts_from, post_save_checked=True)
+    check = item_check(iri, load=load)
 
     def save(request, obj, values):
         return save_checked(

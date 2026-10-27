@@ -280,11 +280,13 @@ def detail_iri(request, url_name: str, pk: Any) -> str:
     return iris.absolute(request, reverse(name, kwargs={"pk": pk}))
 
 
-def default_contexts_from(content: Mapping) -> list:
-    """The contexts a body is written to, as ``IsAuthorized.contexts_from``
-    reads them (:func:`access.body_contexts`): its ``rbac_context`` (default
-    ``""``; each value of a repeated form field, all required). Pass a
-    ``contexts_from`` of your own for a model that writes several contexts."""
+def default_contexts_from(content: Mapping) -> list | None:
+    """The contexts a body writes, as ``IsAuthorized.contexts_from`` reads them
+    (:func:`access.body_contexts`): its ``rbac_context`` (each value of a
+    repeated form field, all required), or ``None`` when it has none. A
+    ``contexts_from`` of your own follows the same contract (the contexts the
+    body writes, or ``None``), e.g. for a model that writes several
+    contexts."""
     return access.body_contexts(content)
 
 
@@ -320,11 +322,11 @@ def _item_request(
     """
     permission = _permission(request, iri)
     if _reads_body(request):
+        content = access.body_mapping(content)
         contexts, resource = access.request_contexts(
             request.method,
             content,
             contexts_from(content),
-            default=contexts_from is default_contexts_from,
             put_keeps_context=post_save_checked,
         )
         return permission, contexts, resource
@@ -334,8 +336,8 @@ def _item_request(
 def item_check(
     iri: str,
     *,
-    contexts_from: Callable[[Mapping], Sequence[str]] = default_contexts_from,
-    post_save_checked: bool = False,
+    contexts_from: Callable[[Mapping], Sequence[str] | None] | None = None,
+    load: Callable[..., Any] | None = None,
 ) -> dict[str, Callable[..., None]]:
     """
     The hook of an item or create operation on resource type `iri`, as the
@@ -360,12 +362,24 @@ def item_check(
         def replace_project(request, pk: str, obj):
             ...
 
-    `contexts_from` and `post_save_checked` are those of :func:`rbac_load`
-    (the same check: pass the same). ``rbac_load`` and :func:`authorize_write`
-    still make the check, so an operation without the hook is checked too,
-    after the throttles. Its errors are the ``AccessError`` family, which
-    :func:`install_error_handlers` answers.
+    For an item operation, pass its :func:`rbac_load` as `load`: the hook then
+    makes the same check, with the load's ``contexts_from`` and
+    ``post_save_checked`` (one source for both, so they cannot disagree). For a
+    create (no load), pass the ``contexts_from`` of the model if it is not the
+    default; `contexts_from` and `load` are exclusive. ``rbac_load`` and
+    :func:`authorize_write` still make the check, so an operation without the
+    hook is checked too, after the throttles. Its errors are the
+    ``AccessError`` family, which :func:`install_error_handlers` answers.
     """
+    if load is not None:
+        if contexts_from is not None:
+            raise TypeError("item_check: pass contexts_from or load, not both")
+        contexts_from = load.contexts_from
+        post_save_checked = load.post_save_checked
+    else:
+        post_save_checked = False
+        if contexts_from is None:
+            contexts_from = default_contexts_from
 
     def before(request, **path_params) -> None:
         resolve_user(request)
@@ -388,7 +402,7 @@ def rbac_load(
     iri: str,
     *,
     contexts_for: Callable[[models.Model], Sequence[str]] = access.object_contexts,
-    contexts_from: Callable[[Mapping], Sequence[str]] = default_contexts_from,
+    contexts_from: Callable[[Mapping], Sequence[str] | None] = default_contexts_from,
     queryset: QuerySet | None = None,
     lookup: str = "pk",
     post_save_checked: bool = False,
@@ -427,7 +441,8 @@ def rbac_load(
     against the stored row) passes ``post_save_checked=True`` to answer in DRF's
     exact order: a PUT that writes no context keeps the object's, and a PATCH's
     destination is checked after the body's validation (``crud_router`` does).
-    Pass the same to :func:`item_check`.
+    Its :func:`item_check` takes it as ``item_check(iri, load=load)``, so both
+    use the same ``contexts_from`` and ``post_save_checked``.
     """
 
     def load(request, **params):
@@ -471,6 +486,9 @@ def rbac_load(
         _record_load(request, load, params, obj)
         return obj
 
+    # Read by item_check(load=...): one source for both hooks.
+    load.contexts_from = contexts_from
+    load.post_save_checked = post_save_checked
     return load
 
 
@@ -478,30 +496,24 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
     """
     The destination of a PATCH that writes contexts, after the lookup and the
     object check (where DRF's post-save check of the new ``rbac_context``
-    comes): the contexts the body writes (by default its ``rbac_context``, only
-    if it has one: a PATCH without it keeps the object's; with a
-    ``contexts_from`` of your own, its contexts unless they are those of an
-    empty body, i.e. the PATCH writes no context field), reserved ones
+    comes): the contexts ``contexts_from`` says the body writes (by default its
+    ``rbac_context``), any one of them (each value of a repeated
+    ``rbac_context``), or nothing when it returns ``None`` (the PATCH writes
+    no context: the object keeps its own), reserved ones
     refused (400), else one of them must allow the method, with the object as
     the PATCH would leave it as the resource. A body that cannot be read is
     not checked here: nothing is written from it (a typed body parameter has
     already refused it, a handler reading it later refuses it).
     """
     try:
-        content = request_content(request)
+        content = access.body_mapping(request_content(request))
     except ninja_errors.HttpError:
         return
-    if contexts_from is default_contexts_from:
-        if "rbac_context" not in content:
-            return
-        contexts = list(contexts_from(content))
-    else:
-        # A PATCH writes contexts when its contexts differ from an empty
-        # body's: a contexts_from naming "" (or anything) for a body without
-        # context fields does not check a PATCH that moves nothing.
-        contexts = list(contexts_from(content))
-        if not contexts or contexts == list(contexts_from({})):
-            return
+    contexts = contexts_from(content)
+    if contexts is None:
+        # It writes no context: the object keeps its own.
+        return
+    contexts = list(contexts)
     resource = {**access.cel_mapping(request, obj), **content}
     access.authorize_request(
         request, permission, contexts, resource, list_request=False
@@ -598,14 +610,19 @@ def checked_list(request) -> QuerySet:
 
 
 def authorize_write(
-    request, iri: str, contexts: Sequence[str], resource: Any = None
+    request, iri: str, contexts: Sequence[str] | None, resource: Any = None
 ) -> None:
     """Raise ``AccessDenied`` unless the request's method on `iri` is allowed in
-    one of `contexts`, the contexts the body writes to (see
-    :func:`default_contexts_from`), for `resource`: pass the raw body,
+    one of `contexts`, the contexts the body writes (what a ``contexts_from``
+    such as :func:`default_contexts_from` returns; ``None`` when it writes none:
+    the default ``""`` for a POST or a PUT, ``SOME_CONTEXT`` for a PATCH, see
+    :func:`access.request_contexts`), for `resource`: pass the raw body,
     ``request_content(request)``, as DRF's ``IsAuthorized`` does, not a validated
     payload (whose defaults would decide conditions on fields the body omits)."""
     resolve_user(request)
+    contexts, _ = access.request_contexts(
+        request.method, resource, contexts, put_keeps_context=False
+    )
     access.authorize_request(
         request, _permission(request, iri), contexts, resource, list_request=False
     )
