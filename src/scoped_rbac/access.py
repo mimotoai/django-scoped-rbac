@@ -814,10 +814,10 @@ def persisted_copy(
     instance: models.Model, db: str, queryset: QuerySet | None = None
 ) -> models.Model:
     """
-    Refresh the saved `instance` from `db` (for the response) and return a fresh
-    copy read from `db` for the checks: through `queryset` (if it is of
-    `instance`'s model), so annotations are present, else (or if it left the
-    queryset) the base manager. ``ImproperlyConfigured`` if `instance` was saved
+    Read the saved `instance`'s row from `db` once, through `queryset` (if it
+    is of `instance`'s model), so annotations are present, else (or if it left
+    the queryset) the base manager; refresh `instance` from it (for the
+    response) and return it (for the checks). ``ImproperlyConfigured`` if `instance` was saved
     to another database than `db` (the save could not be checked or rolled back).
     """
     if instance._state.db != db:
@@ -826,14 +826,26 @@ def persisted_copy(
             f"{instance._state.db!r}, but its write database is {db!r}; the save "
             "cannot be checked or rolled back."
         )
-    instance.refresh_from_db(using=db)
     model = type(instance)
     fresh = None
     if queryset is not None and queryset.model is model:
         fresh = queryset.using(db).filter(pk=instance.pk).first()
     if fresh is None:
         fresh = model._base_manager.using(db).get(pk=instance.pk)
+    _refresh_from(instance, fresh)
     return fresh
+
+
+def _refresh_from(instance: models.Model, fresh: models.Model) -> None:
+    """`instance` refreshed from `fresh`, a copy of its row just read (as
+    ``refresh_from_db`` would, without a query of its own): its concrete
+    fields' values, and no cached relation or prefetch that may be stale."""
+    for field in instance._meta.concrete_fields:
+        setattr(instance, field.attname, getattr(fresh, field.attname))
+    instance._state.fields_cache.clear()
+    instance.__dict__.pop("_prefetched_objects_cache", None)
+    instance._state.adding = False
+    instance._state.db = fresh._state.db
 
 
 class SaveCheck:

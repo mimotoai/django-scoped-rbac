@@ -1345,3 +1345,44 @@ def test_authorize_write_refuses_reserved_contexts_whatever_the_resource(
 
     with pytest.raises(access.ReservedContext):
         authorize_write(request, EXAMPLE, ["__SOME_CONTEXT__"], resource)
+
+
+def _model_selects(captured):
+    table = ExampleAccessControlledModel._meta.db_table
+    return [
+        q["sql"]
+        for q in captured
+        if q["sql"].lstrip().upper().startswith("SELECT") and table in q["sql"]
+    ]
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_a_checked_save_reads_its_row_as_few_times_as_it_must(user, operation):
+    # An update reads the stored column before the save; then one read of the
+    # saved row (through the queryset, the base manager only if it left it).
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    grant(user, {"http.POST": [EXAMPLE], "http.PATCH": [EXAMPLE]}, "A")
+    request = RequestFactory().post("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+    access.policy_for(request)  # built before, as by the request-level check
+    obj = make("a", "A")
+
+    with CaptureQueriesContext(connection) as captured:
+        if operation == "create":
+            save_checked(
+                request,
+                EXAMPLE,
+                instance=None,
+                model=ExampleAccessControlledModel,
+                save=lambda: ExampleAccessControlledModel.objects.create(
+                    name="b", rbac_context="A"
+                ),
+            )
+        else:
+            obj.name = "b"
+            save_checked(request, EXAMPLE, instance=obj, save=obj.save)
+
+    assert len(_model_selects(captured)) == (1 if operation == "create" else 2)

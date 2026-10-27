@@ -273,3 +273,29 @@ def test_a_contexts_from_raising_on_a_body_shape_refuses_it(user, body):
 
     assert_permission_denied(response)
     assert not ExampleAccessControlledModel.objects.exists()
+
+
+@pytest.mark.django_db
+def test_a_drf_update_reads_its_row_as_few_times_as_it_must(user):
+    # get_object's lookup, the stored column before the save, and one read of
+    # the saved row (through get_queryset()) for the response and the checks.
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    grant(user, {"http.PATCH": [EXAMPLE]}, "A")
+    target = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    table = ExampleAccessControlledModel._meta.db_table
+
+    with CaptureQueriesContext(connection) as captured:
+        response = call_view(
+            NamedModelViewSet, user, "patch", {"name": "b"}, pk=target.pk
+        )
+
+    assert response.status_code == 200, response.content
+    selects = [
+        q["sql"]
+        for q in captured
+        if q["sql"].lstrip().upper().startswith("SELECT") and table in q["sql"]
+    ]
+    assert len(selects) == 3, selects
+    assert response.data["name"] == "b"
