@@ -1027,18 +1027,26 @@ class SaveCheck:
     def create(self, save: Callable[[], Any], *, db: str) -> Any:
         """
         Run `save`, which must return what it created: the saved instance, or
-        an iterable of them (``many=True``). Anything else (``None``, e.g.
-        ``save=obj.save``, or an item that is not a saved instance) cannot be
-        checked: the save is rolled back and ``TypeError`` raised.
+        a non-empty list, tuple or ``QuerySet`` of them (``many=True``).
+        Anything else (``None``, e.g. ``save=obj.save``; an empty result; a
+        str, bytes, mapping, iterator or other type; an item that is not a
+        saved instance) cannot be checked: the save is rolled back and
+        ``TypeError`` raised.
         """
         with transaction.atomic(using=db):
             result = save()
-            created = created_items(result)
-            if not all(is_saved_instance(instance) for instance in created):
+            if isinstance(result, models.Model):
+                created = [result]
+            elif isinstance(result, (list, tuple, QuerySet)):
+                created = list(result)
+            else:
+                created = []
+            if not created or not all(map(is_saved_instance, created)):
                 raise TypeError(
                     "A create's save must return the created instance (or, for "
-                    f"many, the created instances), not {result!r}: what it saved "
-                    "cannot be checked (save_checked / SaveCheck.create)."
+                    "many, a non-empty list, tuple or QuerySet of them), not "
+                    f"{result!r}: what it saved cannot be checked (save_checked "
+                    "/ SaveCheck.create)."
                 )
             for instance in created:
                 persisted = self._persisted(instance, db)

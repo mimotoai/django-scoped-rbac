@@ -776,9 +776,10 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         denies it (403: the method must be allowed in one of the contexts it
         ends up in). An object without contexts (e.g. a ``User``) is not
         checked. With `many=True`, each created object in the result (a
-        list, QuerySet or other iterable) is checked. A serializer whose
-        ``save()`` returns anything but saved instances raises ``TypeError``,
-        rolled back: what it saved cannot be checked.
+        list, tuple or QuerySet) is checked. A serializer whose ``save()``
+        returns anything else (no saved instance, an empty result, another
+        type) raises ``TypeError``, rolled back: what it saved cannot be
+        checked.
 
         Subclasses overriding this **MUST** call `super()`, passing any extra save
         arguments as `save_kwargs` (e.g. `owner=self.request.user`). Requires a

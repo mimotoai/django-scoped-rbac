@@ -762,8 +762,9 @@ def save_checked(
     `written_contexts` (default: the object's ``rbac_context`` and
     ``rbac_contexts``, plus ``contexts_for(obj)`` when one is given)
     are the contexts checked for being reserved. `save` saves: for a create it
-    must return what it created (an instance, or several; anything else, e.g.
-    ``None`` from ``save=obj.save``, is rolled back with a ``TypeError``); for
+    must return what it created (an instance, or a non-empty list, tuple or
+    ``QuerySet`` of them; anything else, e.g. ``None`` from ``save=obj.save``,
+    is rolled back with a ``TypeError``); for
     an update the saved instance, or ``None`` for `instance` itself
     (``save=obj.save``). Returns
     what the save created, or the saved object as read back (through

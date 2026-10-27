@@ -1449,8 +1449,29 @@ def test_a_bare_string_names_one_context(user, contexts, outcome):
         lambda obj: None,  # e.g. save=obj.save
         lambda obj: "saved",
         lambda obj: [obj, None],
+        # Only an instance, a list or tuple of them, or a QuerySet; never empty.
+        lambda obj: {},
+        lambda obj: "",
+        lambda obj: (),
+        lambda obj: [],
+        lambda obj: b"",
+        lambda obj: iter([obj]),
+        lambda obj: {obj: 1},
+        lambda obj: ExampleAccessControlledModel.objects.none(),
     ],
-    ids=["none", "not-an-instance", "list-with-none"],
+    ids=[
+        "none",
+        "not-an-instance",
+        "list-with-none",
+        "empty-mapping",
+        "empty-str",
+        "empty-tuple",
+        "empty-list",
+        "empty-bytes",
+        "iterator",
+        "mapping",
+        "empty-queryset",
+    ],
 )
 @pytest.mark.django_db
 def test_a_create_whose_save_returns_no_instance_fails_closed(user, context, returns):
@@ -1496,3 +1517,43 @@ def test_an_inactive_authenticated_user_is_anonymous(user, settings, auth):
         )
 
     assert response.status_code == 401, response.content
+
+
+@pytest.mark.parametrize(
+    "returns",
+    [
+        lambda obj: obj,
+        lambda obj: [obj],
+        lambda obj: (obj,),
+        lambda obj: ExampleAccessControlledModel.objects.filter(pk=obj.pk),
+    ],
+    ids=["instance", "list", "tuple", "queryset"],
+)
+@pytest.mark.django_db
+def test_a_create_returning_what_it_created_is_checked(user, returns):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    request = RequestFactory().post("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+
+    def create(context):
+        def save():
+            obj = ExampleAccessControlledModel.objects.create(
+                name=context, rbac_context=context
+            )
+            return returns(obj)
+
+        return save_checked(
+            request,
+            EXAMPLE,
+            instance=None,
+            model=ExampleAccessControlledModel,
+            save=save,
+        )
+
+    create("A")
+    with pytest.raises(access.AccessDenied):
+        create("B")
+    assert list(
+        ExampleAccessControlledModel.objects.values_list("name", flat=True)
+    ) == ["A"]
