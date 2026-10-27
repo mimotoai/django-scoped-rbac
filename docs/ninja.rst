@@ -211,7 +211,12 @@ check, lookup scoped by context, object check: 403 or 404 as in DRF);
 ``authorize_write(request, iri, contexts, resource)`` authorizes a body's contexts;
 ``save_checked(request, iri, instance=..., save=...)`` saves in a transaction and
 re-checks the saved object (reserved context, primary key change, a move to a
-forbidden context), rolling back on failure. Its ``save`` returns, for an
+forbidden context), rolling back on failure, and returns what it checked: the
+saved object read back through ``queryset`` (annotations included), or for a
+create of several a list of them. A write that moves the object out of
+``queryset`` is read back through the model's base manager, without the
+queryset's annotations: give the output schema's annotated fields a default.
+Its ``save`` returns, for an
 update, the saved instance or ``None`` (``save=obj.save``: the instance); for a
 create, the created instance, or a non-empty list, tuple or ``QuerySet`` of
 them, which is all it can check: any other result (``None``, an empty one, a

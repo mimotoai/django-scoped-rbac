@@ -815,6 +815,9 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             )
         except access.AccessError as exc:
             raise drf_error(exc) from exc
+        # Answer with what was checked: the object(s) read back through
+        # get_queryset(), annotations included (as ninja's save_checked does).
+        serializer.instance = self._rbac_created
 
     def perform_update(self, serializer, **save_kwargs):
         """

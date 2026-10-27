@@ -350,6 +350,7 @@ LISTED_CONTEXT_STATUSES = {
     "aliased-delete-deletable-as-model": 403,
     "aliased-patch": 200,
     "aliased-put": 200,
+    "aliased-post": 201,
     # A custom contexts_for on a column model: lists as the detail decides.
     "folder-list-in-a": 200,
     "folder-get-in-a": 404,
@@ -368,7 +369,7 @@ def test_listed_contexts_are_checked_where_the_object_lands(
         assert exchange.status == status, (front_end, exchange)
 
 
-@pytest.mark.parametrize("name, name_length", [("patch", 7), ("put", 13)])
+@pytest.mark.parametrize("name, name_length", [("patch", 7), ("put", 13), ("post", 7)])
 @pytest.mark.django_db
 def test_an_update_answers_with_the_annotations_of_the_saved_object(
     name, name_length, user, clock, monkeypatch

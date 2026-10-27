@@ -1960,6 +1960,13 @@ for label, grants, method, row, body in (
         "example",
         {"name": "renamed again", "rbac_context": "A"},
     ),
+    (
+        "post",
+        {"A": {"http.GET": [_ALIAS], "http.POST": [_ALIAS]}},
+        "POST",
+        None,
+        {"name": "created", "rbac_context": "A"},
+    ),
 ):
     case(
         f"aliased-{label}",

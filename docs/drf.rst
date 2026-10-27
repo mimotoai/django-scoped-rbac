@@ -234,8 +234,12 @@ Error entity
    ``AccessControlledModelViewSet.scrudful_meta()`` (``href_func``, ``location_func``,
    ``error``, the Links, the validators); its callables are plain functions. Overrides
    of ``get_object``, ``perform_create`` and ``perform_update`` must call ``super()``.
-   After an update the response is the object read back through
-   ``get_queryset()`` (annotations included), as ninja answers.
+   After a create or an update the response is the object read back through
+   ``get_queryset()`` (annotations included; ``serializer.instance`` is that
+   copy), as ninja answers. A write that moves the object out of
+   ``get_queryset()`` is answered from the model's base manager, without the
+   queryset's annotations: make the serializer fields of annotations
+   ``read_only`` (DRF then omits them).
    ``get_success_headers(data)`` keeps DRF's signature: a ``create`` written as
    DRF's ``CreateModelMixin.create`` gets the ``Location`` of the object
    ``perform_create`` saved.

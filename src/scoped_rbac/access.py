@@ -1031,7 +1031,9 @@ class SaveCheck:
         Anything else (``None``, e.g. ``save=obj.save``; an empty result; a
         str, bytes, mapping, iterator or other type; an item that is not a
         saved instance) cannot be checked: the save is rolled back and
-        ``TypeError`` raised.
+        ``TypeError`` raised. Returns what was checked: each created object as
+        read back after the save (through the queryset, annotations included),
+        the instance, or a list of them.
         """
         with transaction.atomic(using=db):
             result = save()
@@ -1048,8 +1050,10 @@ class SaveCheck:
                     f"{result!r}: what it saved cannot be checked (save_checked "
                     "/ SaveCheck.create)."
                 )
+            checked = []
             for instance in created:
                 persisted = self._persisted(instance, db)
+                checked.append(persisted)
                 # The same order as an update's: a reserved context (400)
                 # first, then the post-save permission check (403).
                 self._check_reserved(persisted)
@@ -1060,7 +1064,7 @@ class SaveCheck:
                     # update that moves it), which objects are listed by.
                     column = getattr(persisted, "rbac_context", None)
                     self.recheck(persisted, column)
-        return result
+        return checked[0] if isinstance(result, models.Model) else checked
 
     def update(
         self,
