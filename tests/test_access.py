@@ -929,3 +929,24 @@ def test_a_body_changed_in_place_is_checked_again(user):
 
     with pytest.raises(access.AccessDenied):
         access.authorize_request(request, permission, ["A"], body, list_request=False)
+
+
+@pytest.mark.parametrize(
+    "value, contexts",
+    [
+        ("AB", ["AB"]),
+        (frozenset({"A"}), ["A"]),
+        ({"B"}, ["B"]),
+        (("A", "B"), ["A", "B"]),
+    ],
+)
+def test_contexts_are_read_by_one_normaliser(value, contexts):
+    # A str is one context (not its characters), a set its contexts: in an
+    # object's rbac_contexts, a contexts_for's result and an item's contexts.
+    obj = SimpleNamespace(rbac_contexts=value, rbac_context="C")
+
+    assert access.object_contexts(obj) == contexts
+    assert access.usable_contexts(value) == contexts
+    assert access.contexts_of_each(lambda item: value)([{}, {}]) == contexts
+    assert access.written_contexts(obj) == ["C", *contexts]
+    assert access.written_contexts(SimpleNamespace(), [lambda o: value]) == contexts

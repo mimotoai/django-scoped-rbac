@@ -201,12 +201,13 @@ def action_iri_for(method):
 def object_contexts(obj):
     """
     Return the rbac contexts of `obj`: its `rbac_contexts` if it defines them (which
-    may be empty, granting nothing), else `[obj.rbac_context]`.
+    may be empty, granting nothing; read by :func:`as_contexts`: a ``str`` is
+    one context), else `[obj.rbac_context]`.
     """
     contexts = getattr(obj, "rbac_contexts", None)
     if contexts is None:
         return [obj.rbac_context]
-    return list(contexts)
+    return as_contexts(contexts)
 
 
 # Characters that render as nothing but are not in the removed categories.
@@ -364,7 +365,7 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
             if contexts is None:
                 continue
             writes = True
-            written.extend(c for c in _listed(contexts) if c not in written)
+            written.extend(c for c in as_contexts(contexts) if c not in written)
         return written if writes else None
 
     return contexts_from
@@ -477,7 +478,7 @@ def usable_contexts(contexts: Iterable[str]) -> list[str]:
     object's context of ``__SOME_CONTEXT__`` (where every grant is also held),
     ``"*"`` or ``__x`` grants nothing. Every object check and the per-object
     list path read an object's contexts through it."""
-    return [c for c in contexts if not is_reserved_context(c)]
+    return [c for c in as_contexts(contexts) or () if not is_reserved_context(c)]
 
 
 def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) -> bool:
@@ -951,9 +952,9 @@ def written_contexts(
     if hasattr(instance, "rbac_context"):
         value = instance.rbac_context
         contexts.extend(value if isinstance(value, (list, tuple)) else [value])
-    contexts.extend(getattr(instance, "rbac_contexts", None) or ())
+    contexts.extend(as_contexts(getattr(instance, "rbac_contexts", None)) or ())
     for contexts_for in extra_contexts_for:
-        contexts.extend(contexts_for(instance))
+        contexts.extend(as_contexts(contexts_for(instance)) or ())
     return contexts
 
 
