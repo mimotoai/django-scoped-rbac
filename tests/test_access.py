@@ -734,19 +734,39 @@ def test_an_identical_passed_check_is_not_evaluated_again(user, monkeypatch):
     body = {"rbac_context": "A", "name": "x"}
 
     access.authorize_request(request, permission, ["A"], body, list_request=False)
-    access.authorize_request(request, permission, ["A"], dict(body), list_request=False)
+    access.authorize_request(request, permission, ["A"], body, list_request=False)
     assert len(calls) == 1
-    # Any difference evaluates it again; a refusal is never recorded.
+    # The resource is keyed by identity: an equal copy is evaluated again, as
+    # is any other difference; a refusal is never recorded.
+    access.authorize_request(request, permission, ["A"], dict(body), list_request=False)
+    assert len(calls) == 2
     access.authorize_request(
         request, permission, ["A"], {**body, "name": "y"}, list_request=False
     )
-    assert len(calls) == 2
+    assert len(calls) == 3
     for _ in range(2):
         with pytest.raises(access.AccessDenied):
             access.authorize_request(
                 request, permission, ["B"], body, list_request=False
             )
-    assert len(calls) == 4
+    assert len(calls) == 5
+
+
+@pytest.mark.django_db
+def test_a_passed_check_keeps_its_resource_so_its_id_is_not_reused(user, monkeypatch):
+    # The memo holds the resource it was keyed by: a later resource cannot
+    # get the id of one already collected and be taken for it.
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    request = request_for(user, "POST")
+    permission = Permission("http.POST", EXAMPLE)
+    access.authorize_request(
+        request, permission, ["A"], {"rbac_context": "A"}, list_request=False
+    )
+    import gc
+
+    gc.collect()
+    (kept,) = access._passed_checks(request).values()
+    assert {"rbac_context": "A"} in kept
 
 
 @pytest.mark.parametrize(

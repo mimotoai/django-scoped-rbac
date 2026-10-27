@@ -402,3 +402,25 @@ def test_a_model_without_a_context_column_is_listed_per_object(
         for e in json.loads(exchange.body)["content"]
     }
     assert rows == {("A", "B"), ("A", "")}
+
+
+@pytest.mark.parametrize("name", ["aliased-put", "aliased-patch"])
+@pytest.mark.django_db
+def test_a_write_evaluates_its_request_check_once(name, user, clock, monkeypatch):
+    # A write's hooks repeat the identical request-level check with the same
+    # parsed body: the memo of passed checks (keyed by the body's identity)
+    # answers the repeats.
+    from scoped_rbac import access
+
+    may_request = access.may_request
+    for front_end in FRONT_ENDS:
+        calls = []
+
+        def counting(*args, calls=calls, **kwargs):
+            calls.append(args)
+            return may_request(*args, **kwargs)
+
+        monkeypatch.setattr(access, "may_request", counting)
+        exchange = run(CASES_BY_ID[name], front_end, user, clock, monkeypatch)
+        assert exchange.status == 200, (front_end, exchange)
+        assert len(calls) == 1, (front_end, calls)
