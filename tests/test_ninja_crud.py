@@ -1316,3 +1316,28 @@ def test_an_inactive_session_user_is_anonymous(user, settings, front_end, csrf):
 
     assert exchange.status == 401, exchange
     assert not ExampleAccessControlledModel.objects.filter(name="x").exists()
+
+
+@pytest.mark.django_db
+def test_an_inactive_user_from_the_ninja_user_hook_is_anonymous(user, monkeypatch):
+    # Every user resolve_user yields is anonymous when inactive, as DRF has
+    # an inactive session user (test_an_inactive_session_user_is_anonymous).
+    from scoped_rbac import conf
+
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    user.is_active = False
+    user.save()
+    monkeypatch.setattr(
+        conf, "RESOLVED_SETTINGS", conf.Settings([{"NINJA_USER": lambda r: user}])
+    )
+
+    exchange = call(
+        "ninja",
+        None,
+        "POST",
+        "example/example-access-controlled-models/",
+        json={"name": "x", "rbac_context": "A"},
+    )
+
+    assert exchange.status == 401, exchange
+    assert not ExampleAccessControlledModel.objects.filter(name="x").exists()

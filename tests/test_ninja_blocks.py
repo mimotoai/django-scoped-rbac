@@ -13,6 +13,7 @@ from ninja import Field, NinjaAPI, Query, Schema, Status
 from ninja.decorators import decorate_view
 from ninja.errors import AuthenticationError, HttpError
 from ninja.errors import ValidationError as NinjaValidationError
+from ninja.security import django_auth
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from scoped_rbac import access, conf, problems
@@ -169,6 +170,17 @@ def header_user(request):
 )
 @scrudful_list(href_func=href, error=ERROR)
 def list_examples_authed(request):
+    return authorized_list(request, examples(), EXAMPLE)
+
+
+@router.api_operation(
+    ["GET", "HEAD"],
+    "/session-authed/examples",
+    response=list[ExampleOut],
+    auth=django_auth,
+)
+@scrudful_list(href_func=href, error=ERROR)
+def list_examples_session_authed(request):
     return authorized_list(request, examples(), EXAMPLE)
 
 
@@ -1464,3 +1476,23 @@ def test_a_create_whose_save_returns_no_instance_fails_closed(user, context, ret
             save=save,
         )
     assert not ExampleAccessControlledModel.objects.exists()
+
+
+@pytest.mark.parametrize("auth", ["django_auth", "auth_class"])
+def test_an_inactive_authenticated_user_is_anonymous(user, settings, auth):
+    # request.auth an inactive user (django_auth with AllowAllUsersModelBackend,
+    # or an auth class returning one): anonymous, as DRF has it (401).
+    settings.AUTHENTICATION_BACKENDS = [
+        "django.contrib.auth.backends.AllowAllUsersModelBackend"
+    ]
+    grant(user, {"http.GET": [f"{EXAMPLE}/list"]}, "A")
+    user.is_active = False
+    user.save()
+    if auth == "django_auth":
+        response = client(user).get("/blocks/session-authed/examples")
+    else:
+        response = client().get(
+            "/blocks/authed/examples", headers={"X-User": user.username}
+        )
+
+    assert response.status_code == 401, response.content

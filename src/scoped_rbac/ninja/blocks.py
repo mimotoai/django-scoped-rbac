@@ -84,14 +84,16 @@ def resolve_user(request) -> None:
       (an ``AbstractBaseUser``);
     - else Django's (the authentication middleware's) ``request.user`` stays:
       the session's user (the anonymous user when the request has none, as
-      without the middleware, or when the user is inactive, as DRF's
-      ``SessionAuthentication`` has it). Then, as DRF's
-      ``SessionAuthentication`` does, a request with an unsafe method by an
-      authenticated (active) user must pass
-      Django's CSRF check, else ``AccessDenied`` (403, ``"CSRF Failed: <reason>"``):
-      ninja's views are CSRF-exempt, and a cookie alone must not authorize a
-      write. A ``NINJA_USER`` hook returning the session's user (e.g.
-      ``lambda request: request.user``) bypasses this check: don't.
+      without the middleware).
+
+    Whichever it is, an inactive user (``is_active`` false) is the anonymous
+    user, as DRF's authentication has it. For the session's user, as DRF's
+    ``SessionAuthentication`` does, a request with an unsafe method by an
+    authenticated (active) user must pass Django's CSRF check, else
+    ``AccessDenied`` (403, ``"CSRF Failed: <reason>"``): ninja's views are
+    CSRF-exempt, and a cookie alone must not authorize a write. A
+    ``NINJA_USER`` hook returning the session's user (e.g.
+    ``lambda request: request.user``) bypasses this check: don't.
 
     The hook is called once per request: the user it gives is kept, so every
     check of the request (including the post-save re-check) sees the same user
@@ -101,23 +103,25 @@ def resolve_user(request) -> None:
     if resolved is not None and resolved is getattr(request, "user", None):
         return
     hook = conf.ninja_user_hook()
+    auth = getattr(request, "auth", None)
+    session = False
     if hook is not None:
         user = hook(request)
-        request.user = AnonymousUser() if user is None else user
+    elif isinstance(auth, AbstractBaseUser):
+        user = auth
     else:
-        auth = getattr(request, "auth", None)
-        if isinstance(auth, AbstractBaseUser):
-            request.user = auth
-        else:
-            user = getattr(request, "user", None)
-            if user is None or (user.is_authenticated and not user.is_active):
-                # No authentication middleware: the anonymous user. An inactive
-                # session user (e.g. AllowAllUsersModelBackend) is anonymous
-                # too, as DRF's SessionAuthentication has it: no grants, and
-                # no exemption from the CSRF check.
-                request.user = AnonymousUser()
-            _enforce_session_csrf(request)
-            return
+        session = True
+        user = getattr(request, "user", None)
+    if user is None or (user.is_authenticated and not getattr(user, "is_active", True)):
+        # Nobody (no authentication middleware, a hook finding no one), or an
+        # inactive user (e.g. AllowAllUsersModelBackend, an auth class or hook
+        # returning one): the anonymous user, as DRF's authentication has it:
+        # no grants, and no exemption from the CSRF check.
+        user = AnonymousUser()
+    request.user = user
+    if session:
+        _enforce_session_csrf(request)
+        return
     setattr(request, _RESOLVED_USER_ATTR, request.user)
 
 
