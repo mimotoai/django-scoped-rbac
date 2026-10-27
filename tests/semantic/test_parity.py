@@ -503,3 +503,5 @@ def test_a_body_over_the_upload_limit_is_a_413_on_both(
     assert json.loads(drf.content) == json.loads(ninja.content)
     assert drf["Content-Type"] == ninja["Content-Type"] == "application/problem+json"
     assert json.loads(drf.content)["code"] == "request_too_large"
+    # RFC 9110's reason phrase, whatever the interpreter's table says.
+    assert json.loads(drf.content)["title"] == "Content Too Large"

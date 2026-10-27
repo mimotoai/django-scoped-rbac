@@ -65,11 +65,22 @@ def problem_entity() -> Entity:
     )
 
 
+#: RFC 9110's reason phrases where Python's ``HTTPStatus`` table had older ones
+#: before 3.13: a problem's title is the same on every interpreter.
+_RFC_9110_PHRASES = {
+    413: "Content Too Large",
+    414: "URI Too Long",
+    416: "Range Not Satisfiable",
+    422: "Unprocessable Content",
+}
+
+
 def problem(
     status: int, *, code: str, detail: str | None = None, **extensions: Any
 ) -> dict:
-    """A problem details object; ``detail`` defaults to the reason phrase."""
-    title = reason_phrase(status)
+    """A problem details object; ``detail`` defaults to the reason phrase
+    (RFC 9110's)."""
+    title = _RFC_9110_PHRASES.get(status) or reason_phrase(status)
     return {
         "type": "about:blank",
         "title": title,

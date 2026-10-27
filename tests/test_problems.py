@@ -171,3 +171,19 @@ def test_problem_validates_against_published_schema():
     ]
     for body in bodies:
         jsonschema.validate(body, schema)
+
+
+@pytest.mark.parametrize(
+    "status, title",
+    [
+        (413, "Content Too Large"),
+        (414, "URI Too Long"),
+        (416, "Range Not Satisfiable"),
+        (422, "Unprocessable Content"),
+        (404, "Not Found"),
+    ],
+)
+def test_problem_titles_are_rfc_9110s_on_every_python(status, title):
+    # Python 3.13 renamed these HTTPStatus phrases: the title must not change
+    # with the interpreter.
+    assert problems.problem(status, code="x")["title"] == title
