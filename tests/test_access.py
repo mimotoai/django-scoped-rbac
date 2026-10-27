@@ -667,3 +667,34 @@ def test_request_contexts_decides_a_body_writing_no_context_by_method(
         access.request_contexts(method, {"n": 1}, contexts, put_keeps_context=keeps)
         == expected
     )
+
+
+@pytest.mark.django_db
+def test_an_identical_passed_check_is_not_evaluated_again(user, monkeypatch):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    request = request_for(user, "POST")
+    permission = Permission("http.POST", EXAMPLE)
+    calls = []
+    may_request = access.may_request
+
+    def counting(*args, **kwargs):
+        calls.append(args)
+        return may_request(*args, **kwargs)
+
+    monkeypatch.setattr(access, "may_request", counting)
+    body = {"rbac_context": "A", "name": "x"}
+
+    access.authorize_request(request, permission, ["A"], body, list_request=False)
+    access.authorize_request(request, permission, ["A"], dict(body), list_request=False)
+    assert len(calls) == 1
+    # Any difference evaluates it again; a refusal is never recorded.
+    access.authorize_request(
+        request, permission, ["A"], {**body, "name": "y"}, list_request=False
+    )
+    assert len(calls) == 2
+    for _ in range(2):
+        with pytest.raises(access.AccessDenied):
+            access.authorize_request(
+                request, permission, ["B"], body, list_request=False
+            )
+    assert len(calls) == 4

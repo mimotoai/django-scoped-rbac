@@ -4,6 +4,7 @@ checks made against it, and the save/re-check sequence. It imports no web
 framework, so the DRF classes and other front ends can share it.
 """
 
+import json
 import logging
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -462,7 +463,17 @@ def authorize_request(
     included, under which every grant is also held, or ``"*"``) is refused
     first, whatever the user's grants (`ReservedContext`, 400), as the
     post-save check refuses an object saved in one.
+
+    A check that passed is recorded on the request (by its permission,
+    contexts, resource and kind) and not evaluated again: a write's hooks make
+    the identical check up to three times (e.g. ninja's ``item_check``, then
+    ``rbac_load`` or ``authorize_write``, then scrudful's reload). Any
+    difference evaluates it again; a refusal is never recorded.
     """
+    key = _check_key(permission, contexts, resource, list_request)
+    passed = _passed_checks(request)
+    if key is not None and key in passed:
+        return
     if isinstance(resource, Mapping):
         check_not_reserved(_flattened(contexts))
     if not may_request(
@@ -475,6 +486,41 @@ def authorize_request(
         and all(may_request(request, permission, [value], resource) for value in column)
     ):
         raise AccessDenied()
+    if key is not None:
+        passed.add(key)
+
+
+_PASSED_CHECKS_ATTR = "_scoped_rbac_passed_checks"
+
+
+def _passed_checks(request) -> set:
+    """The request-level checks that passed for `request` (on the object
+    itself: a DRF ``Request`` and its ``HttpRequest`` keep their own)."""
+    try:
+        attributes = vars(request)
+    except TypeError:
+        return set()
+    return attributes.setdefault(_PASSED_CHECKS_ATTR, set())
+
+
+def _check_key(permission, contexts, resource, list_request):
+    """What makes two request-level checks identical, or ``None`` when it
+    cannot be told (a resource that is neither ``None`` nor a JSON mapping):
+    such a check is always evaluated."""
+    if resource is None:
+        body = None
+    elif isinstance(resource, Mapping):
+        try:
+            body = json.dumps(resource, sort_keys=True, allow_nan=True)
+        except (TypeError, ValueError, RecursionError):
+            return None
+    else:
+        return None
+    try:
+        written = json.dumps(list(contexts), allow_nan=True)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return (permission, written, body, list_request)
 
 
 def scope_queryset(

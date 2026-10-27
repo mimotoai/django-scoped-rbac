@@ -697,16 +697,18 @@ def save_checked(
     (:class:`access.SaveCheck`), rolling back on any failure:
 
     - a create (`instance` ``None``; the model is `model`, else `queryset`'s):
-      an object in a reserved context is rejected (``ReservedContext``), then,
-      as after an update, the request's method on `iri` must be allowed on the
-      created object in one of ``contexts_for(obj)``, whatever the body named
-      (``AccessDenied``, :func:`access.recheck_saved`); an object without
-      contexts (no ``rbac_context`` or ``rbac_contexts``) is not checked;
+      an object in a reserved context is rejected first (``ReservedContext``,
+      400), then, as after an update, the request's method on `iri` must be
+      allowed on the created object in one of ``contexts_for(obj)`` and in its
+      ``rbac_context`` column, whatever the body named (``AccessDenied``,
+      :func:`access.recheck_saved`); an object without contexts (no
+      ``rbac_context`` or ``rbac_contexts``) is not checked;
     - an update of `instance`: a changed primary key is rejected
-      (``PrimaryKeyChanged``), the request's method on `iri` must still be
-      allowed on the saved object in ``contexts_for(obj)`` and, if its
-      ``rbac_context`` changed, in the new one (``AccessDenied``,
-      :func:`access.recheck_saved`); then reserved contexts.
+      (``PrimaryKeyChanged``), then an object in a reserved context
+      (``ReservedContext``, 400), then the request's method on `iri` must
+      still be allowed on the saved object in ``contexts_for(obj)`` and, if
+      its ``rbac_context`` changed (told from the stored row), in the new one
+      (``AccessDenied``, :func:`access.recheck_saved`).
 
     `written_contexts` (default: the object's ``rbac_context`` and
     ``rbac_contexts``, plus ``contexts_for(obj)`` when it is not the default)
