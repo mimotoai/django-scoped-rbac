@@ -1386,3 +1386,45 @@ def test_a_checked_save_reads_its_row_as_few_times_as_it_must(user, operation):
             save_checked(request, EXAMPLE, instance=obj, save=obj.save)
 
     assert len(_model_selects(captured)) == (1 if operation == "create" else 2)
+
+
+@pytest.mark.parametrize(
+    "contexts, outcome",
+    [
+        ("projA", None),
+        ("pr", access.AccessDenied),  # not a character of "projA"
+        ("__x", access.ReservedContext),
+    ],
+)
+def test_a_bare_string_names_one_context(user, contexts, outcome):
+    # A str from contexts_from or given to authorize_write is one context, not
+    # its characters.
+    grant(user, {"http.POST": [EXAMPLE]}, "projA")
+    grant(user, {"http.POST": [EXAMPLE]}, "p")
+
+    def post():
+        request = RequestFactory().post("/")
+        request._dont_enforce_csrf_checks = True
+        request.user = user
+        return request
+
+    checks = [
+        lambda: authorize_write(post(), EXAMPLE, contexts, {"name": "x"}),
+        lambda: access.authorize_request(
+            post(),
+            Permission("http.POST", EXAMPLE),
+            *access.request_contexts(
+                "POST",
+                {"name": "x"},
+                access.call_contexts_from(lambda body: contexts, {}),
+                put_keeps_context=False,
+            )[:2],
+            list_request=False,
+        ),
+    ]
+    for check in checks:
+        if outcome is None:
+            check()
+        else:
+            with pytest.raises(outcome):
+                check()

@@ -538,7 +538,6 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
     if contexts is None:
         # It writes no context: the object keeps its own.
         return
-    contexts = list(contexts)
     resource = {**access.cel_mapping(request, obj), **access.body_mapping(content)}
     access.authorize_request(
         request, permission, contexts, resource, list_request=False, written=True

@@ -372,6 +372,18 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
     return contexts_from
 
 
+def as_contexts(value):
+    """`value`, contexts as a ``contexts_from`` or a caller gives them, in the
+    one shape every check reads: ``None`` stays ``None`` (no context written),
+    a ``str`` is one context (not its characters), any other iterable a
+    list."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return [value]
+    return list(value)
+
+
 def call_contexts_from(contexts_from, body, *, where: str | None = None):
     """``contexts_from(body)``, failing closed: one that raises on a body
     shape it does not expect (an ``AttributeError``, ``TypeError``,
@@ -381,7 +393,7 @@ def call_contexts_from(contexts_from, body, *, where: str | None = None):
     ``contexts_from``: the error is logged at ERROR with its traceback, naming
     `where` (the view or operation) and the ``contexts_from``."""
     try:
-        return contexts_from(body)
+        return as_contexts(contexts_from(body))
     except (AttributeError, TypeError, KeyError, ValueError):
         logger.exception(
             "contexts_from %r%s raised on a %s body; the request is refused "
@@ -414,11 +426,12 @@ def request_contexts(method: str, content, contexts, *, put_keeps_context: bool)
     - for a PATCH that writes none, as for any PATCH: in ``SOME_CONTEXT``.
     """
     resource = body_mapping(content)
+    contexts = as_contexts(contexts)
     if contexts is None:
         if method == "PATCH" or (method == "PUT" and put_keeps_context):
             return [SOME_CONTEXT], None, False
         return [DEFAULT_CONTEXT], resource, False
-    return list(contexts), resource, True
+    return contexts, resource, True
 
 
 def _listed(value) -> list:
