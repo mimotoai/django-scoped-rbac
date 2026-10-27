@@ -82,7 +82,7 @@ experience.
 
 
 Installation
-============
+------------
 
 Requires Python 3.11+ and Django 5.2+. Install a front end, or both:
 
@@ -104,7 +104,7 @@ The guides (``docs/drf.rst``, ``docs/ninja.rst``, ``docs/semantic_http.rst``) ha
 worked ``Project`` example for each front end and the full contract.
 
 Upgrading from 0.10
--------------------
+~~~~~~~~~~~~~~~~~~~
 
 0.11 is a breaking release. Check each item (``CHANGELOG.rst`` has the details):
 
@@ -146,7 +146,7 @@ Upgrading from 0.10
 
 
 Conditional policy expressions
-==============================
+------------------------------
 
 Policy conditions are written in the `Common Expression Language
 <https://cel.dev>`_ and evaluated with Google's `cel-expr-python
@@ -175,7 +175,7 @@ instead:
 
 
 Development
-===========
+-----------
 
 The project is managed with `uv <https://docs.astral.sh/uv/>`_:
 
