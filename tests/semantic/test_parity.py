@@ -351,6 +351,11 @@ LISTED_CONTEXT_STATUSES = {
     "aliased-patch": 200,
     "aliased-put": 200,
     "aliased-post": 201,
+    **{
+        f"{prefix}not-allowed-{m}": status
+        for prefix, status in (("", 405), ("throttled-", 429))
+        for m in ("patch", "put", "delete", "post")
+    },
     # A custom contexts_for on a column model: lists as the detail decides.
     "folder-list-in-a": 200,
     "folder-get-in-a": 404,

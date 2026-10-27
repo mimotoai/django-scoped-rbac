@@ -79,10 +79,19 @@ The contract
        gets no default Links. ``@type`` is not emitted in bodies: a JSON-LD context
        cannot assert a type, and the type is given by the context.
    * - OPTIONS
-     - The HTTP Schema Resource, from scrudful. OPTIONS goes through the API's
-       authentication but needs no RBAC grant (no ``http.OPTIONS``) and no
-       authenticated user. The body lists the methods the endpoint serves, not
-       filtered per user.
+     - The HTTP Schema Resource, from scrudful. OPTIONS needs no RBAC grant (no
+       ``http.OPTIONS``) and no authenticated user. The body lists the methods
+       the endpoint serves, not filtered per user. DRF authenticates it (bad
+       credentials: 401); scrudful's automatic OPTIONS on ninja ignores the API's
+       ``auth`` (bad credentials still get the description), and both apply
+       their throttles.
+   * - 405
+     - A method the endpoint does not serve is a 405 ``method_not_allowed``
+       problem with ``Allow``, after the authentication (and CSRF check) and the
+       throttles, as DRF's ``initial()`` runs them: on ninja, the path's first
+       operation's ``auth`` and throttles. With ninja's ``auth`` required (see
+       *Resolving the user* in the ninja documentation), a request without
+       credentials is a 401 there too.
    * - References
      - ``role`` and ``user`` are absolute IRIs, in and out. ``role`` is the detail
        URL of the role on the serving front end (with both mounted, each accepts the

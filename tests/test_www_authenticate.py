@@ -150,6 +150,71 @@ def test_basic_authentication_challenge_with_uniform_errors_off(monkeypatch):
             assert response["WWW-Authenticate"] == 'Basic realm="api"', mount
 
 
+def _answers(method, path, headers, mounts):
+    return {
+        mount: Client().generic(
+            method,
+            f"/{mount}/{path}",
+            data="{}",
+            content_type="application/json",
+            headers=headers,
+        )
+        for mount in mounts
+    }
+
+
+def _seen(response):
+    return (
+        response.status_code,
+        response.get("WWW-Authenticate"),
+        response.get("Allow"),
+    )
+
+
+@pytest.mark.parametrize(
+    "headers, ninja_mount",
+    [
+        # Bad credentials: refused by authentication on both, before the 405.
+        (basic("nobody", "wrong"), "ninja"),
+        # No credentials, or another scheme: DRF's Basic authentication lets
+        # the request through as anonymous to its 405; so does a ninja auth
+        # list ending with an accept-all callable ("open"). ninja's
+        # auth=Basic() alone refuses it (401), as every request it gets.
+        ({}, "open"),
+        ({"Authorization": "Bearer x"}, "open"),
+    ],
+    ids=["bad-credentials", "anonymous", "other-scheme"],
+)
+@pytest.mark.parametrize(
+    "method, item",
+    [("PATCH", False), ("PUT", False), ("DELETE", False), ("POST", True)],
+)
+def test_authentication_comes_before_a_405(headers, ninja_mount, method, item):
+    obj = worked_example.ExampleAccessControlledModel.objects.create(
+        name="a", rbac_context="A"
+    )
+    path = f"examples/{obj.pk}/" if item else "examples/"
+    answers = _answers(method, path, headers, ("drf", ninja_mount))
+
+    assert _seen(answers[ninja_mount]) == _seen(answers["drf"]), {
+        mount: response.content for mount, response in answers.items()
+    }
+
+
+@pytest.mark.parametrize("item", [False, True])
+def test_options_ignores_ninja_auth(item):
+    # scrudful's automatic OPTIONS ignores the API's auth (the description is
+    # the same for every client): bad credentials are a 401 on DRF only.
+    obj = worked_example.ExampleAccessControlledModel.objects.create(
+        name="a", rbac_context="A"
+    )
+    path = f"examples/{obj.pk}/" if item else "examples/"
+    answers = _answers("OPTIONS", path, basic("nobody", "wrong"), ("drf", "ninja"))
+
+    assert answers["drf"].status_code == 401
+    assert answers["ninja"].status_code == 200
+
+
 def test_each_url_pattern_gets_its_own_operations_challenge():
     # Two routers produce the same route: the pattern Django matched (the GET
     # router's, Basic) decides the challenge, as DRF's Basic authenticator does.

@@ -2009,5 +2009,24 @@ for label, contexts in (("in-a", ["A"]), ("in-b", ["B"])):
         FOLDER_DOCS + "{folder_doc}/",
     )
 
+# A method the path does not serve: DRF authenticates and throttles before its
+# 405, and so does ninja (the path's operation's auth and throttles).
+for method, path in (
+    ("PATCH", EXAMPLES),
+    ("PUT", EXAMPLES),
+    ("DELETE", EXAMPLES),
+    ("POST", EXAMPLES + "{example}/"),
+):
+    for throttled in (False, True):
+        case(
+            f"{'throttled-' if throttled else ''}not-allowed-{method.lower()}",
+            world(A=EDIT),
+            method,
+            path,
+            json={"name": "x", "rbac_context": "A"},
+            throttled=throttled,
+            throttle_wait=2 if throttled else None,
+        )
+
 CASES_BY_ID = {c.id: c for c in CASES}
 assert len(CASES_BY_ID) == len(CASES), "case ids must be unique"

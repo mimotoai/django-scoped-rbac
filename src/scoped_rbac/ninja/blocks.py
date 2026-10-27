@@ -23,7 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import pydantic
-from asgiref.sync import sync_to_async
+from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser
@@ -1129,7 +1129,11 @@ def _add_challenge(request, response) -> None:
     ``authenticate_header``; none without one."""
     match = getattr(request, "resolver_match", None)
     by_method = getattr(getattr(match, "func", None), _AUTH_ATTR, None) or {}
-    callbacks = by_method.get(request.method) or ()
+    # A method the path does not serve (a 405 refused by authentication): the
+    # challenge of its first operation, whose auth refused it.
+    callbacks = by_method.get(request.method) or next(
+        (found for found in by_method.values() if found), ()
+    )
     header = auth_challenge(callbacks[0]) if callbacks else None
     if header:
         response["WWW-Authenticate"] = header
@@ -1297,12 +1301,11 @@ def _wrap_view(api, callback, mark):
         def not_allowed(request, response):
             if not problems.uniform_errors("ninja"):
                 return response
-            if conf.ninja_user_hook() is None:
-                # DRF authenticates (and checks CSRF) before it answers 405.
-                try:
-                    _enforce_session_csrf(request)
-                except access.AccessDenied as exc:
-                    return api.on_exception(request, exc)
+            refused = _checks_before_405(
+                api, request, getattr(view, _OPERATIONS_ATTR, ())
+            )
+            if refused is not None:
+                return refused
             return _method_not_allowed(response.get("Allow", "").split(","))
 
         def as_drf(request, response):
@@ -1330,6 +1333,48 @@ def _wrap_view(api, callback, mark):
     if mark is not None:
         setattr(view, DETAIL_MARK, mark)
     return view
+
+
+#: The operations of a URL pattern's view, set by :func:`mark_detail_routes`.
+_OPERATIONS_ATTR = "_scoped_rbac_operations"
+
+
+async def _awaited(coroutine):
+    return await coroutine
+
+
+def _run_sync(result):
+    """`result`, awaited (from a sync thread) if it is a coroutine (an
+    ``AsyncOperation``'s check)."""
+    if inspect.iscoroutine(result):
+        return async_to_sync(_awaited)(result)
+    return result
+
+
+def _checks_before_405(api, request, operations):
+    """What DRF does before it answers 405 (``initial()``): authenticate (the
+    first of the path's `operations`' auth, as ninja runs it for a method the
+    path serves, then :func:`resolve_user` with its CSRF check), then the
+    throttles; the refusal of the first that refuses, else ``None``."""
+    operation = next(
+        (
+            op
+            for op in operations
+            if not getattr(op.view_func, "_scrudful_options", False)
+        ),
+        None,
+    )
+    if operation is not None and operation.auth_callbacks:
+        refused = _run_sync(operation._run_authentication(request))
+        if refused is not None:
+            return refused
+    try:
+        resolve_user(request)
+    except access.AccessDenied as exc:
+        return api.on_exception(request, exc)
+    if operation is not None and operation.throttle_objects:
+        return _run_sync(operation._check_throttles(request))
+    return None
 
 
 #: The attribute naming the resource type IRI of a detail route: on the
@@ -1388,6 +1433,7 @@ def mark_detail_routes(api: NinjaAPI, patterns) -> None:
             pattern.callback = _wrap_view(
                 api, pattern.callback, _detail_mark(operations)
             )
+            setattr(pattern.callback, _OPERATIONS_ATTR, list(operations))
             setattr(
                 pattern.callback,
                 _AUTH_ATTR,
