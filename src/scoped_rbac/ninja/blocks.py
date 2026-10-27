@@ -310,12 +310,21 @@ def _item_request(
     contexts, resource)`` for :func:`access.authorize_request`. A PUT or POST
     is checked in ``contexts_from(content)`` with `content` as the resource
     (its JSON object, ``{}`` for a body that is not one, so a condition fails
-    closed); any other method in ``SOME_CONTEXT``, without a resource. The one
-    implementation :func:`rbac_load` and :func:`item_check` share.
+    closed), but a PUT that writes no context in ``SOME_CONTEXT`` without a
+    resource (:func:`access.request_contexts`); any other method in
+    ``SOME_CONTEXT``,
+    without a resource. The one implementation :func:`rbac_load` and
+    :func:`item_check` share.
     """
     permission = _permission(request, iri)
     if _reads_body(request):
-        return permission, list(contexts_from(content)), content
+        contexts, resource = access.request_contexts(
+            request.method,
+            content,
+            contexts_from(content),
+            default=contexts_from is default_contexts_from,
+        )
+        return permission, contexts, resource
     return permission, [SOME_CONTEXT], None
 
 

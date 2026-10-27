@@ -25,6 +25,7 @@ from .helpers import (
     with_permissions,
 )
 from .models import ExampleAccessControlledModel, ExampleBothContextsModel
+from .serializers import ExampleBothContextsModelSerializer
 
 
 class NotLocked(BasePermission):
@@ -190,3 +191,33 @@ def test_a_create_does_not_grant_its_own_post_save_check(user):
 
     assert_permission_denied(response)
     assert not RoleAssignment.objects.filter(user=user).exists()
+
+
+class AnyOneContextSerializer(ExampleBothContextsModelSerializer):
+    """A multi-context body: any one of its contexts passes the request check."""
+
+    @classmethod
+    def contexts_from(cls, body):
+        return [body.get("rbac_context", ""), body.get("ctx_a", "")]
+
+
+class AnyOneContextViewSet(BothContextsViewSet):
+    serializer_class = AnyOneContextSerializer
+
+
+@pytest.mark.parametrize(
+    "granted, status", [(["A"], 403), (["A", "C"], 201), (["C"], 403)]
+)
+@pytest.mark.django_db
+def test_a_create_needs_its_rbac_context_like_an_update(user, granted, status):
+    # Created in rbac_context C (the column RbacFilter lists by) with ctx_a A:
+    # as for an update moving the column, C must allow the create, besides any
+    # one of the object's contexts (A).
+    grant(user, {"http.POST": [BOTH_CONTEXTS]}, *granted)
+
+    response = call_view(
+        AnyOneContextViewSet, user, "post", {"rbac_context": "C", "ctx_a": "A"}
+    )
+
+    assert response.status_code == status, response.content
+    assert ExampleBothContextsModel.objects.exists() is (status == 201)

@@ -519,7 +519,8 @@ def test_form_rbac_contexts_do_not_open_the_default_gate(user, item, settings):
         ({"name": "x", "rbac_contexts": ["A"]}, 200),
         ({"name": "x", "rbac_contexts": ["B", "A"]}, 200),
         ({"name": "x", "rbac_contexts": ["B"]}, 403),
-        ({"name": "x"}, 403),
+        # Writes no context: the PUT keeps the object's (A), checked as a PATCH.
+        ({"name": "x"}, 200),
     ],
 )
 def test_a_contexts_from_naming_rbac_contexts_lets_any_one_pass(user, body, status):

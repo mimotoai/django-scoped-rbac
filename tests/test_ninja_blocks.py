@@ -1184,3 +1184,35 @@ def test_a_save_checked_patch_is_checked_in_its_destination(user, body, status, 
     assert_problem(response, status, code)
     target.refresh_from_db()
     assert target.rbac_context == "A"
+
+
+@pytest.mark.parametrize("granted, allowed", [(["A"], False), (["A", "C"], True)])
+def test_save_checked_create_needs_its_rbac_context(user, granted, allowed):
+    # As an update moving the column: the created object's rbac_context (C)
+    # must allow the method, besides any one of its contexts (ctx_a: A).
+    from .helpers import BOTH_CONTEXTS
+    from .models import ExampleBothContextsModel
+
+    for context in granted:
+        grant(user, {"http.POST": [BOTH_CONTEXTS]}, context)
+    request = RequestFactory().post("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+
+    def create():
+        return save_checked(
+            request,
+            BOTH_CONTEXTS,
+            instance=None,
+            model=ExampleBothContextsModel,
+            save=lambda: ExampleBothContextsModel.objects.create(
+                rbac_context="C", ctx_a="A"
+            ),
+        )
+
+    if allowed:
+        create()
+    else:
+        with pytest.raises(access.AccessDenied):
+            create()
+    assert ExampleBothContextsModel.objects.exists() is allowed

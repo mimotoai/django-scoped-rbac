@@ -7,7 +7,6 @@ except ImportError as exc:
     ) from exc
 
 import logging
-from collections.abc import Mapping
 
 from rest_framework import permissions
 from rest_framework.exceptions import (
@@ -159,10 +158,18 @@ class IsAuthorized(permissions.BasePermission):
             return True
         if request.method in ("PUT", "POST"):
             content = request.data
-            rbac_contexts = self.contexts_from(view, content)
             # A condition reads the body's fields: a body that is not an object
             # (a JSON list, string or null) has none, so a condition fails closed.
-            resource = content if isinstance(content, Mapping) else {}
+            # A PUT that writes no context is checked as a PATCH.
+            rbac_contexts, resource = access.request_contexts(
+                request.method,
+                content,
+                self.contexts_from(view, content),
+                default=(
+                    type(self).contexts_from is IsAuthorized.contexts_from
+                    and not hasattr(view.serializer_class, "contexts_from")
+                ),
+            )
         else:
             resource = None
             rbac_contexts = [SOME_CONTEXT]

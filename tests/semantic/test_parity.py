@@ -293,7 +293,7 @@ LISTED_CONTEXT_STATUSES = {
     "listed-contexts-only-post": 403,  # lands in "", no grant there
     "listed-contexts-only-str-post": 403,
     "listed-contexts-only-empty-post": 403,
-    "listed-contexts-only-put": 403,  # writes "" (no rbac_context), no grant there
+    "listed-contexts-only-put": 200,  # writes no rbac_context: keeps A
     "listed-context-a-contexts-b-post": 201,  # lands in A
     "listed-context-a-contexts-b-put": 200,
     "listed-contexts-one-forbidden-post": 201,  # lands in A
@@ -322,6 +322,9 @@ LISTED_CONTEXT_STATUSES = {
         for charset in ("utf-8", "latin-1")
         for method in ("post", "put")
     },
+    **{f"{name}-put-keeps-context": 200 for name in ("role", "ra", "example")},
+    **{f"{name}-put-keeps-context-hidden": 404 for name in ("role", "ra", "example")},
+    **{f"{name}-put-keeps-context-visible": 403 for name in ("role", "ra", "example")},
     # A create conditional on the RoleAssignment's role or user IRI.
     "delegated-ra-create-role": 201,
     "delegated-ra-create-other-role": 403,

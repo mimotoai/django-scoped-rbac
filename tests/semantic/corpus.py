@@ -509,6 +509,42 @@ for r in RESOURCES:
         )
 
 
+# A PUT that omits rbac_context keeps the object's (DRF's ModelSerializer
+# update, ninja's exclude_unset): checked as a PATCH is, in SOME_CONTEXT at the
+# request level and on the object's current contexts, not in "".
+
+for r in RESOURCES:
+    item, row = r.item(), r.row
+
+    def _without_context(n, body=r.body):
+        return {k: v for k, v in body(n).items() if k != "rbac_context"}
+
+    case(
+        f"{r.name}-put-keeps-context",
+        world(A=EDIT),
+        "PUT",
+        item,
+        _without_context,
+        if_match(row),
+    )
+    case(
+        f"{r.name}-put-keeps-context-hidden",
+        world(**{"": EDIT}),
+        "PUT",
+        item,
+        _without_context,
+        if_match(row),
+    )
+    case(
+        f"{r.name}-put-keeps-context-visible",
+        world(**{"": EDIT}, A=READ),
+        "PUT",
+        item,
+        _without_context,
+        if_match(row),
+    )
+
+
 # Creates
 
 for r in RESOURCES:

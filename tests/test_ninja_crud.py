@@ -982,9 +982,10 @@ def test_put_without_content_length_is_authorized_as_the_body_it_saves(
     editor, front_end
 ):
     # A body without Content-Length (e.g. chunked) is no body to DRF, whose
-    # request.data (and so IsAuthorized) is then {}: ninja authorizes the same
-    # {} it would validate, not the raw content. The editor may PUT in "A"
-    # only, so {} (context "") is a 403 on both.
+    # request.data (and so IsAuthorized) is then {}: ninja authorizes and
+    # validates the same {}, not the raw content. A PUT writing no context
+    # keeps the role's (A, where the editor may PUT), so {} is then validated:
+    # the same 400 on both, nothing saved.
     from django.test import RequestFactory
     from django.urls import resolve
 
@@ -1005,10 +1006,10 @@ def test_put_without_content_length_is_authorized_as_the_body_it_saves(
     if hasattr(response, "render"):
         response.render()
 
-    assert response.status_code == 403, response.content
-    assert json.loads(response.content) == problems.problem(
-        403, code="permission_denied", detail=PERMISSION_DENIED
-    )
+    assert response.status_code == 400, response.content
+    assert json.loads(response.content)["errors"] == {
+        "definition": [{"code": "required", "message": "This field is required."}]
+    }
     role.refresh_from_db()
     assert role.definition == {"n": 1}
 

@@ -299,6 +299,29 @@ def body_contexts(content) -> list:
     return _listed(content.get("rbac_context", DEFAULT_CONTEXT))
 
 
+def request_contexts(method: str, content, contexts, *, default: bool):
+    """
+    The contexts and resource of a PUT's or POST's request-level check:
+    `contexts`, from the body (``contexts_from``), with the body as the
+    resource, except for a PUT that writes no context, which keeps the
+    object's (DRF's ``ModelSerializer`` update, ninja's ``exclude_unset``): it
+    is checked as a PATCH is, in ``SOME_CONTEXT`` without a resource, then on
+    the object's current contexts, its destination only if it writes one. A
+    PUT writes a context when its body has an ``rbac_context`` (`default`: the
+    contexts come from :func:`body_contexts`), or, with a ``contexts_from`` of
+    your own, when that names any. A POST keeps the ``""`` default.
+    """
+    resource = content if isinstance(content, Mapping) else {}
+    if method == "PUT":
+        if default:
+            writes = isinstance(content, Mapping) and "rbac_context" in content
+        else:
+            writes = bool(contexts)
+        if not writes:
+            return [SOME_CONTEXT], None
+    return list(contexts), resource
+
+
 def _listed(value) -> list:
     return list(value) if isinstance(value, (list, tuple)) else [value]
 
@@ -673,8 +696,11 @@ class SaveCheck:
                     self._check_reserved(persisted)
                     if has_contexts(persisted):
                         # As an update's: the object as saved, in any one of
-                        # the contexts it ends up in (contexts_for).
-                        self.recheck(persisted, None)
+                        # the contexts it ends up in (contexts_for), and in its
+                        # rbac_context column (written by the create, as by an
+                        # update that moves it), which objects are listed by.
+                        column = getattr(persisted, "rbac_context", None)
+                        self.recheck(persisted, column)
         return result
 
     def update(

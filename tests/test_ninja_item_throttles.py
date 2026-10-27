@@ -263,6 +263,12 @@ def test_item_check_checks_a_put_in_the_bodys_contexts(user, rf):
     before(put(json.dumps({"rbac_context": "B"})))  # allowed in B
     with pytest.raises(access.AccessDenied):
         before(put(json.dumps({"rbac_context": "A"})))
-    # A body that is not a JSON object: the default context, no fields.
+    # A PUT whose body writes no context (not a JSON object here) keeps the
+    # object's: checked as a PATCH, in SOME_CONTEXT (allowed: PUT in B).
+    before(put("[]"))
+    # A POST writes "" by default: not allowed.
+    request = rf.post("/", "[]", "application/json")
+    request.user = user
+    request._dont_enforce_csrf_checks = True
     with pytest.raises(access.AccessDenied):
-        before(put("[]"))
+        before(request)
