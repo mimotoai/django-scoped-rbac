@@ -325,6 +325,15 @@ LISTED_CONTEXT_STATUSES = {
     **{f"{name}-put-keeps-context": 200 for name in ("role", "ra", "example")},
     **{f"{name}-put-keeps-context-hidden": 404 for name in ("role", "ra", "example")},
     **{f"{name}-put-keeps-context-visible": 403 for name in ("role", "ra", "example")},
+    # Reads of a model without an rbac_context column, per object.
+    "multi-list-in-a": 200,
+    "multi-list-none": 403,
+    "multi-list-over-limit": 400,
+    "multi-get-multi_ab-in-a": 200,
+    "multi-get-multi_ab-in-b": 200,
+    "multi-get-multi_cd-in-a": 404,
+    "multi-get-multi_ab-none": 403,
+    "multi-get-multi_ab-anywhere": 200,
     # A create conditional on the RoleAssignment's role or user IRI.
     "delegated-ra-create-role": 201,
     "delegated-ra-create-other-role": 403,
@@ -343,7 +352,7 @@ def test_listed_contexts_are_checked_where_the_object_lands(
         assert exchange.status == status, (front_end, exchange)
 
 
-MULTI_CASES = [c for c in CASES if c.id.startswith("multi-post-")]
+MULTI_CASES = [c for c in CASES if c.id.startswith("multi-")]
 
 
 @pytest.mark.parametrize("case", MULTI_CASES, ids=[c.id for c in MULTI_CASES])
@@ -355,3 +364,19 @@ def test_list_and_non_object_bodies_never_500(case, user, clock, monkeypatch):
     }
 
     assert statuses["drf"] == statuses["ninja"] < 500, statuses
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_a_model_without_a_context_column_is_listed_per_object(
+    front_end, user, clock, monkeypatch
+):
+    # Any one of an object's contexts (context_1, context_2) grants it.
+    exchange = run(CASES_BY_ID["multi-list-in-a"], front_end, user, clock, monkeypatch)
+
+    assert exchange.status == 200, exchange
+    rows = {
+        (e["content"]["context_1"], e["content"]["context_2"])
+        for e in json.loads(exchange.body)["content"]
+    }
+    assert rows == {("A", "B"), ("A", "")}

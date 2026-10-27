@@ -603,6 +603,7 @@ def scope_queryset(
     *,
     one_object: bool,
     request=None,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
 ) -> QuerySet:
     """
     `queryset` restricted for a GET or HEAD request: by context only
@@ -611,16 +612,31 @@ def scope_queryset(
     """
     if one_object:
         return scope_by_context(queryset, policy, permission)
-    return filter_authorized(queryset, policy, permission, request=request)
+    return filter_authorized(
+        queryset, policy, permission, request=request, contexts_for=contexts_for
+    )
 
 
-def authorized_list(request, queryset: QuerySet, permission: Permission) -> QuerySet:
+def authorized_list(
+    request,
+    queryset: QuerySet,
+    permission: Permission,
+    *,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
+) -> QuerySet:
     """`authorize_request` for a list (`SOME_CONTEXT`, ``list_request=True``),
-    then `queryset` filtered per object (`filter_authorized`)."""
+    then `queryset` filtered per object (`filter_authorized`; `contexts_for`
+    for a model without an ``rbac_context`` column)."""
     authorize_request(
         request, permission, [SOME_CONTEXT], list_request=True, written=False
     )
-    return filter_authorized(queryset, policy_for(request), permission, request=request)
+    return filter_authorized(
+        queryset,
+        policy_for(request),
+        permission,
+        request=request,
+        contexts_for=contexts_for,
+    )
 
 
 def authorized_object(
@@ -696,7 +712,12 @@ required by ``QuerySet.iterator()`` after ``prefetch_related()``."""
 
 
 def filter_authorized(
-    queryset: QuerySet, policy: RootPolicy, permission: Permission, *, request=None
+    queryset: QuerySet,
+    policy: RootPolicy,
+    permission: Permission,
+    *,
+    request=None,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
 ) -> QuerySet:
     """
     `queryset` restricted to the objects `policy` may grant `permission` on (#5):
@@ -715,6 +736,10 @@ def filter_authorized(
         return exclude_reserved(queryset)
     if not (scope.outright or scope.conditional or scope.conditional_anywhere):
         return queryset.none()
+    if not has_context_column(queryset.model):
+        return _filter_per_object(
+            queryset, policy, permission, request, contexts_for or object_contexts
+        )
     # Objects stored in a reserved context are never listed.
     queryset = exclude_reserved(queryset)
     allowed_pks = []
@@ -739,6 +764,31 @@ def filter_authorized(
     return queryset.filter(Q(rbac_context__in=scope.outright) | Q(pk__in=allowed_pks))
 
 
+def _filter_per_object(queryset, policy, permission, request, contexts_for):
+    """`queryset` restricted to the objects `permission` is allowed on in any
+    one of their contexts (``contexts_for``, reserved ones never allowing),
+    each object the resource of its conditions: for a model without an
+    ``rbac_context`` column, which no query can scope. At most
+    ``CONDITIONAL_LIST_MAX_ROWS`` objects are evaluated
+    (`ConditionalListTooLarge` with more)."""
+    max_rows = conditional_list_max_rows()
+    allowed_pks = []
+    bounded = queryset[: max_rows + 1]
+    for count, obj in enumerate(
+        bounded.iterator(chunk_size=_CANDIDATE_CHUNK_SIZE), start=1
+    ):
+        if count > max_rows:
+            raise ConditionalListTooLarge()
+        resource = cel_resource(request, obj)
+        if any(
+            not is_reserved_context(context)
+            and policy.should_allow(permission, context, resource)
+            for context in contexts_for(obj)
+        ):
+            allowed_pks.append(obj.pk)
+    return queryset.filter(pk__in=allowed_pks)
+
+
 def scope_by_context(
     queryset: QuerySet, policy: RootPolicy, permission: Permission
 ) -> QuerySet:
@@ -751,6 +801,10 @@ def scope_by_context(
     context nothing else is; otherwise only the contexts that grant `permission`
     outright or may grant it by a condition are kept (none if there are none).
     """
+    if not has_context_column(queryset.model):
+        # Without a column, the lookup is not narrowed: the object check
+        # decides that one object in its contexts (contexts_for).
+        return queryset
     scope = policy.list_scope(permission, exclude=(SOME_CONTEXT,))
     if scope.unrestricted or scope.conditional_anywhere:
         return exclude_reserved(queryset)
@@ -760,6 +814,17 @@ def scope_by_context(
     if not contexts:
         return queryset.none()
     return queryset.filter(rbac_context__in=contexts)
+
+
+def has_context_column(model) -> bool:
+    """Whether `model` stores its context in an ``rbac_context`` field (which
+    querysets can filter on); a model with only ``rbac_contexts`` (e.g. from
+    relations) is scoped per object."""
+    try:
+        model._meta.get_field("rbac_context")
+    except FieldDoesNotExist:
+        return False
+    return True
 
 
 def stored_in_reserved_context(obj) -> bool:

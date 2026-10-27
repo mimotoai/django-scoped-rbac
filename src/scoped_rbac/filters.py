@@ -51,9 +51,21 @@ class RbacFilter(BaseFilterBackend):
                 permission,
                 one_object=self.is_detail_request(request, view),
                 request=request,
+                contexts_for=self.contexts_for(view),
             )
         except ConditionalListTooLarge as exc:
             raise AccessAPIError(exc) from exc
+
+    @staticmethod
+    def contexts_for(view):
+        """The ``contexts_for`` of `view`'s first ``IsAuthorized`` (or
+        subclass), for a model without an ``rbac_context`` column, whose list
+        is filtered per object; ``None`` (``access.object_contexts``)
+        without one."""
+        leaves = getattr(view, "_rbac_permissions", None)
+        for leaf in leaves() if leaves is not None else ():
+            return leaf.contexts_for
+        return None
 
     @staticmethod
     def is_detail_request(request, view):

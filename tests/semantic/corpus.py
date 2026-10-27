@@ -1852,5 +1852,52 @@ for label, raw in (
         )
 
 
+# Reads of the multi-context resource, which has no rbac_context column: lists
+# and detail lookups are scoped per object (any one of its contexts suffices),
+# the conditional-list cap applying to lists. Never a 500.
+def _multi_rows(*grants):
+    def setup(user):
+        names = world()(user)
+        for context, definition in grants:
+            grant(user, definition, context)
+        from ..models import ExampleWithMultipleContexts
+
+        for key, (one, two) in {
+            "multi_ab": ("A", "B"),
+            "multi_cd": ("C", "D"),
+            "multi_a0": ("A", ""),
+        }.items():
+            names[key] = ExampleWithMultipleContexts.objects.create(
+                context_1=one, context_2=two
+            ).pk
+        return names
+
+    return setup
+
+
+_READ_MULTI = {"http.GET": [_MULTI, f"{_MULTI}/list"]}
+for label, grants in (
+    ("in-a", [("A", _READ_MULTI)]),
+    ("in-b", [("B", _READ_MULTI)]),
+    ("anywhere", [("*", _READ_MULTI)]),
+    ("none", []),
+):
+    case(f"multi-list-{label}", _multi_rows(*grants), "GET", MULTIS)
+    for row in ("multi_ab", "multi_cd"):
+        case(
+            f"multi-get-{row}-{label}",
+            _multi_rows(*grants),
+            "GET",
+            MULTIS + "{" + row + "}/",
+        )
+case(
+    "multi-list-over-limit",
+    _multi_rows(("A", _READ_MULTI)),
+    "GET",
+    MULTIS,
+    settings={"CONDITIONAL_LIST_MAX_ROWS": 2},
+)
+
+
 CASES_BY_ID = {c.id: c for c in CASES}
 assert len(CASES_BY_ID) == len(CASES), "case ids must be unique"

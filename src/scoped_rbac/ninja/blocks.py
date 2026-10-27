@@ -544,7 +544,13 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
     )
 
 
-def authorized_list(request, queryset: QuerySet, iri: str) -> QuerySet:
+def authorized_list(
+    request,
+    queryset: QuerySet,
+    iri: str,
+    *,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
+) -> QuerySet:
     """`queryset` filtered to what the request's user may list (the
     ``"<iri>/list"`` permission, per object), after the request-level check
     (403 without the permission anywhere): :func:`access.authorized_list`.
@@ -553,7 +559,10 @@ def authorized_list(request, queryset: QuerySet, iri: str) -> QuerySet:
     DRF."""
     resolve_user(request)
     return access.authorized_list(
-        request, queryset, _permission(request, f"{iri}/list")
+        request,
+        queryset,
+        _permission(request, f"{iri}/list"),
+        contexts_for=contexts_for,
     )
 
 
@@ -561,7 +570,10 @@ _LIST_ROWS_ATTR = "_scoped_rbac_list_rows"
 
 
 def list_check(
-    iri: str, queryset: QuerySet | Callable[..., QuerySet]
+    iri: str,
+    queryset: QuerySet | Callable[..., QuerySet],
+    *,
+    contexts_for: Callable[[models.Model], Sequence[str]] | None = None,
 ) -> dict[str, Callable[..., None]]:
     """
     The hooks of a list operation of resource type `iri`, as the keyword
@@ -614,7 +626,11 @@ def list_check(
 
     def after_throttles(request, **path_params) -> None:
         rows = queryset(request, **path_params) if callable(queryset) else queryset
-        setattr(request, _LIST_ROWS_ATTR, authorized_list(request, rows.all(), iri))
+        setattr(
+            request,
+            _LIST_ROWS_ATTR,
+            authorized_list(request, rows.all(), iri, contexts_for=contexts_for),
+        )
 
     return {"before": before, "after_throttles": after_throttles}
 

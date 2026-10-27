@@ -340,7 +340,9 @@ def crud_router(
         # In DRF's order: the request-level check before the throttles, the
         # per-object filter (and its conditional-list limit) after them and
         # before the page parameters.
-        **list_check(iri, lambda request, **path_params: rows()),
+        **list_check(
+            iri, lambda request, **path_params: rows(), contexts_for=contexts_for
+        ),
         **conditional,
     )
     def list_items(request):
