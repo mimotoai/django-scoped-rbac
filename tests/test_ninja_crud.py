@@ -1287,3 +1287,32 @@ def test_a_crud_write_evaluates_its_body_condition_once(user, monkeypatch, metho
 
     assert exchange.status in (200, 201), exchange
     assert len(_BODY_EVALUATIONS) == 1
+
+
+@pytest.mark.parametrize("front_end", ["drf", "ninja"])
+@pytest.mark.parametrize("csrf", [True, False])
+@pytest.mark.django_db
+def test_an_inactive_session_user_is_anonymous(user, settings, front_end, csrf):
+    # With AllowAllUsersModelBackend the session keeps an inactive user: DRF's
+    # SessionAuthentication treats it as anonymous, and so does ninja (no
+    # grants, no CSRF exemption): never authorized.
+    settings.AUTHENTICATION_BACKENDS = [
+        "django.contrib.auth.backends.AllowAllUsersModelBackend"
+    ]
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    user.is_active = False
+    user.save()
+    session = Client(enforce_csrf_checks=csrf)
+    session.force_login(user)
+
+    exchange = call(
+        front_end,
+        None,
+        "POST",
+        "example/example-access-controlled-models/",
+        json={"name": "x", "rbac_context": "A"},
+        client=session,
+    )
+
+    assert exchange.status == 401, exchange
+    assert not ExampleAccessControlledModel.objects.filter(name="x").exists()

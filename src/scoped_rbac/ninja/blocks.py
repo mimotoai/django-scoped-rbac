@@ -84,7 +84,8 @@ def resolve_user(request) -> None:
       (an ``AbstractBaseUser``);
     - else Django's (the authentication middleware's) ``request.user`` stays:
       the session's user (the anonymous user when the request has none, as
-      without the middleware). Then, as DRF's ``SessionAuthentication`` does, a
+      without the middleware, or when the user is inactive, as DRF's
+      ``SessionAuthentication`` has it). Then, as DRF's ``SessionAuthentication`` does, a
       request with an unsafe method by an authenticated (active) user must pass
       Django's CSRF check, else ``AccessDenied`` (403, ``"CSRF Failed: <reason>"``):
       ninja's views are CSRF-exempt, and a cookie alone must not authorize a
@@ -107,8 +108,12 @@ def resolve_user(request) -> None:
         if isinstance(auth, AbstractBaseUser):
             request.user = auth
         else:
-            if getattr(request, "user", None) is None:
-                # No authentication middleware: the anonymous user.
+            user = getattr(request, "user", None)
+            if user is None or (user.is_authenticated and not user.is_active):
+                # No authentication middleware: the anonymous user. An inactive
+                # session user (e.g. AllowAllUsersModelBackend) is anonymous
+                # too, as DRF's SessionAuthentication has it: no grants, and
+                # no exemption from the CSRF check.
                 request.user = AnonymousUser()
             _enforce_session_csrf(request)
             return
