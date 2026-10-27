@@ -4,6 +4,7 @@ signals, many-to-many fields, cached properties and multiple context fields.
 
 import pytest
 from django.db.models.signals import post_save
+from rest_framework.test import APIClient
 
 from .helpers import (
     CACHED,
@@ -426,3 +427,17 @@ def test_create_is_checked_in_the_contexts_it_ends_up_in(
 
     assert response.status_code == status, response.content
     assert ExampleTaggedContextsModel.objects.exists() is (status == 201)
+
+
+@pytest.mark.django_db
+def test_an_object_without_contexts_is_denied_to_a_none_user():
+    # With UNAUTHENTICATED_USER = None the anonymous request's user is None:
+    # an object without contexts is denied, not an AttributeError (a 500).
+    from types import SimpleNamespace
+
+    from scoped_rbac.permissions import IsAuthorized
+
+    request = SimpleNamespace(user=None, method="GET")
+    view = SimpleNamespace(resource_type_iri_for=lambda request: TAGGED)
+
+    assert IsAuthorized().has_object_permission(request, view, tagged()) is False

@@ -10,8 +10,16 @@ import logging
 from collections.abc import Mapping
 
 from rest_framework import permissions
+from rest_framework.exceptions import (
+    APIException,
+    NotAuthenticated,
+    NotFound,
+    PermissionDenied,
+    ValidationError,
+)
+from rest_framework.request import Request
 
-from . import access, policy
+from . import access, policy, problems
 from .access import (  # noqa: F401  (re-exported)
     ALLOWED,
     NOT_ALLOWED,
@@ -22,6 +30,38 @@ from .access import (  # noqa: F401  (re-exported)
 from .rbac_contexts import SOME_CONTEXT
 
 logger = logging.getLogger("scoped_rbac")
+
+
+class AccessAPIError(APIException):
+    """An :class:`~scoped_rbac.access.AccessError` as a DRF exception: its status
+    (:func:`scoped_rbac.problems.from_access_error`), code and message, which the
+    DRF exception handler answers as the ninja front end does (also with
+    uniform errors off: ``{"detail": ...}``)."""
+
+    def __init__(self, exc: access.AccessError):
+        self.status_code, _ = problems.from_access_error(exc)
+        super().__init__(exc.message, code=exc.code)
+
+
+def drf_error(exc, request=None):
+    """The DRF exception equivalent to the access core's `exc`, same code: as
+    the ninja front end answers it. An ``AccessDenied`` of an unauthenticated
+    `request` (a DRF ``Request``) is ``NotAuthenticated``, as DRF's
+    ``permission_denied`` decides it."""
+    if isinstance(exc, (access.ReservedContext, access.PrimaryKeyChanged)):
+        return ValidationError(exc.message, code=exc.code)
+    if isinstance(exc, access.ObjectNotFound):
+        return NotFound(exc.message, code=exc.code)
+    if isinstance(exc, access.AccessDenied):
+        if (
+            isinstance(request, Request)
+            and request.authenticators
+            and not request.successful_authenticator
+        ):
+            return NotAuthenticated()
+        return PermissionDenied(exc.message, code=exc.code)
+    return AccessAPIError(exc)
+
 
 # View classes already reported as lacking ``resource_type_iri_for``; each is logged
 # once. Tests clear it between cases.
@@ -78,8 +118,13 @@ class IsAuthorized(permissions.BasePermission):
         contexts = self.contexts_for(obj)
         if not contexts:
             # An object with no contexts is granted by no role; only superusers
-            # (whose policy_for allows everything) may act on it.
-            return bool(request.user.is_superuser)
+            # may act on it (access.may_act_on: a None user is anonymous).
+            return access.may_act_on(
+                request,
+                policy.Permission(http_action_iri_for(request), obj.resource_type.iri),
+                obj,
+                [],
+            )
         return any(
             self.has_context_permission(request, view, obj, context)
             for context in contexts
@@ -140,6 +185,10 @@ class IsAuthorized(permissions.BasePermission):
             )
         except access.AccessDenied:
             return False
+        except access.AccessError as exc:
+            # E.g. a body naming a reserved context (400): a DRF exception, so
+            # that DRF answers it with or without scoped-rbac's handler.
+            raise drf_error(exc, request) from exc
         return True
 
     @staticmethod

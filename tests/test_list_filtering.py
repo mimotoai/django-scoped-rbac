@@ -732,3 +732,59 @@ def test_role_and_role_assignment_to_cel():
     assert role.to_cel() == {"rbac_context": "A", "definition": {"http.GET": ["x"]}}
     assignment = RoleAssignment(rbac_context="B", user_id=5, role_id=3)
     assert assignment.to_cel() == {"rbac_context": "B", "user_id": 5, "role_id": 3}
+
+
+@pytest.mark.parametrize(
+    "permission_classes, one_object",
+    [
+        ([IsAuthorized], True),
+        ([IsAuthenticated & IsAuthorized], True),
+        ([IsAuthorized & IsAuthenticated], True),
+        ([(IsAuthorized & AllowAll) | (IsAuthenticated & IsAuthorized)], True),
+        ([IsAuthenticated, IsAuthorized], True),
+        # Another operand may allow the object without its condition: per object.
+        ([IsAuthorized | AllowAll], False),
+    ],
+    ids=["plain", "and", "and-first", "or-of-ands", "list", "or"],
+)
+@pytest.mark.django_db
+def test_a_detail_lookup_is_scoped_by_context_when_is_authorized_decides(
+    user, permission_classes, one_object, monkeypatch
+):
+    # Wherever IsAuthorized's object check must pass (through & and both sides
+    # of |), the lookup takes the context-only scope: no condition is evaluated
+    # per row, and the conditional-list limit cannot answer a detail GET.
+    from scoped_rbac import access, conf
+
+    sources = conf.scoped_rbac_settings().sources
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([*sources, {"CONDITIONAL_LIST_MAX_ROWS": 1}]),
+    )
+    ok = ExampleAccessControlledModel.objects.create(name="ok", rbac_context="c")
+    ExampleAccessControlledModel.objects.create(name="other", rbac_context="c")
+    grant(user, {"http.GET": {EXAMPLE: ONLY_OK, EXAMPLE_LIST: ONLY_OK}}, "c")
+    # An outright grant elsewhere passes the detail request-level check.
+    grant(user, {"http.GET": [EXAMPLE]}, "d")
+    calls = []
+    filter_authorized = access.filter_authorized
+
+    def counting(*args, **kwargs):
+        calls.append(args)
+        return filter_authorized(*args, **kwargs)
+
+    monkeypatch.setattr(access, "filter_authorized", counting)
+    view = with_permissions(NamedModelViewSet, *permission_classes).as_view(
+        {"get": "retrieve"}
+    )
+    request = APIRequestFactory().get("/")
+    force_authenticate(request, user)
+
+    response = view(request, pk=str(ok.pk)).render()
+
+    if one_object:
+        assert response.status_code == 200, response.content
+        assert calls == []
+    else:
+        assert calls, "filtered per object"

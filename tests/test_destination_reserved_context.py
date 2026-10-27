@@ -34,6 +34,7 @@ from .helpers import (
     with_permissions,
 )
 from .models import (
+    ExampleAccessControlledModel,
     ExampleBothContextsModel,
     ExampleContextTag,
     ExampleDerivedContextModel,
@@ -368,3 +369,27 @@ def test_create_whose_signal_persists_reserved_context_is_rejected(
 
     assert_reserved_context_rejected(response)
     assert not ExampleDerivedContextModel.objects.exists()
+
+
+@pytest.mark.parametrize("handler", ["scoped_rbac", "drf"])
+@pytest.mark.django_db
+def test_a_body_naming_a_reserved_context_is_a_400_with_any_handler(
+    user, settings, handler
+):
+    # IsAuthorized raises the request-level ReservedContext as a DRF exception:
+    # a 400, also without scoped-rbac's exception handler (not a 500).
+    if handler == "drf":
+        settings.REST_FRAMEWORK = {
+            **settings.REST_FRAMEWORK,
+            "EXCEPTION_HANDLER": "rest_framework.views.exception_handler",
+        }
+    grant(user, {"http.POST": [ExampleAccessControlledModel.resource_type.iri]}, "")
+
+    response = client_for(user).post(
+        "/api/example-access-controlled-models/",
+        {"name": "x", "rbac_context": "__SOME_CONTEXT__"},
+        format="json",
+    )
+
+    assert response.status_code == 400, response.content
+    assert "reserved" in response.content.decode().lower()

@@ -47,7 +47,7 @@ from scrudful.rest_framework import (
 from scrudful.rest_framework import exception_handler as scrudful_exception_handler
 
 from . import access, bodies, problems, semantic
-from .filters import AccessAPIError, RbacFilter
+from .filters import AccessAPIError, RbacFilter  # noqa: F401  (re-exported)
 from .models import (
     Role,
     RoleAssignment,
@@ -55,7 +55,7 @@ from .models import (
     model_etag,
     model_modified_at,
 )
-from .permissions import IsAuthorized, policy_for
+from .permissions import IsAuthorized, drf_error, policy_for
 from .policy import ANY
 from .serializers import (
     SCOPED_RBAC_INVALID,
@@ -125,6 +125,23 @@ def _leaf_permissions(permission):
     for operand in operands:
         if operand is not None:
             yield from _leaf_permissions(operand)
+
+
+def _requires_is_authorized(permission) -> bool:
+    """
+    Whether `permission`'s object check passes only if an `IsAuthorized` (or
+    subclass) in it passes: the permission itself, either operand of DRF's
+    `&`, or both operands of `|`. Not under `~`, nor when another operand of
+    `|` could allow the object alone (its condition then undecided).
+    """
+    if isinstance(permission, IsAuthorized):
+        return True
+    op1, op2 = getattr(permission, "op1", None), getattr(permission, "op2", None)
+    if isinstance(permission, AND):
+        return _requires_is_authorized(op1) or _requires_is_authorized(op2)
+    if isinstance(permission, OR):
+        return _requires_is_authorized(op1) and _requires_is_authorized(op2)
+    return False
 
 
 class RbacJSONParser(JSONParser):
@@ -373,24 +390,7 @@ def _render_as_json(request, view):
     request.accepted_media_type = renderer.media_type
 
 
-def _drf_error(exc, request=None):
-    """The DRF exception equivalent to the access core's `exc`, same code: as
-    the ninja front end answers it. An ``AccessDenied`` of an unauthenticated
-    `request` (a DRF ``Request``) is ``NotAuthenticated``, as DRF's
-    ``permission_denied`` decides it."""
-    if isinstance(exc, (access.ReservedContext, access.PrimaryKeyChanged)):
-        return ValidationError(exc.message, code=exc.code)
-    if isinstance(exc, access.ObjectNotFound):
-        return NotFound(exc.message, code=exc.code)
-    if isinstance(exc, access.AccessDenied):
-        if (
-            isinstance(request, Request)
-            and request.authenticators
-            and not request.successful_authenticator
-        ):
-            return NotAuthenticated()
-        return PermissionDenied(exc.message, code=exc.code)
-    return AccessAPIError(exc)
+_drf_error = drf_error
 
 
 class SemanticHTTPHeaders:
@@ -547,13 +547,15 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         (``{"detail": "Not found."}``): a missing object, one filtered out of the
         queryset and one hidden by `check_object_permissions` cannot be told apart.
 
-        While it runs, if a top-level entry of `get_permissions()` is an
-        `IsAuthorized` (whose object check then decides the object's condition), the
-        view is marked as looking up one object, so that `RbacFilter` narrows the
-        queryset by context only. Otherwise (e.g. ``AllowAny``, or ``IsAuthorized``
-        only inside a composition such as ``IsAuthorized | X``), and anywhere else,
-        including a detail action or a list whose URL has a keyword named like the
-        lookup, `RbacFilter` filters per object. An override must call
+        While it runs, if an entry of `get_permissions()` passes only when an
+        `IsAuthorized` in it passes (an `IsAuthorized`, either operand of ``&``,
+        both operands of ``|``), whose object check then decides the object's
+        condition, the view is marked as looking up one object, so that
+        `RbacFilter` narrows the queryset by context only: no condition is
+        evaluated per row. Otherwise (e.g. ``AllowAny``, ``IsAuthorized | X``
+        whose ``X`` may allow the object alone, or ``~IsAuthorized``), and
+        anywhere else, including a detail action or a list whose URL has a
+        keyword named like the lookup, `RbacFilter` filters per object. An override must call
         ``super().get_object()``; otherwise the lookup is filtered per object, which
         is slower but correct.
 
@@ -563,8 +565,7 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         """
         previous = getattr(self, "_rbac_one_object", False)
         self._rbac_one_object = any(
-            isinstance(permission, IsAuthorized)
-            for permission in self.get_permissions()
+            _requires_is_authorized(permission) for permission in self.get_permissions()
         )
         try:
             return super().get_object()

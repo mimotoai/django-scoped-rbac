@@ -6,24 +6,15 @@ except ImportError as exc:
         "pip install 'django-scoped-rbac[drf]'"
     ) from exc
 
-from rest_framework.exceptions import APIException
 from rest_framework.filters import BaseFilterBackend
 
-from . import problems
-from .access import AccessError, ConditionalListTooLarge, scope_queryset
-from .permissions import http_action_iri_for, policy_for
+from .access import ConditionalListTooLarge, scope_queryset
+from .permissions import (  # noqa: F401  (AccessAPIError re-exported)
+    AccessAPIError,
+    http_action_iri_for,
+    policy_for,
+)
 from .policy import Permission
-
-
-class AccessAPIError(APIException):
-    """An :class:`~scoped_rbac.access.AccessError` as a DRF exception: its status
-    (:func:`scoped_rbac.problems.from_access_error`), code and message, which the
-    DRF exception handler answers as the ninja front end does (also with
-    uniform errors off: ``{"detail": ...}``)."""
-
-    def __init__(self, exc: AccessError):
-        self.status_code, _ = problems.from_access_error(exc)
-        super().__init__(exc.message, code=exc.code)
 
 
 class RbacFilter(BaseFilterBackend):
