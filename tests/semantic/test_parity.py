@@ -352,6 +352,11 @@ LISTED_CONTEXT_STATUSES = {
     "aliased-put": 200,
     "aliased-post": 201,
     **{
+        f"suffix-{label}{who}": 404
+        for label in ("list-json", "root", "root-json")
+        for who in ("", "-anonymous")
+    },
+    **{
         f"{prefix}not-allowed-{m}": status
         for prefix, status in (("", 405), ("throttled-", 429))
         for m in ("patch", "put", "delete", "post")
@@ -396,6 +401,28 @@ def test_a_custom_contexts_for_lists_what_the_detail_shows(
             CASES_BY_ID[f"folder-list-{label}"], front_end, user, clock, monkeypatch
         )
         assert json.loads(exchange.body)["count"] == listed, (front_end, exchange)
+
+
+@pytest.mark.parametrize("suffix", [".json", ".api"])
+@pytest.mark.parametrize("route", ["roles", "role-assignments"])
+@pytest.mark.django_db
+def test_no_format_suffix_on_scoped_rbac_items(user, route, suffix):
+    # DRF answers 404 at once; ninja redirects to the slash-ended URL
+    # (APPEND_SLASH), whose primary key is then not one: 404 too.
+    grant(user, {"http.GET": [ROLE, RA]}, "A")
+    role = make_role({}, "A")
+    pk = (
+        role.pk
+        if route == "roles"
+        else models.RoleAssignment.objects.create(
+            user=user, role=role, rbac_context="A"
+        ).pk
+    )
+    client = Client()
+    client.force_login(user)
+    for mount in MOUNTS.values():
+        response = client.get(f"{mount}scoped-rbac/{route}/{pk}{suffix}", follow=True)
+        assert response.status_code == 404, (mount, response.content[:200])
 
 
 MULTI_CASES = [c for c in CASES if c.id.startswith("multi-")]

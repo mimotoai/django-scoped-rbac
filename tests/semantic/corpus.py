@@ -2028,5 +2028,16 @@ for method, path in (
             throttle_wait=2 if throttled else None,
         )
 
+# scoped-rbac's own DRF routes have no format suffixes and no API root, as
+# ninja has none: 404 on both (an item's suffix: test_parity's
+# test_no_format_suffix_on_scoped_rbac_items, through ninja's APPEND_SLASH).
+for label, path in (
+    ("list-json", "scoped-rbac/roles.json"),
+    ("root", "scoped-rbac/"),
+    ("root-json", "scoped-rbac/.json"),
+):
+    case(f"suffix-{label}", world(A=EDIT), "GET", path)
+    case(f"suffix-{label}-anonymous", world(), "GET", path, who="anonymous")
+
 CASES_BY_ID = {c.id: c for c in CASES}
 assert len(CASES_BY_ID) == len(CASES), "case ids must be unique"

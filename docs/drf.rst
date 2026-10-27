@@ -286,8 +286,8 @@ JSON-only responses
 request asks for, as the ninja front end: ``renderer_classes`` is ``[JSONRenderer]``
 and ``content_negotiation_class`` is ``scoped_rbac.rest.JSONOnlyNegotiation``, which
 ignores ``Accept`` and ``?format=``, never answers 406 and picks the view's first JSON
-renderer (a format-suffix URL such as ``roles/1.json`` still selects as DRF does, a
-suffix no renderer has being a 404). DRF's browsable API is
+renderer (on a project router with format suffixes, ``things/1.json`` still selects
+as DRF does, a suffix no renderer has being a 404; ``scoped_rbac.urls`` has none). DRF's browsable API is
 therefore off on these views. URLs in responses (``url``, ``role``, ``Location``,
 ``href``) are reversed without the ``?format=`` DRF would copy from the request. To
 bring the browsable API back on a viewset (it then answers ``text/html`` where ninja
@@ -383,6 +383,8 @@ it then evaluates a condition per candidate and can answer the 400
 Not in the contract
 ===================
 
-Format-suffix URLs (``roles/1.json``) are DRF's, and out of the Semantic HTTP
-contract. A site-wide problem+json 404/500 is not installed: see :ref:`Semantic HTTP`
+Format-suffix URLs (``things/1.json``) of a project's own DRF router are DRF's, and
+out of the Semantic HTTP contract. ``scoped_rbac.urls`` registers no format-suffix
+routes and no API root (both are a 404, as on ninja); ``OpenRouter`` keeps
+``DefaultRouter``'s (with an open root) for projects' routers. A site-wide problem+json 404/500 is not installed: see :ref:`Semantic HTTP`
 for ``handler404`` / ``handler500`` limited to your API prefix.

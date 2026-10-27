@@ -89,10 +89,13 @@ def test_api_root_view_opts_out(client):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("authenticated", [False, True])
-def test_library_api_root_is_open(authenticated, user, client, caplog):
+def test_library_has_no_api_root(authenticated, user, client, caplog):
+    # scoped-rbac's own router has no API root (as its ninja API has none): a
+    # 404 for everyone, without an error logged. OpenRouter keeps an open root
+    # for projects' routers (test_api_root_view_opts_out).
     if authenticated:
         client.force_login(user)
     with caplog.at_level(logging.ERROR, logger="scoped_rbac"):
         response = client.get("/api/scoped-rbac/")
-    assert response.status_code == 200
+    assert response.status_code == 404
     assert [r for r in caplog.records if r.name == "scoped_rbac"] == []

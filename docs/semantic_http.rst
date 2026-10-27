@@ -285,10 +285,12 @@ Known differences
 * **scrudful's ninja adapter writes some bodies itself.** The ninja OPTIONS bodies and
   the 412, 428 and 400 precondition bodies have the same JSON as DRF's but other
   whitespace, and so another ``Content-Length``, until scrudful is patched.
-* **Format-suffix URLs** (``roles/1.json``) are DRF's, and out of the contract; ninja
-  does not serve them. A suffix no renderer has (``roles/1.api``) is a 404 on DRF.
-  This reaches a primary key with a dot too, which DRF reads as a format suffix:
-  ``OPTIONS roles/1.0/`` is a 404 on DRF and a 200 on ninja (whose OPTIONS loads no
+* **Format-suffix URLs** of a project's DRF router (``things/1.json``) are DRF's,
+  and out of the contract; ninja does not serve them. A suffix no renderer has
+  (``things/1.api``) is a 404 on DRF. scoped-rbac's own routes have none (and no
+  API root): a 404 on both front ends (on ninja after ``APPEND_SLASH``'s
+  redirect). DRF's lookup refuses a primary key with a dot: ``OPTIONS
+  things/1.0/`` is a 404 on DRF and a 200 on ninja (whose OPTIONS loads no
   object); its other methods are a 404 on both.
 * **Adopters' own DRF ``ValidationError`` messages** are replaced by the canonical
   wording of their code, unless raised with the code ``scoped_rbac_invalid``, which

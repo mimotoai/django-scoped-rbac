@@ -26,7 +26,11 @@ class OpenRouter(DefaultRouter):
     APIRootView = OpenAPIRootView
 
 
+# No format suffix routes (".json") and no API root: scoped-rbac's resources
+# are served as JSON at their own URLs only, as the ninja front end serves them.
 router = OpenRouter()
+router.include_format_suffixes = False
+router.include_root_view = False
 router.register(r"role-assignments", rest.RoleAssignmentViewSet)
 router.register(r"roles", rest.RoleViewSet)
 
