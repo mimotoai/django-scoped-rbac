@@ -295,9 +295,14 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   or as keeping the object's context (DRF, ``crud_router``), a PATCH writing
   none has no destination check, a PATCH writing contexts is checked in them.
   A list, as adopters' serializer ``contexts_from`` returned before, is the
-  contexts written. A serializer's ``contexts_from`` gets ``{}`` for a JSON
-  string, number or null body, as in ninja (a list body is still passed as it
-  is, for bulk creates).
+  contexts written. A ``contexts_from`` gets ``{}`` for a JSON string, number
+  or null body and a list body as it is (a bulk create), on both front ends
+  (ninja passed ``{}`` for a list); ``access.contexts_of_each(item_contexts)``
+  builds one that takes a list (the union of its objects' contexts, a
+  non-object item writing none). A ``contexts_from`` that raises on a body shape
+  it does not expect (``AttributeError``, ``TypeError``, ``KeyError``,
+  ``ValueError``) refuses the request (403, logged) on both front ends instead
+  of a 500 (``access.call_contexts_from``).
 
 * The default contexts of a PUT's or POST's request-level check
   (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and

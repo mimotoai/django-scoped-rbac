@@ -422,6 +422,9 @@ destination. An empty list is refused.
 
 .. code-block:: python
 
+   from scoped_rbac import access
+
+   @access.contexts_of_each  # a list body: the union of its objects'
    def contexts_from(body):
        if "rbac_context" not in body and "rbac_contexts" not in body:
            return None  # the body writes no context

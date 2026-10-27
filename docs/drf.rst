@@ -89,7 +89,7 @@ Worked example: ``Project``
 
    # api.py
    from rest_framework import serializers
-   from scoped_rbac import semantic
+   from scoped_rbac import access, semantic
    from scoped_rbac.rest import AccessControlledModelViewSet
    from scoped_rbac.serializers import DetailIRIField
 
@@ -127,10 +127,9 @@ Worked example: ``Project``
            model = Project
            fields = ["url", "rbac_context", "name"]
 
-       @classmethod
-       def contexts_from(cls, content):
-           """The contexts a body writes to (default: its ``rbac_context``)."""
-           return [content.get("rbac_context", "")]
+       # The contexts a body writes, or None (default: its rbac_context). A
+       # list body (a bulk create) writes those of its objects.
+       contexts_from = staticmethod(access.contexts_of_each(access.body_contexts))
 
 
    def etag(project):
@@ -175,14 +174,19 @@ Validators
    ``(view, request, **kwargs)`` form, which runs before authorization.
 
 ``contexts_from``
-   A classmethod of the serializer class, taking the request body: the contexts
+   A classmethod (or staticmethod) of the serializer class, taking the request
+   body: the contexts
    written, for the request-level check of POST and PUT (any one allowed
    suffices), or ``None`` when the body writes none (a POST is then checked in
    ``""``, a PUT keeps the object's context): name a writable multi-context
    field's contexts here, only those the body writes (the viewset's post-save
    check then sees where the object lands). The body is a mapping (``{}`` for a
    JSON string, number or null), or a list for a list body (a bulk create),
-   which it must then handle. Without it, ``access.body_contexts``: the column
+   which it must then handle: ``access.contexts_of_each(item_contexts)`` builds
+   one that does (a list writes the union of its objects' contexts; a
+   non-object item writes none). One that raises on a body shape it does not
+   expect (``AttributeError``, ``TypeError``, ``KeyError``, ``ValueError``)
+   refuses the request (403) on both front ends, rather than a 500. Without it, ``access.body_contexts``: the column
    the body writes, its ``rbac_context`` (``None`` when absent; a repeated (list)
    ``rbac_context`` needs each of its values), not its ``rbac_contexts``. The object is then checked
    where it lands, after the save (``check_post_save_permissions``, after a
