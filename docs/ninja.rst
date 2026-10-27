@@ -205,8 +205,11 @@ check, lookup scoped by context, object check: 403 or 404 as in DRF);
 ``authorize_write(request, iri, contexts, resource)`` authorizes a body's contexts;
 ``save_checked(request, iri, instance=..., save=...)`` saves in a transaction and
 re-checks the saved object (reserved context, primary key change, a move to a
-forbidden context), rolling back on failure. Handlers must be ``def``, not
-``async def``.
+forbidden context), rolling back on failure. Its ``save`` returns, for an
+update, the saved instance or ``None`` (``save=obj.save``: the instance); for a
+create, the created instance (or instances), which is all it can check: any
+other result, ``None`` included, is rolled back with a ``TypeError``. Handlers
+must be ``def``, not ``async def``.
 
 The body a PUT's ``rbac_load`` (and ``authorize_write`` given
 ``request_content(request)``) authorizes is the body the operation's parameters

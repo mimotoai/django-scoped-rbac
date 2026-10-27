@@ -241,8 +241,8 @@ def created_items(result):
         return [result]
     try:
         return list(result)
-    except TypeError:  # neither a model nor iterable: nothing to check
-        return []
+    except TypeError:  # neither a model nor iterable: itself
+        return [result]
 
 
 def is_saved_instance(instance):
@@ -1000,21 +1000,33 @@ class SaveCheck:
         check_not_reserved(self.written_contexts(instance))
 
     def create(self, save: Callable[[], Any], *, db: str) -> Any:
+        """
+        Run `save`, which must return what it created: the saved instance, or
+        an iterable of them (``many=True``). Anything else (``None``, e.g.
+        ``save=obj.save``, or an item that is not a saved instance) cannot be
+        checked: the save is rolled back and ``TypeError`` raised.
+        """
         with transaction.atomic(using=db):
             result = save()
-            for instance in created_items(result):
-                if is_saved_instance(instance):
-                    persisted = self._persisted(instance, db)
-                    # The same order as an update's: a reserved context (400)
-                    # first, then the post-save permission check (403).
-                    self._check_reserved(persisted)
-                    if has_contexts(persisted):
-                        # As an update's: the object as saved, in any one of
-                        # the contexts it ends up in (contexts_for), and in its
-                        # rbac_context column (written by the create, as by an
-                        # update that moves it), which objects are listed by.
-                        column = getattr(persisted, "rbac_context", None)
-                        self.recheck(persisted, column)
+            created = created_items(result)
+            if not all(is_saved_instance(instance) for instance in created):
+                raise TypeError(
+                    "A create's save must return the created instance (or, for "
+                    f"many, the created instances), not {result!r}: what it saved "
+                    "cannot be checked (save_checked / SaveCheck.create)."
+                )
+            for instance in created:
+                persisted = self._persisted(instance, db)
+                # The same order as an update's: a reserved context (400)
+                # first, then the post-save permission check (403).
+                self._check_reserved(persisted)
+                if has_contexts(persisted):
+                    # As an update's: the object as saved, in any one of
+                    # the contexts it ends up in (contexts_for), and in its
+                    # rbac_context column (written by the create, as by an
+                    # update that moves it), which objects are listed by.
+                    column = getattr(persisted, "rbac_context", None)
+                    self.recheck(persisted, column)
         return result
 
     def update(

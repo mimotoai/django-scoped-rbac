@@ -86,7 +86,8 @@ def test_update_save_kwargs_into_unauthorized_context_are_forbidden(user):
     assert (target.name, target.rbac_context) == ("x", "A")
 
 
-# A serializer whose create() returns an unsaved instance: nothing to check
+# A serializer whose create() returns an unsaved instance: what it saved (if
+# anything) cannot be checked, so the create fails closed (round 10 ruling 1).
 
 
 class UnsavedCreateSerializer(ExampleNamedModelSerializer):
@@ -99,14 +100,14 @@ class UnsavedCreateViewSet(NamedModelViewSet):
 
 
 @pytest.mark.django_db
-def test_create_returning_an_unsaved_instance_succeeds(user):
+def test_create_returning_an_unsaved_instance_fails_closed(user):
     grant(user, {"http.POST": [EXAMPLE]}, "A")
 
-    response = call_view(
-        UnsavedCreateViewSet, user, "post", {"name": "x", "rbac_context": "A"}
-    )
+    with pytest.raises(TypeError, match="must return the created"):
+        call_view(
+            UnsavedCreateViewSet, user, "post", {"name": "x", "rbac_context": "A"}
+        )
 
-    assert response.status_code == 201, response.content
     assert not ExampleAccessControlledModel.objects.exists()
 
 

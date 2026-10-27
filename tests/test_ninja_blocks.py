@@ -1428,3 +1428,39 @@ def test_a_bare_string_names_one_context(user, contexts, outcome):
         else:
             with pytest.raises(outcome):
                 check()
+
+
+@pytest.mark.parametrize("context", ["B", "__x"])
+@pytest.mark.parametrize(
+    "returns",
+    [
+        lambda obj: None,  # e.g. save=obj.save
+        lambda obj: "saved",
+        lambda obj: [obj, None],
+    ],
+    ids=["none", "not-an-instance", "list-with-none"],
+)
+@pytest.mark.django_db
+def test_a_create_whose_save_returns_no_instance_fails_closed(user, context, returns):
+    # A create's save must return what it created: anything else could not be
+    # checked, so it is rolled back with an error naming the contract (it was
+    # saved unchecked, in a context the user may not write or a reserved one).
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    request = RequestFactory().post("/")
+    request._dont_enforce_csrf_checks = True
+    request.user = user
+    obj = ExampleAccessControlledModel(name="x", rbac_context=context)
+
+    def save():
+        obj.save()
+        return returns(obj)
+
+    with pytest.raises(TypeError, match="must return the created"):
+        save_checked(
+            request,
+            EXAMPLE,
+            instance=None,
+            model=ExampleAccessControlledModel,
+            save=save,
+        )
+    assert not ExampleAccessControlledModel.objects.exists()
