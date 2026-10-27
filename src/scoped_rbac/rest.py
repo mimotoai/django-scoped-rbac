@@ -408,11 +408,8 @@ class SemanticHTTPHeaders:
         return response
 
 
-def _href(view, request, obj):
-    return view.detail_url(obj, request)
-
-
-def _location(view, request, obj):
+def _detail_url(view, request, obj):
+    """An object's ``href`` and ``Location``: its detail URL."""
     return view.detail_url(obj, request)
 
 
@@ -590,6 +587,21 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
                 raise Http404 from None
             raise
 
+    def _permission_leaves(self):
+        """Every permission of `get_permissions()`, those composed with DRF's
+        `&`, `|` and `~` included (:func:`_leaf_permissions`)."""
+        return [
+            leaf
+            for permission in self.get_permissions()
+            for leaf in _leaf_permissions(permission)
+        ]
+
+    def _rbac_permissions(self):
+        """The `IsAuthorized` (or subclass) leaves of `get_permissions()`."""
+        return [
+            leaf for leaf in self._permission_leaves() if isinstance(leaf, IsAuthorized)
+        ]
+
     def is_readable(self, request, obj):
         """
         True if any `IsAuthorized` (or subclass) in `get_permissions()`, including
@@ -598,12 +610,7 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         `get_post_save_permissions`). True if there is no such permission, so that
         a denial by other permissions stays 403.
         """
-        leaves = [
-            leaf
-            for permission in self.get_permissions()
-            for leaf in _leaf_permissions(permission)
-            if isinstance(leaf, IsAuthorized)
-        ]
+        leaves = self._rbac_permissions()
         if not leaves:
             return True
         return any(
@@ -672,8 +679,8 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         """The ``Meta`` that :func:`scrudful_viewset` reads: the defaults (see the
         class docstring), updated with the declared ``Meta``."""
         options = {
-            "href_func": _href,
-            "location_func": _location,
+            "href_func": _detail_url,
+            "location_func": _detail_url,
             "error": problems.problem_entity(),
             "error_body_func": problems.conditional_problem,
             "list_error": problems.problem_entity(),
@@ -786,10 +793,11 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         `ImproperlyConfigured` before saving. Subclasses overriding this **MUST**
         call `super()`, passing any extra save arguments as `save_kwargs`. Requires
         a transactional database backend, and `router.db_for_write` must not depend
-        on mutable instance fields such as `rbac_context` (#42). Relation-based `rbac_contexts` must query
-        `self._state.db` (e.g. `self.tags.using(self._state.db)`), not the read
-        router. The pre-save `get_object()` check runs outside the transaction, so
-        a concurrent change before the save can be overwritten (#43).
+        on mutable instance fields such as `rbac_context` (#42). Relation-based
+        `rbac_contexts` must query `self._state.db` (e.g.
+        `self.tags.using(self._state.db)`), not the read router. The pre-save
+        `get_object()` check runs outside the transaction, so a concurrent change
+        before the save can be overwritten (#43).
         """
         instance = serializer.instance
         if not isinstance(instance, models.Model):
@@ -839,12 +847,7 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         including those nested in DRF's `&`, `|` and `~`. Other (application)
         permissions are not re-run against the new state.
         """
-        return [
-            leaf
-            for permission in self.get_permissions()
-            for leaf in _leaf_permissions(permission)
-            if isinstance(leaf, IsAuthorized)
-        ]
+        return self._rbac_permissions()
 
     def check_post_save_permissions(self, request, obj, new_rbac_context=None):
         """
@@ -892,11 +895,10 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         any permission (nested ones included) that overrides `IsAuthorized`'s.
         """
         contexts = access.written_contexts(instance)
-        for permission in self.get_permissions():
-            for leaf in _leaf_permissions(permission):
-                leaf_contexts_for = getattr(type(leaf), "contexts_for", None)
-                if leaf_contexts_for not in (None, IsAuthorized.contexts_for):
-                    contexts.extend(leaf.contexts_for(instance))
+        for leaf in self._permission_leaves():
+            leaf_contexts_for = getattr(type(leaf), "contexts_for", None)
+            if leaf_contexts_for not in (None, IsAuthorized.contexts_for):
+                contexts.extend(leaf.contexts_for(instance))
         return contexts
 
     def check_not_reserved_context(self, instance):
