@@ -27,7 +27,7 @@ from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, router
 from django.db.models import QuerySet
@@ -949,6 +949,14 @@ def install_error_handlers(api: NinjaAPI) -> None:
     _wrap_url_patterns(api)
     _mark_throttle_answers(api)
     if not problems.uniform_errors("ninja"):
+        api.add_exception_handler(
+            RequestDataTooBig,
+            lambda request, exc: api.create_response(
+                request,
+                {"detail": problems.REQUEST_TOO_LARGE_DETAIL},
+                status=problems.REQUEST_TOO_LARGE_STATUS,
+            ),
+        )
         api.add_exception_handler(access.AccessError, _native_access_error(api))
         native_401 = api._lookup_exception_handler(ninja_errors.AuthenticationError())
         if native_401 is not None and not getattr(native_401, _AUTH_ATTR, False):
@@ -1007,6 +1015,14 @@ def install_error_handlers(api: NinjaAPI) -> None:
     api.add_exception_handler(ninja_errors.AuthenticationError, authentication_error)
     api.add_exception_handler(ninja_errors.HttpError, http_error)
     api.add_exception_handler(Http404, not_found)
+    api.add_exception_handler(
+        RequestDataTooBig,
+        lambda request, exc: respond(
+            request,
+            problems.REQUEST_TOO_LARGE_STATUS,
+            problems.request_too_large_problem(),
+        ),
+    )
     api.validation_error_from_error_contexts = _with_field_paths(
         api.validation_error_from_error_contexts
     )
@@ -1317,7 +1333,12 @@ def _wrap_view(api, callback, mark):
 
             @functools.wraps(callback)
             async def view(request, *args, **kwargs):
-                response = await callback(request, *args, **kwargs)
+                try:
+                    response = await callback(request, *args, **kwargs)
+                except RequestDataTooBig as exc:
+                    # Read before ninja's handlers run (a check of scrudful's
+                    # or the operation's): answered as they would.
+                    return _with_drf_headers(api, api.on_exception(request, exc))
                 if not isinstance(response, HttpResponseNotAllowed):
                     return _with_drf_headers(api, response)
                 # The CSRF check may load the session (the ORM): not on the loop.
@@ -1327,7 +1348,13 @@ def _wrap_view(api, callback, mark):
 
             @functools.wraps(callback)
             def view(request, *args, **kwargs):
-                return as_drf(request, callback(request, *args, **kwargs))
+                try:
+                    response = callback(request, *args, **kwargs)
+                except RequestDataTooBig as exc:
+                    # Read before ninja's handlers run (a check of scrudful's
+                    # or the operation's): answered as they would.
+                    response = api.on_exception(request, exc)
+                return as_drf(request, response)
 
         setattr(view, _URLS_WRAPPED, True)
     if mark is not None:

@@ -19,7 +19,7 @@ import pytest
 from django.db import transaction
 from django.test import Client
 
-from scoped_rbac import conf, models
+from scoped_rbac import conf, models, problems
 from scoped_rbac.models import Role
 from scoped_rbac.policy import policy_from_json
 
@@ -453,3 +453,53 @@ def test_a_model_without_a_context_column_is_listed_per_object(
         for e in json.loads(exchange.body)["content"]
     }
     assert rows == {("A", "B"), ("A", "")}
+
+
+@pytest.mark.parametrize("uniform", [True, False])
+@pytest.mark.parametrize("method, item", [("POST", False), ("PUT", True)])
+@pytest.mark.django_db
+def test_a_body_over_the_upload_limit_is_a_413_on_both(
+    user, settings, monkeypatch, method, item, uniform
+):
+    # Over DATA_UPLOAD_MAX_MEMORY_SIZE, Django refuses to read the body
+    # (RequestDataTooBig): the same 413 from both front ends, not Django's
+    # HTML 400. With uniform errors off (DRF reads it per request; the ninja
+    # mount was built with them on), DRF's body is {"detail": ...}.
+    settings.DATA_UPLOAD_MAX_MEMORY_SIZE = 100
+    if not uniform:
+        monkeypatch.setattr(
+            conf,
+            "RESOLVED_SETTINGS",
+            conf.Settings(
+                [*conf.scoped_rbac_settings().sources, {"UNIFORM_ERRORS": False}]
+            ),
+        )
+    grant(user, {f"http.{method}": [helpers.EXAMPLE]}, "A")
+    from ..models import ExampleAccessControlledModel
+
+    obj = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    path = "example/example-access-controlled-models/" + (f"{obj.pk}/" if item else "")
+    client = Client(raise_request_exception=False)
+    client.force_login(user)
+    body = json.dumps({"name": "x" * 120, "rbac_context": "A"})
+
+    answers = {
+        mount: client.generic(
+            method,
+            f"{prefix}{path}",
+            body,
+            content_type="application/json",
+            headers={"If-Match": "*"},
+        )
+        for mount, prefix in MOUNTS.items()
+    }
+
+    for mount, response in answers.items():
+        assert response.status_code == 413, (mount, response.content[:200])
+    drf, ninja = answers["drf"], answers["ninja"]
+    if not uniform:
+        assert json.loads(drf.content) == {"detail": problems.REQUEST_TOO_LARGE_DETAIL}
+        return
+    assert json.loads(drf.content) == json.loads(ninja.content)
+    assert drf["Content-Type"] == ninja["Content-Type"] == "application/problem+json"
+    assert json.loads(drf.content)["code"] == "request_too_large"

@@ -106,6 +106,22 @@ def error_problem(
     return problem(status, code=code or "error", detail=detail)
 
 
+#: The answer to a body over ``DATA_UPLOAD_MAX_MEMORY_SIZE`` (Django's
+#: ``RequestDataTooBig``), from both front ends: 413 Content Too Large.
+REQUEST_TOO_LARGE_STATUS = 413
+REQUEST_TOO_LARGE_CODE = "request_too_large"
+REQUEST_TOO_LARGE_DETAIL = "Request body exceeds the configured size limit."
+
+
+def request_too_large_problem() -> dict:
+    """The problem details of a body over ``DATA_UPLOAD_MAX_MEMORY_SIZE``."""
+    return problem(
+        REQUEST_TOO_LARGE_STATUS,
+        code=REQUEST_TOO_LARGE_CODE,
+        detail=REQUEST_TOO_LARGE_DETAIL,
+    )
+
+
 _ACCESS_ERROR_STATUSES = {
     access.AccessDenied: 403,
     access.ObjectNotFound: 404,

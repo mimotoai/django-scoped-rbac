@@ -12,7 +12,7 @@ import io
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from django.db import models, router
 from django.http import Http404
@@ -489,6 +489,16 @@ def _register_generated_schema(cls):
     )
 
 
+class RequestTooLarge(APIException):
+    """Django's ``RequestDataTooBig`` (a body over
+    ``DATA_UPLOAD_MAX_MEMORY_SIZE``) as a DRF exception: 413, as the ninja
+    front end answers it (:func:`problems.request_too_large_problem`)."""
+
+    status_code = problems.REQUEST_TOO_LARGE_STATUS
+    default_code = problems.REQUEST_TOO_LARGE_CODE
+    default_detail = problems.REQUEST_TOO_LARGE_DETAIL
+
+
 class AccessControlledAPIView(SemanticHTTPHeaders):
     """
     This `APIView` interface is required for non-object based views in combination with
@@ -501,6 +511,13 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
     """
 
     filter_backends = [RbacFilter]
+
+    def handle_exception(self, exc):
+        """DRF's, answering a body over ``DATA_UPLOAD_MAX_MEMORY_SIZE`` with a
+        413 (:class:`RequestTooLarge`) rather than Django's HTML 400."""
+        if isinstance(exc, RequestDataTooBig):
+            exc = RequestTooLarge()
+        return super().handle_exception(exc)
 
     def resource_type_iri_for(self, request):
         """

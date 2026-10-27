@@ -85,6 +85,11 @@ The contract
        credentials: 401); scrudful's automatic OPTIONS on ninja ignores the API's
        ``auth`` (bad credentials still get the description), and both apply
        their throttles.
+   * - 413
+     - A body over Django's ``DATA_UPLOAD_MAX_MEMORY_SIZE`` (``RequestDataTooBig``)
+       is a 413 ``request_too_large`` problem ("Request body exceeds the
+       configured size limit."), the same from both front ends
+       (``problems.request_too_large_problem``), not Django's HTML 400.
    * - 405
      - A method the endpoint does not serve is a 405 ``method_not_allowed``
        problem with ``Allow``, after the authentication (and CSRF check) and the
