@@ -688,13 +688,8 @@ def authorize_write(
 
 
 def _written_contexts(contexts_for):
-    def written_contexts(instance):
-        contexts = access.written_contexts(instance)
-        if contexts_for is not None:
-            contexts.extend(contexts_for(instance))
-        return contexts
-
-    return written_contexts
+    extra = () if contexts_for is None else (contexts_for,)
+    return lambda instance: access.written_contexts(instance, extra)
 
 
 #: The request attributes recording, for :func:`rbac_load`, the objects each

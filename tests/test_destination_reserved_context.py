@@ -6,7 +6,7 @@ import pytest
 from django.db.models.signals import post_save
 from rest_framework.permissions import AllowAny
 
-from scoped_rbac import rest
+from scoped_rbac import access, rest
 from scoped_rbac.models import RoleAssignment
 from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
@@ -27,6 +27,7 @@ from .helpers import (
     derived,
     grant,
     make_role,
+    problem_body,
     role_link,
     scrudful_preconditions,
     tagged,
@@ -328,7 +329,16 @@ def test_create_of_model_without_rbac_context_succeeds(superuser):
     assert response.status_code == 201, response.content
 
 
-# The model-level check runs without any RBAC permission class
+# The model-level check runs without any RBAC permission class. The post-save
+# rejection's body is the same problem as the request-level one.
+
+RESERVED_PROBLEM = {
+    "type": "about:blank",
+    "title": "Bad Request",
+    "status": 400,
+    "detail": access.ReservedContext.default_message,
+    "code": "reserved_rbac_context",
+}
 
 
 @pytest.mark.django_db
@@ -342,6 +352,7 @@ def test_reserved_context_is_rejected_without_rbac_permissions(user):
     )
 
     assert_reserved_context_rejected(response)
+    assert problem_body(response) == RESERVED_PROBLEM
     target.refresh_from_db()
     assert target.rbac_context == "A"
 
@@ -368,6 +379,7 @@ def test_create_whose_signal_persists_reserved_context_is_rejected(
     )
 
     assert_reserved_context_rejected(response)
+    assert problem_body(response) == RESERVED_PROBLEM
     assert not ExampleDerivedContextModel.objects.exists()
 
 

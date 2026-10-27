@@ -870,15 +870,20 @@ def exclude_reserved(queryset: QuerySet) -> QuerySet:
     )
 
 
-def written_contexts(instance) -> list[str]:
+def written_contexts(
+    instance,
+    extra_contexts_for: Iterable[Callable[[models.Model], Iterable[str]]] = (),
+) -> list[str]:
     """The rbac contexts `instance` is stored in, whichever it has (annotations
-    included): its ``rbac_context`` and its ``rbac_contexts``. A front end adds
-    those its own permission hooks name (e.g. an overridden ``contexts_for``)."""
+    included): its ``rbac_context`` and its ``rbac_contexts``, plus those each
+    of `extra_contexts_for` gives (a front end's custom ``contexts_for``)."""
     contexts = []
     if hasattr(instance, "rbac_context"):
         value = instance.rbac_context
         contexts.extend(value if isinstance(value, (list, tuple)) else [value])
     contexts.extend(getattr(instance, "rbac_contexts", None) or ())
+    for contexts_for in extra_contexts_for:
+        contexts.extend(contexts_for(instance))
     return contexts
 
 
