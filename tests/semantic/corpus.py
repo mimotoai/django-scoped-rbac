@@ -479,6 +479,33 @@ for depth in (3000, 100000):
                 )
 
 
+# A body that is not a JSON object: {} to contexts_from and conditions, on both
+# front ends (POST: the default ""; PUT: keeps the object's context).
+for label, raw in (
+    ("string", '"x"'),
+    ("number", "5"),
+    ("null", "null"),
+    ("list", "[1]"),
+):
+    for method, path, headers in (
+        ("POST", EXAMPLES, None),
+        ("PUT", EXAMPLES + "{example}/", if_match("example")),
+    ):
+        for grants_label, setup in (
+            ("granted", world(**{"": EDIT, "A": EDIT})),
+            ("in-a", world(A=EDIT)),
+        ):
+            case(
+                f"non-object-{label}-{method.lower()}-{grants_label}",
+                setup,
+                method,
+                path,
+                headers=headers,
+                content=raw,
+                content_type="application/json",
+            )
+
+
 # Reserved contexts: refused (400) whatever the user's grants, before the save
 # for a body that names one (every grant is also held in __SOME_CONTEXT__), and
 # for a PATCH after the object check (DRF: after the save, the reserved check

@@ -186,9 +186,9 @@ class RbacPagination(ScrudfulPagination):
     integer), and a 400 names each bad one, with the canonical validation
     codes: ``invalid`` (not an integer), ``min_value`` (below 1) and
     ``max_value`` (above `max_page_size`). scrudful's ``ScrudfulPagination``
-    (0.8, as required; this parsing since 0.7) does all of this: don't override its ``_integer``
-    in a subclass (the 400 would then name the first bad parameter only);
-    override ``_parse_parameter`` instead.
+    (0.8, as required; this parsing since 0.7) does all of this: don't
+    override its ``_integer`` in a subclass (the 400 would then name the first
+    bad parameter only); override ``_parse_parameter`` instead.
     """
 
 
