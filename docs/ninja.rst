@@ -398,15 +398,18 @@ Consequences:
   authenticated the request (as DRF decides by its authenticator that
   succeeded), not by what else the request carries: only a user an
   ``HttpBearer``, ``HttpBasicAuth``, ``APIKeyHeader`` or ``APIKeyQuery`` (or a
-  subclass) authenticated is not CSRF-checked, even with the same user's session
-  cookie, as DRF's ``TokenAuthentication`` / ``BasicAuthentication`` before
+  subclass) authenticated, with its own credential on the request (an
+  ``Authorization`` header of its scheme, ``Bearer`` or ``Basic``; its
+  ``param_name`` header or query parameter), is not CSRF-checked, even with the
+  same user's session cookie, as DRF's ``TokenAuthentication`` / ``BasicAuthentication`` before
   ``SessionAuthentication``. Always checked: a user ``django_auth`` (or another
   ``APIKeyCookie``), an auth callable or a ``NINJA_USER`` hook gave, the session's
   user without ``auth``, and a request whose authenticator is unknown (an
   operation ``install_error_handlers`` did not see, e.g. under ninja's
   ``TestClient``). An ``Authorization`` header or an API key that did not itself
   authenticate the request (an ambient Basic gate the browser re-sends, a key
-  added to a URL) exempts nothing. Give your own non-cookie auth one of those
+  added to a URL) exempts nothing, nor does such an auth that authenticated
+  without its credential (e.g. a subclass falling back to the session's user). Give your own non-cookie auth one of those
   base classes for its requests to be exempt.
 * **API-key auth** (a ninja auth class whose ``request.auth`` is not a user) without a
   ``NINJA_USER`` hook authorizes as the anonymous user, never as the session's

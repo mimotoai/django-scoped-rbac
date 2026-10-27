@@ -96,7 +96,8 @@ def resolve_user(request) -> None:
     <reason>"``): ninja's views are CSRF-exempt, and a cookie alone must not
     authorize a write. Only a user that an ``HttpBearer``,
     ``HttpBasicAuth``, ``APIKeyHeader`` or ``APIKeyQuery`` authenticated (the
-    auth object that succeeded, :func:`_record_authenticator`) is not checked.
+    auth object that succeeded, :func:`_record_authenticator`), with its own
+    credential on the request, is not checked.
 
     The hook is called once per request: the user it gives is kept, so every
     check of the request (including the post-save re-check) sees the same user
@@ -159,22 +160,29 @@ def _is_session_user(request, user, session_user) -> bool:
 _AUTHENTICATOR_ATTR = "_scoped_rbac_authenticator"
 
 
-def _header_credential_auths() -> tuple:
-    """The ninja auth classes whose credential a browser does not send on its
-    own: as DRF's Token and Basic authentication, a request they
-    authenticated is not CSRF-checked. ``APIKeyQuery`` counts only as the
-    authenticator (a valid key, not one an attacker may add to a URL)."""
-    from ninja.security import APIKeyHeader, APIKeyQuery, HttpBasicAuth, HttpBearer
-
-    return (HttpBearer, HttpBasicAuth, APIKeyHeader, APIKeyQuery)
-
-
 def _authenticated_by_header_credential(request) -> bool:
     """Whether the auth object that authenticated `request` (recorded by
     :func:`_record_authenticator`) reads a credential a browser does not send
-    on its own. ``False`` (CSRF-checked) when none was recorded."""
+    on its own, and that credential is on the request: its ``Authorization``
+    header with its own scheme (``HttpBearer``, ``HttpBasicAuth``), its
+    ``param_name`` header (``APIKeyHeader``) or query parameter
+    (``APIKeyQuery``). ``False`` (CSRF-checked) when none was recorded, or
+    when it authenticated without its credential (e.g. falling back to the
+    session's user)."""
+    from ninja.security import APIKeyHeader, APIKeyQuery, HttpBasicAuth, HttpBearer
+
     authenticator = getattr(request, _AUTHENTICATOR_ATTR, None)
-    return isinstance(authenticator, _header_credential_auths())
+    if isinstance(authenticator, (HttpBearer, HttpBasicAuth)):
+        value = request.headers.get(authenticator.header) or ""
+        scheme, _, credential = value.partition(" ")
+        return scheme.lower() == authenticator.openapi_scheme and bool(
+            credential.strip()
+        )
+    if isinstance(authenticator, APIKeyHeader):
+        return bool(request.headers.get(authenticator.param_name))
+    if isinstance(authenticator, APIKeyQuery):
+        return bool(request.GET.get(authenticator.param_name))
+    return False
 
 
 def _record_authenticator(operation) -> None:

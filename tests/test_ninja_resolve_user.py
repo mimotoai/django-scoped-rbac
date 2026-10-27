@@ -93,6 +93,27 @@ class UnknownHeaderKey(APIKeyHeader):
         return None
 
 
+class KeyOrSession(APIKeyHeader):
+    # ninja calls authenticate with key=None too: without a key, the session's.
+    param_name = "X-API-Key"
+
+    def authenticate(self, request, key):
+        if key:
+            return _named_user(key)
+        return request.user if request.user.is_authenticated else None
+
+
+class BearerOrSession(HttpBearer):
+    # Without an Authorization header, the session's user.
+    def __call__(self, request):
+        if not request.headers.get("Authorization"):
+            return request.user if request.user.is_authenticated else None
+        return super().__call__(request)
+
+    def authenticate(self, request, token):
+        return _named_user(token)
+
+
 class Key(APIKeyHeader):
     param_name = "X-API-Key"
 
@@ -169,6 +190,8 @@ urlpatterns = [
     path("header-key/", api("header-key", UserKeyHeader()).urls),
     path("query-key/", api("query-key", UserKeyQuery()).urls),
     path("basic/", api("basic", Basic()).urls),
+    path("key-or-session/", api("key-or-session", KeyOrSession()).urls),
+    path("bearer-or-session/", api("bearer-or-session", BearerOrSession()).urls),
     path(
         "query-or-session/",
         api("query-or-session", [UnknownQueryKey(), async_session_auth]).urls,
@@ -340,6 +363,10 @@ def test_a_header_credential_that_authenticated_is_not_csrf_checked(
         # Credentials a browser re-sends on its own (an ambient Basic gate).
         ("async", {"HTTP_AUTHORIZATION": "Basic {basic}"}),
         ("authed", {"HTTP_AUTHORIZATION": "Custom anything"}),
+        # A header-credential auth that fell back to the session: no credential
+        # of its own on the request.
+        ("key-or-session", {}),
+        ("bearer-or-session", {}),
     ],
 )
 @pytest.mark.parametrize("form", [False, True])
