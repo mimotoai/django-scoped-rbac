@@ -235,10 +235,50 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 * **Behaviour change (both front ends):** a model without an ``rbac_context``
   column (contexts only from ``rbac_contexts``) is scoped per object: a list
-  keeps the objects allowed in any one of their contexts (``contexts_for``, at
-  most ``CONDITIONAL_LIST_MAX_ROWS`` evaluated), a detail lookup is decided by
-  the object check. Every GET on such a model was a 500 (``FieldError``),
-  also on master through ``RbacFilter``.
+  keeps the objects allowed in any one of their contexts (``contexts_for``), a
+  detail lookup is decided by the object check. An object in a context granting
+  the list outright is kept without evaluation; only objects whose grant needs a
+  condition evaluated count against ``CONDITIONAL_LIST_MAX_ROWS``. Every GET on
+  such a model was a 500 (``FieldError``), also on master through
+  ``RbacFilter``. ``contexts_for`` is called once per object: prefetch the
+  relations it reads in the view's queryset (see *Models without an
+  rbac_context column* in the policies documentation).
+
+* **Behaviour change (both front ends):** an object's reserved contexts
+  (``__``-prefixed, ``__SOME_CONTEXT__`` included, under which every grant is
+  also held, or ``"*"``, normalised or not) grant nothing, in object checks and
+  per-object lists alike (``access.usable_contexts``, read by
+  ``access.may_act_on``, DRF's ``IsAuthorized.has_object_permission`` and the
+  per-object list filter): ``rbac_contexts`` of ``["__SOME_CONTEXT__"]`` made
+  an object readable by anyone with a grant anywhere. An object whose only
+  contexts are reserved has none: only a superuser may read or act on it (404
+  to everyone else), and only a superuser's list includes it, even under a
+  grant in every context.
+
+* **Behaviour change (DRF):** the object checks (``IsAuthorized``'s
+  ``has_object_permission`` and ``has_context_permission``, and
+  ``AccessControlledAPIView.is_readable``, which tells a 403 from a 404) name
+  the resource type as the request check, ``RbacFilter`` and ninja's router do:
+  ``view.resource_type_iri_for(request)`` (``permissions.view_permission``). On
+  master they used the object's ``resource_type.iri``: a view whose
+  ``resource_type_iri`` differs from its model's is now granted by its own IRI
+  only, and a model without ``resource_type`` is served instead of a 500.
+
+* **Behaviour change (DRF):** after an update, the response is the object read
+  back through ``get_queryset()`` after the save (its annotations reflecting the
+  update), as ninja's ``save_checked`` answers; it was the saved instance
+  refreshed on its concrete fields only, whose annotations were those from
+  before the update. ``serializer.instance`` is that copy after
+  ``perform_update``.
+
+* DRF: ``AccessControlledModelViewSet.get_success_headers(data=None, ...)``
+  keeps DRF's signature (``CreateModelMixin.create`` passes the response data;
+  this class's overrode it as ``(instance, request=None)``, so a subclass
+  passing ``serializer.data`` lost its ``Location``). The ``Location`` is that of
+  the object ``perform_create`` saved, whatever the argument (DRF's own answer
+  without one, e.g. ``many=True``); only a missing detail route
+  (``NoReverseMatch``) gives none, and any other error is raised instead of
+  swallowed. The class no longer overrides ``create``.
 
 * ``access.authorize_request(..., written=True)``: the contexts it is given are
   refused when reserved (400) whatever the resource is (a mapping, a list, a
@@ -258,10 +298,16 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   request level, then on the object's current contexts
   (``access.request_contexts``). A user who may PUT only in ``A`` can PUT a role
   in ``A`` without naming its ``rbac_context`` (it was a 403, checked in
-  ``""``). A POST keeps the ``""`` default. ninja: this is ``crud_router``'s
-  answer (``post_save_checked=True``); ``rbac_load`` and ``item_check`` by
-  default still check a PUT that omits ``rbac_context`` in ``""``, since a
-  handler without ``save_checked`` may write a schema default there.
+  ``""``). A POST keeps the ``""`` default. DRF: this is
+  ``AccessControlledModelViewSet``'s answer (``rbac_put_keeps_context = True``,
+  as its ``perform_update`` re-checks the saved object); ``IsAuthorized`` on
+  any other view (e.g. an ``AccessControlledAPIView`` with its own ``put``)
+  still checks a PUT that omits ``rbac_context`` in ``""``, unless the view
+  declares ``rbac_put_keeps_context = True``. ninja: this is
+  ``crud_router``'s answer (``post_save_checked=True``); ``rbac_load`` and
+  ``item_check`` by default still check a PUT that omits ``rbac_context`` in
+  ``""``, since a handler without ``save_checked`` may write a schema default
+  there.
 
 * **Behaviour change (both front ends):** objects stored in a reserved context
   are hidden, whatever the policy, a grant or condition in ``"*"`` and a
@@ -308,7 +354,9 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
   or as keeping the object's context (DRF, ``crud_router``), a PATCH writing
   none has no destination check, a PATCH writing contexts is checked in them.
   A list, as adopters' serializer ``contexts_from`` returned before, is the
-  contexts written. A ``contexts_from`` gets ``{}`` for a JSON string, number
+  contexts written; a bare ``str`` is one context (not its characters), on
+  every path (``access.as_contexts``). A ``contexts_from`` gets ``{}`` for a
+  JSON string, number
   or null body and a list body as it is (a bulk create), on both front ends
   (ninja passed ``{}`` for a list); ``access.contexts_of_each(item_contexts)``
   builds one that takes a list (the union of its objects' contexts, a
@@ -580,7 +628,8 @@ documentation pages. It is a breaking release: read **Changed** before upgrading
 
 * The memo of passed request-level checks is keyed by the request's user (a
   check passed for one user answered for the next after ``request.user``
-  changed). A ``contexts_from`` that raises on a body shape is logged at ERROR
+  changed) and by the identity of the resource, which it keeps (not a JSON dump
+  of the body per check). A ``contexts_from`` that raises on a body shape is logged at ERROR
   with its traceback, naming the view or operation (still refused, 403).
 
 * A checked save reads its row once after the save (twice before: a refresh

@@ -155,7 +155,11 @@ The hooks
 
 Resource type IRI
    ``resource_type_iri`` on the view (required). A list is authorized as
-   ``"<iri>/list"``; override ``list_type_iri`` to change it.
+   ``"<iri>/list"``; override ``list_type_iri`` to change it. Every check, the
+   request's and the object's (``has_object_permission``, ``is_readable``), is
+   on the view's IRI (``resource_type_iri_for(request)``), as ninja's on its
+   router's, whatever the object's ``resource_type`` (a model need not have
+   one).
 
 JSON-LD context
    ``semantic.register_context(iri, context)``: a mapping, a callable, or the URL of a
@@ -178,7 +182,10 @@ Validators
    body: the contexts
    written, for the request-level check of POST and PUT (any one allowed
    suffices), or ``None`` when the body writes none (a POST is then checked in
-   ``""``, a PUT keeps the object's context): name a writable multi-context
+   ``""``, a PUT keeps the object's context on a view declaring
+   ``rbac_put_keeps_context = True``, as ``AccessControlledModelViewSet`` does
+   since its ``perform_update`` re-checks the saved object, and is checked in
+   ``""`` on any other view): a bare ``str`` names one context; name a writable multi-context
    field's contexts here, only those the body writes (the viewset's post-save
    check then sees where the object lands). The body is a mapping (``{}`` for a
    JSON string, number or null), or a list for a list body (a bulk create),
@@ -217,6 +224,11 @@ Error entity
    ``AccessControlledModelViewSet.scrudful_meta()`` (``href_func``, ``location_func``,
    ``error``, the Links, the validators); its callables are plain functions. Overrides
    of ``get_object``, ``perform_create`` and ``perform_update`` must call ``super()``.
+   After an update the response is the object read back through
+   ``get_queryset()`` (annotations included), as ninja answers.
+   ``get_success_headers(data)`` keeps DRF's signature: a ``create`` written as
+   DRF's ``CreateModelMixin.create`` gets the ``Location`` of the object
+   ``perform_create`` saved.
 
 User resolution
    DRF's own authentication classes (``DEFAULT_AUTHENTICATION_CLASSES``) give
@@ -322,7 +334,8 @@ came through:
        "rest_framework.versioning.NamespaceVersioning"
    )
 
-If a reverse fails the ``Location`` header is silently dropped, but ``href_func`` (a
+If the detail route does not exist (``NoReverseMatch``) the ``Location`` header
+is dropped (any other error is raised), but ``href_func`` (a
 list's entries) fails with a 500: the configuration must be right.
 
 Hidden objects, conditional requests
