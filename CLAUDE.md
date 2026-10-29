@@ -113,8 +113,8 @@ A PostToolUse hook ruff-formats Python files after each edit.
   parametrize arguments by name, so don't add `@context_data` fields named like
   them. Steps return what they create.
 - Python 3.14 is not in the CI matrix: `bodies.decode_json` relies on `json.loads`
-  raising `RecursionError` for a too-deep body; 3.14 parses it and DRF 500s (9 tests
-  catch it). Fix `bodies.py` with a depth limit, not the test depth.
+  raising `RecursionError` for a too-deep body; 3.14 parses it and DRF 500s (the
+  deep-nesting tests catch it). Fix `bodies.py` with a depth limit, not the test depth.
 - `tests/test_migrations.py` fails if a model change lacks a migration; generate
   one with a settings module that includes `scoped_rbac` (e.g. the example project
   in `examples/`).

@@ -99,8 +99,9 @@ select = ["E", "F", "W", "I", "UP", "B"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
-# Tests import fixture and step modules only to register them (F401); the rest are
-# test-style idioms.
+# F401: some test imports only register fixtures or steps (conftest, `from . import
+# steps`), and older unused test imports are not yet cleaned up. E712, E731 and F841
+# are test-style idioms.
 "tests/**" = ["E712", "E731", "F401", "F841"]
 # ConditionalAnonymousAuthentication references undefined names and is unused; it
 # needs a redesign rather than a lint fix.

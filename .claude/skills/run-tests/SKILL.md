@@ -44,8 +44,8 @@ actual pass/fail counts.
 - `ValueError` at registration → a step name registered twice, or `tests.steps`
   imported under a second name.
 - `ContextDataNotSet` → `Http.response` read before any request.
-- On Python 3.14, 9 body-depth tests fail (`test_bodies.py`, `semantic/test_parity.py`
-  `deep-100000`) on a real 500: `bodies.decode_json` relies on `json.loads` raising
+- On Python 3.14 the deep-nesting body tests fail (`test_bodies.py`,
+  `semantic/test_parity.py`) on a real 500: `bodies.decode_json` relies on `json.loads` raising
   `RecursionError`; fix `bodies.py` (depth limit), not the test depth. Out of CI for this.
 - A CEL condition evaluating to `False` unexpectedly: evaluation errors fail closed.
   Reproduce with `scoped_rbac.cel.compile_expression` and inspect
