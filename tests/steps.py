@@ -1,46 +1,32 @@
 import logging
-from dataclasses import dataclass
-from pprint import pformat
 
-import pytest
-from django.contrib.auth.models import User
-from faker import Faker
-from rest_framework import status
 from rest_framework.reverse import reverse
-from rest_framework.test import APITestCase
-from safetydance import step, step_data
-
-# from safetydance_django.steps import *
-from safetydance_django.test import *
-from safetydance_test import And, Given, TestStepPrefix, Then, When, scripted_test
+from safetydance import step
+from safetydance_django.test import Given, Http, Then, When
 
 from scoped_rbac.models import Role
 from tests.helpers import user_link
 from tests.rest import ExampleMultipleContextsModelViewSet
 
-role_url = step_data(str)
-multiple_contexts_editor_url = step_data(str)
-multiple_contexts_reader_url = step_data(str)
-
 
 @step
 def role(role_json):
     if role_json is None:
-        return
+        return None
     When.http.post(
         reverse("role-list"),
         role_json,
         format="json",
     )
-    logging.info(http_response)
-    logging.info(http_response.data)
+    logging.info(Http.response)
+    logging.info(Http.response.data)
     Then.http.status_code_is(201)
-    role_url = http_response["location"]
+    return Http.response["location"]
 
 
 @step
 def create_editor_role(context_url):
-    role(
+    return role(
         {
             "definition": {
                 "http.POST": [Role.resource_type.iri],
@@ -58,7 +44,7 @@ def create_editor_role(context_url):
 
 @step
 def multiple_contexts_editor_role():
-    role(
+    return role(
         {
             "definition": {
                 "http.POST": ExampleMultipleContextsModelViewSet.type_iri,
@@ -72,12 +58,11 @@ def multiple_contexts_editor_role():
             "rbac_context": "",
         }
     )
-    multiple_contexts_editor_url = role_url
 
 
 @step
 def multiple_contexts_reader_role():
-    role(
+    return role(
         {
             "definition": {
                 "http.GET": [
@@ -88,7 +73,6 @@ def multiple_contexts_reader_role():
             "rbac_context": "",
         }
     )
-    multiple_contexts_reader_url = role_url
 
 
 @step
@@ -99,7 +83,7 @@ def get_role_list():
 
 @step
 def role_list_contains(*role_urls):
-    list_json = http_response.json()
+    list_json = Http.response.json()
     urls = [x["href"] for x in list_json["content"]]
     for role_url in role_urls:
         assert role_url in urls, f"No matching role for {role_url} in {urls}"
@@ -107,7 +91,7 @@ def role_list_contains(*role_urls):
 
 @step
 def role_list_does_not_contain(*role_urls):
-    list_json = http_response.json()
+    list_json = Http.response.json()
     urls = [x["href"] for x in list_json["content"]]
     for role_url in role_urls:
         assert role_url not in urls, f"Found a matching role for {role_url} in {urls}"
@@ -134,17 +118,17 @@ def get_user_rbac_policy():
 
 @step
 def put_safe(*args, **kwargs):
-    if http_response.has_header("etag"):
-        kwargs["HTTP_IF_MATCH"] = http_response["etag"]
-    if http_response.has_header("last-modified"):
-        kwargs["HTTP_IF_UNMODIFIED_SINCE"] = http_response["last-modified"]
-    http_response = http_client.put(*args, **kwargs)
+    if Http.response.has_header("etag"):
+        kwargs["HTTP_IF_MATCH"] = Http.response["etag"]
+    if Http.response.has_header("last-modified"):
+        kwargs["HTTP_IF_UNMODIFIED_SINCE"] = Http.response["last-modified"]
+    Http.response = Http.api_client.put(*args, **kwargs)
 
 
 @step
 def delete_safe(*args, **kwargs):
-    if http_response.has_header("etag"):
-        kwargs["HTTP_IF_MATCH"] = http_response["etag"]
-    if http_response.has_header("last-modified"):
-        kwargs["HTTP_IF_UNMODIFIED_SINCE"] = http_response["last-modified"]
-    http_response = http_client.delete(*args, **kwargs)
+    if Http.response.has_header("etag"):
+        kwargs["HTTP_IF_MATCH"] = Http.response["etag"]
+    if Http.response.has_header("last-modified"):
+        kwargs["HTTP_IF_UNMODIFIED_SINCE"] = Http.response["last-modified"]
+    Http.response = Http.api_client.delete(*args, **kwargs)
