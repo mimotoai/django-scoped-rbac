@@ -44,6 +44,8 @@ actual pass/fail counts.
 - `ValueError` at registration → a step name registered twice, or `tests.steps`
   imported under a second name.
 - `ContextDataNotSet` → `Http.response` read before any request.
+- On Python 3.14, 9 body-depth tests fail (`test_bodies.py`, `semantic/test_parity.py`
+  `deep-100000`): `json.loads` no longer raises `RecursionError` at that depth.
 - A CEL condition evaluating to `False` unexpectedly: evaluation errors fail closed.
   Reproduce with `scoped_rbac.cel.compile_expression` and inspect
   `compiled.eval(data=...)` directly to see the `ERROR` value.

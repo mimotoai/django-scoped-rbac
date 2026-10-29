@@ -1,4 +1,3 @@
-# The non-slim images include git, which uv needs for the git-sourced dev dependencies.
 image: ghcr.io/astral-sh/uv:python3.12-bookworm
 
 variables:
@@ -34,7 +33,9 @@ test:
   image: ghcr.io/astral-sh/uv:python${PYTHON_VERSION}-bookworm
   parallel:
     matrix:
-      # 3.14 is excluded until safetydance stops using ast.NameConstant.
+      # 3.14 is excluded: on it json.loads parses 100000-deep nesting instead of
+      # raising RecursionError, so 9 body-depth tests fail (tests/test_bodies.py,
+      # tests/semantic/test_parity.py); all else passes.
       - PYTHON_VERSION: ["3.11", "3.12", "3.13"]
   script:
     - uv sync --locked --python ${PYTHON_VERSION}

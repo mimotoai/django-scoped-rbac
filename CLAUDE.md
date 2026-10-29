@@ -111,6 +111,8 @@ A PostToolUse hook ruff-formats Python files after each edit.
   globally by importing `tests.steps`, HTTP state in `safetydance_django.test.Http`
   (`Http.response`, `Http.api_client`). `@test_context` stores fixtures by name, so
   don't add `@context_data` fields named like fixtures. Steps return what they create.
+- Python 3.14 is not in the CI matrix: its `json.loads` parses 100000-deep nesting
+  (3.11-3.13 raise `RecursionError`), failing the 9 body-depth tests.
 - `tests/test_migrations.py` fails if a model change lacks a migration; generate
   one with a settings module that includes `scoped_rbac` (e.g. the example project
   in `examples/`).
