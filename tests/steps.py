@@ -2,7 +2,7 @@ import logging
 
 from rest_framework.reverse import reverse
 from safetydance import step
-from safetydance_django.test import Given, Http, Then, When
+from safetydance_django.test import Http, Then, When
 
 from scoped_rbac.models import Role
 from tests.helpers import user_link

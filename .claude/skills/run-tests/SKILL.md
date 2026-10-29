@@ -34,8 +34,8 @@ actual pass/fail counts.
   `@step` functions, registered globally when `tests.steps` is imported, and return
   what they create. HTTP state is in `safetydance_django.test.Http` (`Http.response`,
   `Http.api_client`); the http steps resolve only as `Given.http.<name>`.
-  `@test_context` stores fixtures by name, so don't add `@context_data` fields named
-  like fixtures.
+  `@test_context` stores fixtures and parametrize arguments by name, so
+  don't add `@context_data` fields named like them.
 
 ## Interpreting failures
 
@@ -45,7 +45,8 @@ actual pass/fail counts.
   imported under a second name.
 - `ContextDataNotSet` → `Http.response` read before any request.
 - On Python 3.14, 9 body-depth tests fail (`test_bodies.py`, `semantic/test_parity.py`
-  `deep-100000`): `json.loads` no longer raises `RecursionError` at that depth.
+  `deep-100000`) on a real 500: `bodies.decode_json` relies on `json.loads` raising
+  `RecursionError`; fix `bodies.py` (depth limit), not the test depth. Out of CI for this.
 - A CEL condition evaluating to `False` unexpectedly: evaluation errors fail closed.
   Reproduce with `scoped_rbac.cel.compile_expression` and inspect
   `compiled.eval(data=...)` directly to see the `ERROR` value.
