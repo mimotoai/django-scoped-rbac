@@ -1,18 +1,16 @@
 import pytest
 from faker import Faker
 from rest_framework.reverse import reverse
-from safetydance import step_data
-from safetydance_django.test import *
-from safetydance_test import And, Given, Then, When, scripted_test
+from safetydance_django.test import And, Given, Http, Then, When, test_context
 
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
+from . import steps  # registers the steps
 from .policy import policy_for_unauthenticated
-from .step_extensions import *
 
 
 @pytest.mark.django_db
-@scripted_test
+@test_context
 def test_create_access_controlled_resource(superuser):
     Given.http.force_authenticate(user=superuser.instance)
     When.http.get(reverse("exampleaccesscontrolledmodel-list"))
@@ -33,16 +31,16 @@ def test_create_access_controlled_resource(superuser):
 
     # FIXME delete after testing, add envelope testing
     # When.http.get(reverse("exampleaccesscontrolledmodel-list"))
-    # print(http_response.json())
-    # print(http_response._headers)
+    # print(Http.response.json())
+    # print(Http.response._headers)
     # raise Exception("just want the trace")
 
 
-fake = step_data(Faker, initializer=lambda context: Faker())
+fake = Faker()
 
 
 @pytest.mark.django_db
-@scripted_test
+@test_context
 def test_simple_role_assignment(superuser, editor_user, not_authorized_user):
     context_name = fake.pystr(min_chars=10, max_chars=20)
 
@@ -53,10 +51,10 @@ def test_simple_role_assignment(superuser, editor_user, not_authorized_user):
         format="json",
     )
     Then.http.status_code_is(201)
-    context_url = http_response["location"]
+    context_url = Http.response["location"]
 
     # Create a role
-    Given.create_editor_role(context_url)
+    role_url = Given.create_editor_role(context_url)
 
     # Assign the role to editor_user
     And.assign_role(role_url, editor_user, context_url)
@@ -68,7 +66,7 @@ def test_simple_role_assignment(superuser, editor_user, not_authorized_user):
     protected_resource_content = {"definition": {}, "rbac_context": context_url}
     When.http.post(reverse("role-list"), protected_resource_content, format="json")
     Then.http.status_code_is(201)
-    protected_resource_url = http_response["location"]
+    protected_resource_url = Http.response["location"]
 
     # Get the resource
     When.http.get(protected_resource_url)
@@ -136,16 +134,14 @@ def test_simple_role_assignment(superuser, editor_user, not_authorized_user):
 
 
 @pytest.mark.django_db
-@scripted_test
+@test_context
 def test_list_filtering(superuser, editor_user):
     context1_name = fake.pystr(min_chars=10, max_chars=20)
     context2_name = fake.pystr(min_chars=10, max_chars=20)
 
     Given.http.force_authenticate(user=superuser.instance)
-    And.create_editor_role(context1_name)
-    role_in_context1_url = role_url
-    And.create_editor_role(context2_name)
-    role_in_context2_url = role_url
+    role_in_context1_url = And.create_editor_role(context1_name)
+    role_in_context2_url = And.create_editor_role(context2_name)
 
     # validate superuser sees both roles in listing
     When.get_role_list()
@@ -169,42 +165,40 @@ def wire_json_of_grants(definition):
 
 
 @pytest.mark.django_db
-@scripted_test
+@test_context
 def test_get_user_rbac_policy(superuser, editor_user):
     Given.http.force_authenticate(user=superuser.instance)
     When.get_user_rbac_policy()
     Then.http.status_code_is(200)
     # Exactly: response_json_is would only check the keys given.
-    assert http_response.json() == {"*": {"*": {"*": True}}}
+    assert Http.response.json() == {"*": {"*": {"*": True}}}
 
     # TODO more comprehensive testing
     context1_name = fake.pystr(min_chars=10, max_chars=20)
     context2_name = fake.pystr(min_chars=10, max_chars=20)
 
     Given.http.force_authenticate(user=superuser.instance)
-    And.create_editor_role(context1_name)
-    role_in_context1_url = role_url
-    And.create_editor_role(context2_name)
-    role_in_context2_url = role_url
+    role_in_context1_url = And.create_editor_role(context1_name)
+    role_in_context2_url = And.create_editor_role(context2_name)
 
     # validate editor_user sees only role in context1 in listing
     Given.assign_role(role_in_context1_url, editor_user, context1_name)
     And.assign_role(role_in_context2_url, editor_user, context2_name)
     And.http.get(role_in_context1_url)
-    role_in_context1_json = http_response.json()
+    role_in_context1_json = Http.response.json()
     And.http.get(role_in_context2_url)
-    role_in_context2_json = http_response.json()
+    role_in_context2_json = Http.response.json()
     When.http.force_authenticate(user=editor_user.instance)
     And.get_user_rbac_policy()
     Then.http.status_code_is(200)
-    assert http_response.json() == {
+    assert Http.response.json() == {
         context: wire_json_of_grants(role_in_context1_json["definition"])
         for context in (context1_name, context2_name, SOME_CONTEXT)
     }
 
 
 @pytest.mark.django_db
-@scripted_test
+@test_context
 def test_get_unauthenticated_user_policy():
     When.get_user_rbac_policy()
     Then.http.status_code_is(200)
@@ -213,11 +207,11 @@ def test_get_unauthenticated_user_policy():
         "http.GET": {"rbac.ExampleAccessControlledModel": True},
         "http.POST": {"rbac.ExampleAccessControlledModel": True},
     }
-    assert http_response.json() == {"": grants, SOME_CONTEXT: grants}
+    assert Http.response.json() == {"": grants, SOME_CONTEXT: grants}
 
 
 @pytest.mark.django_db
-@scripted_test
+@test_context
 def test_unauthenticated_user():
     # unauthenticated users may post this resource type in the DEFAULT_CONTEXT per the
     # POLICY_FOR_UNATHENTICATED provided in settings (conftest.py).
@@ -227,7 +221,7 @@ def test_unauthenticated_user():
         format="json",
     )
     Then.http.status_code_is(201)
-    location = http_response["location"]
+    location = Http.response["location"]
 
     When.http.get(location)
     Then.http.status_code_is(200)
@@ -247,7 +241,7 @@ def test_unauthenticated_user():
 
 
 @pytest.mark.django_db
-@scripted_test
+@test_context
 def test_staff_user(superuser, staff_user):
     # staff users may get list and detail views of this resource type in the
     # DEFAULT_CONTEXT per the POLICY_FOR_UNATHENTICATED provided in settings
@@ -261,7 +255,7 @@ def test_staff_user(superuser, staff_user):
         format="json",
     )
     Then.http.status_code_is(201)
-    resource_instance_url = http_response["location"]
+    resource_instance_url = Http.response["location"]
 
     Given.http.force_authenticate(user=staff_user.instance)
     When.http.get(reverse("exampleaccesscontrolledmodel-list"))
@@ -289,21 +283,19 @@ def test_staff_user(superuser, staff_user):
 
 
 @pytest.mark.django_db
-@scripted_test
+@test_context
 def test_put_permissions(superuser, editor_user):
     context1_name = fake.pystr(min_chars=10, max_chars=20)
     context2_name = fake.pystr(min_chars=10, max_chars=20)
 
     Given.http.force_authenticate(user=superuser.instance)
-    And.create_editor_role(context1_name)
-    role_in_context1_url = role_url
-    And.create_editor_role(context2_name)
-    role_in_context2_url = role_url
+    role_in_context1_url = And.create_editor_role(context1_name)
+    role_in_context2_url = And.create_editor_role(context2_name)
 
     Given.assign_role(role_in_context1_url, editor_user, context1_name)
     And.http.force_authenticate(user=editor_user.instance)
     And.http.get(role_in_context1_url)
-    role_content = http_response.json()
+    role_content = Http.response.json()
     role_content["rbac_context"] = context2_name
     When.put_safe(role_in_context1_url, role_content, format="json")
     # Should be forbidden since the user isn't authorized to put in the target
@@ -312,8 +304,8 @@ def test_put_permissions(superuser, editor_user):
 
     Given.http.force_authenticate(user=superuser.instance)
     And.http.get(role_in_context2_url)
-    etag = http_response["etag"]
-    last_modified = http_response["last-modified"]
+    etag = Http.response["etag"]
+    last_modified = Http.response["last-modified"]
     And.http.force_authenticate(user=editor_user.instance)
     role_content["rbac_context"] = context1_name
     When.http.put(

@@ -47,15 +47,8 @@ dev = [
     "pytest-cov>=6",
     "pytest-django>=4.9",
     "ruff>=0.15",
-    # The scripted BDD tests rely on safetydance's step-signature rewriting, which
-    # only exists on the python38 branch; safetydance-django 0.0.6 and
-    # safetydance-test 0.1.4 are the last releases built against it.
-    "astor",
-    "safetydance",
-    "safetydance-django==0.0.6",
-    "safetydance-test==0.1.4",
-    # safetydance imports pkg_resources at runtime; setuptools 81 removed it.
-    "setuptools<81",
+    "safetydance>=0.5,<0.6",
+    "safetydance-django>=0.1,<0.2",
     "django-extensions>=4.1",
 ]
 docs = [
@@ -67,12 +60,6 @@ docs = [
 
 [tool.uv]
 default-groups = ["dev"]
-# safetydance's PyScaffold 3.2 setup.py imports pkg_resources, removed in setuptools 81.
-build-constraint-dependencies = ["setuptools<81"]
-
-[tool.uv.sources]
-astor = { git = "https://github.com/Quansight/astor.git", branch = "issue-174" }
-safetydance = { git = "https://gitlab.com/openteams/safetydance.git", branch = "python38" }
 
 [tool.uv.build-backend]
 module-name = "scoped_rbac"
@@ -112,9 +99,10 @@ select = ["E", "F", "W", "I", "UP", "B"]
 ignore = ["E501"]
 
 [tool.ruff.lint.per-file-ignores]
-# The safetydance BDD tests use star imports, step-injected names, and imports that
-# register pytest fixtures or steps by side effect.
-"tests/**" = ["E712", "E731", "F401", "F403", "F405", "F811", "F821", "F841"]
+# F401: some test imports only register fixtures or steps (conftest, `from . import
+# steps`), and older unused test imports are not yet cleaned up. E712, E731 and F841
+# are test-style idioms.
+"tests/**" = ["E712", "E731", "F401", "F841"]
 # ConditionalAnonymousAuthentication references undefined names and is unused; it
 # needs a redesign rather than a lint fix.
 "src/scoped_rbac/authentication.py" = ["F821"]

@@ -15,7 +15,7 @@ from .models import ExampleAccessControlledModel
 
 @pytest.fixture
 def superuser(django_user_model):
-    # Shadows safetydance_django's `superuser` wrapper fixture in this module.
+    # Shadows the project's `superuser` fixture (tests/fixtures.py) in this module.
     return django_user_model.objects.create_superuser("root", "root@example.com", "pw")
 
 

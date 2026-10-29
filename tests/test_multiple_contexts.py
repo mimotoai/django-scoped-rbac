@@ -2,40 +2,31 @@ import json
 
 import pytest
 from rest_framework.reverse import reverse
-from safetydance import Context
-from safetydance_django.test import *
-from safetydance_test import And, Given, Then, When, scripted_test
+from safetydance_django.test import And, Given, Then, When, test_context
 
-from .fixtures import TestUser, create_user
-from .step_extensions import (
-    multiple_contexts_editor_role,
-    multiple_contexts_reader_role,
-)
-from .steps import multiple_contexts_editor_url, multiple_contexts_reader_url
+from .fixtures import create_user
+from .steps import multiple_contexts_editor_role, multiple_contexts_reader_role
 
 
 @pytest.mark.parametrize(
-    "rbac_context, create_role, role_url, status_code",
+    "rbac_context, create_role, status_code",
     [
-        ("context_1", multiple_contexts_editor_role, multiple_contexts_editor_url, 201),
-        ("context_2", multiple_contexts_editor_role, multiple_contexts_editor_url, 201),
-        ("context_1", multiple_contexts_reader_role, multiple_contexts_reader_url, 403),
-        ("context_2", multiple_contexts_reader_role, multiple_contexts_reader_url, 403),
-        ("context_1", None, None, 403),
-        ("context_2", None, None, 403),
+        ("context_1", multiple_contexts_editor_role, 201),
+        ("context_2", multiple_contexts_editor_role, 201),
+        ("context_1", multiple_contexts_reader_role, 403),
+        ("context_2", multiple_contexts_reader_role, 403),
+        ("context_1", None, 403),
+        ("context_2", None, 403),
     ],
 )
 @pytest.mark.django_db
-@scripted_test
-def test_create(
-    django_user_model, superuser, rbac_context, create_role, role_url, status_code
-):
+@test_context
+def test_create(django_user_model, superuser, rbac_context, create_role, status_code):
     user = create_user(django_user_model)
     Given.http.force_authenticate(superuser.instance)
     if create_role is not None:
-        create_role(context)
-        url = context.get(role_url)
-        And.assign_role(url, user, rbac_context)
+        role_url = create_role()
+        And.assign_role(role_url, user, rbac_context)
     And.http.force_authenticate(user.instance)
     When.http.post(
         reverse("examplewithmultiplecontexts-list"),

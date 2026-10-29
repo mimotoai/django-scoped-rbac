@@ -7,9 +7,6 @@ resolution-markers = [
     "python_full_version < '3.12'",
 ]
 
-[manifest]
-build-constraints = [{ name = "setuptools", specifier = "<81" }]
-
 [[package]]
 name = "alabaster"
 version = "1.0.0"
@@ -49,11 +46,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/e6/26/3b59f2bdae5f64038
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c0/1b/54f4ad77cd8a584fa70746c47df988e002cf1ee1eba43364d46f87803647/asgiref-3.12.1-py3-none-any.whl", hash = "sha256:fe386d1c2bff7259ea95929266d12a8cf9a8b5a1c2598402967d8792e7a7c094", size = 25478, upload-time = "2026-07-14T09:56:16.926Z" },
 ]
-
-[[package]]
-name = "astor"
-version = "0.8.1"
-source = { git = "https://github.com/Quansight/astor.git?branch=issue-174#b10b606230cc512ff647b33a0f0eea95cf8c5155" }
 
 [[package]]
 name = "attrs"
@@ -466,7 +458,6 @@ ninja = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "astor" },
     { name = "django-extensions" },
     { name = "django-rest-framework-condition" },
     { name = "django-scoped-rbac", extra = ["drf", "ninja"] },
@@ -480,8 +471,6 @@ dev = [
     { name = "ruff" },
     { name = "safetydance" },
     { name = "safetydance-django" },
-    { name = "safetydance-test" },
-    { name = "setuptools" },
 ]
 docs = [
     { name = "sphinx", version = "9.0.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -506,7 +495,6 @@ provides-extras = ["drf", "ninja"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "astor", git = "https://github.com/Quansight/astor.git?branch=issue-174" },
     { name = "django-extensions", specifier = ">=4.1" },
     { name = "django-rest-framework-condition", specifier = ">=0.1.1" },
     { name = "django-scoped-rbac", extras = ["drf", "ninja"] },
@@ -518,10 +506,8 @@ dev = [
     { name = "pytest-cov", specifier = ">=6" },
     { name = "pytest-django", specifier = ">=4.9" },
     { name = "ruff", specifier = ">=0.15" },
-    { name = "safetydance", git = "https://gitlab.com/openteams/safetydance.git?branch=python38" },
-    { name = "safetydance-django", specifier = "==0.0.6" },
-    { name = "safetydance-test", specifier = "==0.1.4" },
-    { name = "setuptools", specifier = "<81" },
+    { name = "safetydance", specifier = ">=0.5,<0.6" },
+    { name = "safetydance-django", specifier = ">=0.1,<0.2" },
 ]
 docs = [
     { name = "sphinx", specifier = ">=8" },
@@ -1218,35 +1204,25 @@ wheels = [
 
 [[package]]
 name = "safetydance"
-version = "0.2.1.post0.dev23+g79a1027"
-source = { git = "https://gitlab.com/openteams/safetydance.git?branch=python38#79a10273148c83f5e896e02436e81a3523db6341" }
-dependencies = [
-    { name = "astor" },
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/50/c1/9b83510a0336edea0be15588ce0645c91f1cef298eb02e0326face4908c3/safetydance-0.5.0.tar.gz", hash = "sha256:b5154f34928db0e9bf0079d924f7f8c4d92792ccc2c7074c2f2984d9e0634527", size = 39176, upload-time = "2026-10-29T00:06:08.582Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e9/27/4614885865529eab2049f9ad3ca291a81271a243a22734e40d3683468b5f/safetydance-0.5.0-py3-none-any.whl", hash = "sha256:b7e940333b22b07b53781f97cd775838b34dd6079d2187ee4c5b1f86993a06ad", size = 18116, upload-time = "2026-10-29T00:06:07.498Z" },
 ]
 
 [[package]]
 name = "safetydance-django"
-version = "0.0.6"
+version = "0.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "django" },
     { name = "djangorestframework" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/76/cc/5c2efbf94f68bb67950547000fdcba8962aaf0f820d868c94710d1670254/safetydance-django-0.0.6.tar.gz", hash = "sha256:ae4708caddea3e9a4daa7e4ba0c861280af324ba8cea7269c1db07cb005a3949", size = 3608, upload-time = "2021-01-26T14:30:06.351Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/69/cf/1c2d82c71a496c267bf3cddd60a14b2c948d19bfd74492c8521ae52233fc/safetydance_django-0.0.6-py3-none-any.whl", hash = "sha256:38364f9f974387e1fee84b0a937e1158c726a38ac6b75c837e026593fbcc741c", size = 4191, upload-time = "2021-01-26T14:30:07.438Z" },
-]
-
-[[package]]
-name = "safetydance-test"
-version = "0.1.4"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
     { name = "safetydance" },
-    { name = "type-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/4f/58/35e813a8f8ee902666b1441b48890c3a5bce7f41f9b0823fabc23b37b2a7/safetydance_test-0.1.4.tar.gz", hash = "sha256:5f5f4e9bdcf144bf34aaeddda008a1898a15910038d0f727ef94d9a3a587e2cb", size = 13188, upload-time = "2020-02-26T17:33:27.642Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/87/d7/5d6ecb607b33af3508b00b9015d9d29f295c6f920da9535863ea1aadb33d/safetydance_django-0.1.0.tar.gz", hash = "sha256:07d836b37b91df31c770004744e0260b783d58a28c1a0a850ae6e8cff7dccf75", size = 5319, upload-time = "2026-10-29T01:01:31.526Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/68/f08513a911604850af9dc5aa01e5de19ff70f405e297f35931077a0b7032/safetydance_test-0.1.4-py2.py3-none-any.whl", hash = "sha256:7440813f88fb2b1c978333d1b59ccaccd36115c3452f60cf9d5143d90780b568", size = 4632, upload-time = "2020-02-26T17:33:26.17Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/33/819b2b924b9b2edfc678457604489085962d7ed74bed8a85adbc19434124/safetydance_django-0.1.0-py3-none-any.whl", hash = "sha256:e5176542b804e6d7f24bc58211a4d6a3f9d4d6fc13803da07d3ea287fef1e24a", size = 6983, upload-time = "2026-10-29T01:01:30.311Z" },
 ]
 
 [[package]]
@@ -1266,15 +1242,6 @@ drf = [
 ninja = [
     { name = "django" },
     { name = "django-ninja" },
-]
-
-[[package]]
-name = "setuptools"
-version = "80.10.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/76/95/faf61eb8363f26aa7e1d762267a8d602a1b26d4f3a1e758e92cb3cb8b054/setuptools-80.10.2.tar.gz", hash = "sha256:8b0e9d10c784bf7d262c4e5ec5d4ec94127ce206e8738f29a437945fbc219b70", size = 1200343, upload-time = "2026-01-25T22:38:17.252Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/94/b8/f1f62a5e3c0ad2ff1d189590bfa4c46b4f3b6e49cef6f26c6ee4e575394d/setuptools-80.10.2-py3-none-any.whl", hash = "sha256:95b30ddfb717250edb492926c92b5221f7ef3fbcc2b07579bcd4a27da21d0173", size = 1064234, upload-time = "2026-01-25T22:38:15.216Z" },
 ]
 
 [[package]]
@@ -1590,15 +1557,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/1c/b8/63a75cfb27a17c38550e44025d3a6e7be64516fd8608a3b75703bf37d81b/tomli-2.5.0-cp315-cp315t-win_amd64.whl", hash = "sha256:f3fcbc57b1791fa6cbe5d8434179d51de12be1a4811469529f47f6e7487a2571", size = 117281, upload-time = "2026-10-07T12:23:34.648Z" },
     { url = "https://files.pythonhosted.org/packages/72/01/e8c1debb2173973372934c68fc8e46170ab60ef23ed4592dff4dec6e8993/tomli-2.5.0-cp315-cp315t-win_arm64.whl", hash = "sha256:d2ba24db8a9376921b5e87b4762b9adb0f3f1deaea68f2b8b0bb2c11efb9c3e7", size = 115069, upload-time = "2026-10-07T12:23:35.77Z" },
     { url = "https://files.pythonhosted.org/packages/60/3f/3e3f8fd0919249b0200c80fbc4f9a1e70be19f9883da71dfb7f8b9ab8aca/tomli-2.5.0-py3-none-any.whl", hash = "sha256:32a7b79ac57a2e83670ce329ccf675798bc5a2094783a63676866b70503f2e2b", size = 14765, upload-time = "2026-10-07T12:23:36.875Z" },
-]
-
-[[package]]
-name = "type-extensions"
-version = "0.1.2"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/80/d0/18bf3a92af3f6a0fc38f874e858d707242ac5c14148ff1c4ee1615397e73/type_extensions-0.1.2.tar.gz", hash = "sha256:7c7b54eba6d7401ad5e69ecec6b7c767d7d7aae9b2b7e56249bc7bcaf833161f", size = 16102, upload-time = "2020-02-26T17:30:57.395Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/43/dc/707d386bbd830d72fdd58c06f1d8a935d2553498f6868cd7de141addbe06/type_extensions-0.1.2-py2.py3-none-any.whl", hash = "sha256:fc9c8506f87b6227eeb43795061d61571b66a07df6fbcacf31a17d2cb2050153", size = 5566, upload-time = "2020-02-26T17:30:56.378Z" },
 ]
 
 [[package]]

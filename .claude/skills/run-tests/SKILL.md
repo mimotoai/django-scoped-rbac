@@ -28,22 +28,25 @@ actual pass/fail counts.
 - `scoped_rbac.conf` caches resolved settings (and the CEL environment) in the
   module-global `RESOLVED_SETTINGS`. A test that changes `SCOPED_RBAC` must build its
   own `conf.Settings(...)` (see `tests/test_load_settings.py`) or reset that global.
-- `tests/test_rest.py`, `tests/test_multiple_contexts.py`, `tests/steps.py` and
-  `tests/step_extensions.py` use **safetydance** scripted tests (`@scripted_test`,
-  `Given/When/Then`). Inside `@step` functions, names such as `http_response` and
-  `http_client` are injected by rewriting the function's AST — they look undefined
-  but are not. This needs the `python38` branch of safetydance pinned in
-  `pyproject.toml`; do not upgrade safetydance, safetydance-django or
-  safetydance-test independently.
+- `tests/test_rest.py`, `tests/test_multiple_contexts.py` and `tests/steps.py` use
+  **safetydance** 0.5 scripted tests (`Given/When/Then`). `@test_context` (from
+  `safetydance_django.test`) goes directly below the `pytest.mark`s. Steps are plain
+  `@step` functions, registered globally when `tests.steps` is imported, and return
+  what they create. HTTP state is in `safetydance_django.test.Http` (`Http.response`,
+  `Http.api_client`); the http steps resolve only as `Given.http.<name>`.
+  `@test_context` stores fixtures and parametrize arguments by name, so
+  don't add `@context_data` fields named like them.
 
 ## Interpreting failures
 
-- `ModuleNotFoundError: pkg_resources` → setuptools ≥81 got installed; the dev group
-  pins `setuptools<81` for safetydance. Re-run `uv sync`.
-- A failure deep inside `safetydance/_safetydance.py` usually means a `step_data`
-  initializer has the wrong signature — initializers are called with the step
-  context, e.g. `step_data(Faker, initializer=lambda context: Faker())`.
+- `StepNotFound` → the step module wasn't imported, the step lacks `@step`, or an
+  http step was called without `.http`.
+- `ValueError` at registration → a step name registered twice, or `tests.steps`
+  imported under a second name.
+- `ContextDataNotSet` → `Http.response` read before any request.
+- On Python 3.14 the deep-nesting body tests fail (`test_bodies.py`,
+  `semantic/test_parity.py`) on a real 500: `bodies.decode_json` relies on `json.loads` raising
+  `RecursionError`; fix `bodies.py` (depth limit), not the test depth. Out of CI for this.
 - A CEL condition evaluating to `False` unexpectedly: evaluation errors fail closed.
   Reproduce with `scoped_rbac.cel.compile_expression` and inspect
   `compiled.eval(data=...)` directly to see the `ERROR` value.
-- Python 3.14 is not supported by the safetydance branch (`ast.NameConstant`).

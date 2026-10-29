@@ -106,10 +106,15 @@ A PostToolUse hook ruff-formats Python files after each edit.
 ## Testing gotchas
 
 - Test Django settings live in `tests/conftest.py::pytest_configure`, not a module.
-- REST tests use safetydance scripted steps; names like `http_response` inside
-  `@step` functions are injected by AST rewriting. This requires the safetydance
-  `python38` git branch with `safetydance-django==0.0.6` / `safetydance-test==0.1.4`
-  and `setuptools<81` — upgrade those together or not at all. No Python 3.14 yet.
+- REST tests (`tests/test_rest.py`, `tests/test_multiple_contexts.py`) use safetydance
+  0.5 scripted steps: `@test_context` (below the `pytest.mark`s), steps registered
+  globally by importing `tests.steps`, HTTP state in `safetydance_django.test.Http`
+  (`Http.response`, `Http.api_client`). `@test_context` stores fixtures and
+  parametrize arguments by name, so don't add `@context_data` fields named like
+  them. Steps return what they create.
+- Python 3.14 is not in the CI matrix: `bodies.decode_json` relies on `json.loads`
+  raising `RecursionError` for a too-deep body; 3.14 parses it and DRF 500s (the
+  deep-nesting tests catch it). Fix `bodies.py` with a depth limit, not the test depth.
 - `tests/test_migrations.py` fails if a model change lacks a migration; generate
   one with a settings module that includes `scoped_rbac` (e.g. the example project
   in `examples/`).
