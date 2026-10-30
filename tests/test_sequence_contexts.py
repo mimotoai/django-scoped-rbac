@@ -163,6 +163,81 @@ def test_as_contexts_reads_a_string_as_one_context(value, contexts):
 def test_as_contexts_reads_any_other_iterable_as_a_list():
     assert access.as_contexts(iter(["A", "B"])) == ["A", "B"]
     assert access.as_contexts(n for n in "AB") == ["A", "B"]
+    assert access.as_contexts(Iterated(["A", "B"])) == ["A", "B"]
+    assert access.as_contexts({"A": 1, "B": 2}.keys()) == ["A", "B"]
+
+
+@pytest.mark.django_db
+def test_as_contexts_reads_a_queryset_as_a_list():
+    for context in "AB":
+        ExampleAccessControlledModel.objects.create(name="x", rbac_context=context)
+    names = ExampleAccessControlledModel.objects.order_by("rbac_context")
+
+    assert access.as_contexts(names.values_list("rbac_context", flat=True)) == [
+        "A",
+        "B",
+    ]
+
+
+class Iterated:
+    """An iterable of your own (neither a sequence, a set nor an iterator)."""
+
+    def __init__(self, items):
+        self.items = list(items)
+
+    def __iter__(self):
+        return iter(self.items)
+
+
+class Spelled(Iterated):
+    """An iterable of your own that iterates to the characters of a string
+    and equals it, as a lazy string does."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.text = text
+
+    def __eq__(self, other):
+        return other == self.text
+
+    def __hash__(self):
+        return hash(self.text)
+
+
+class Unequal(Iterated):
+    """An iterable of your own iterating to characters, that cannot be
+    compared."""
+
+    def __eq__(self, other):
+        raise RuntimeError("cannot be compared")
+
+    __hash__ = None
+
+
+def _five():
+    return 5
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda: lazystr("AB"), id="lazystr"),
+        pytest.param(lambda: lazystr(""), id="empty-lazystr"),
+        pytest.param(lambda: gettext_lazy("AB"), id="gettext_lazy"),
+        pytest.param(lambda: Spelled("AB"), id="string-like-iterable"),
+        pytest.param(lambda: Unequal("AB"), id="incomparable-iterable"),
+        pytest.param(lambda: 5, id="int"),
+        pytest.param(lambda: lazy(_five, int)(), id="lazy-int"),
+        pytest.param(lambda: object(), id="object"),
+    ],
+)
+def test_as_contexts_reads_a_string_or_a_scalar_as_one_context(make):
+    # Not its characters, each of which would be a str naming a context.
+    value = make()
+
+    (context,) = access.as_contexts(value)
+
+    assert context is value
 
 
 def test_ninja_gives_contexts_from_a_list_body_of_any_sequence(rf):
@@ -355,11 +430,19 @@ def test_contexts_of_one_hash_are_read_in_linear_time(user):
 # Contexts named by a str
 
 
-def test_a_lazy_string_is_one_context():
-    (context,) = access.as_contexts(lazystr("AB"))
+def test_a_lazy_string_is_one_context_naming_none():
+    value = lazystr("AB")
 
-    assert str(context) == "AB"
-    assert access.body_contexts({"rbac_context": lazystr("AB")}) == ["AB"]
+    for contexts in (
+        access.as_contexts(value),
+        access.body_contexts({"rbac_context": value}),
+        access.call_contexts_from(lambda body: value, {}),
+        access.contexts_of_each(lambda item: value)([{}]),
+        access.usable_contexts(value),
+    ):
+        (context,) = contexts
+        assert context is value
+        assert isinstance(access.context_name(context), access._Unnamed)
 
 
 @pytest.mark.django_db

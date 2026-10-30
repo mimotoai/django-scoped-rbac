@@ -234,6 +234,8 @@ def test_a_contexts_from_may_name_contexts_in_any_sequence(user, hook, front_end
         pytest.param(lambda: SafeString("A"), 201, id="SafeString-A"),
         pytest.param(lambda: SafeString("AB"), 403, id="SafeString-AB"),
         pytest.param(lambda: UserString("AB"), 403, id="UserString-AB"),
+        pytest.param(lambda: lazystr("AB"), 403, id="lazystr-AB"),
+        pytest.param(lambda: [lazystr("AB")], 403, id="lazystr-AB-in-a-list"),
     ],
 )
 def test_a_string_like_context_returned_is_one_context(
