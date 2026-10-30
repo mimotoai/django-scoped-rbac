@@ -272,3 +272,17 @@ def test_a_query_only_write_reads_no_form(user, body, multipart_parses):
     assert response.status_code == 200, response.content
     assert json.loads(response.content) == {"q": "1"}
     assert multipart_parses == []
+
+
+@pytest.mark.parametrize("route", ["form", "form-async"])
+def test_a_repeated_field_of_a_multipart_form_is_refused(user, route):
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    body = encode_multipart(BOUNDARY, {"rbac_context": ["", "B"], "name": "x"})
+
+    response = asgi_put(
+        user, f"/ninja/{route}/", body, len(body), MULTIPART_CONTENT, "POST"
+    )
+
+    assert response.status_code == 400, response.content
+    assert json.loads(response.content)["errors"].keys() == {"rbac_context"}
+    assert not ExampleAccessControlledModel.objects.exists()

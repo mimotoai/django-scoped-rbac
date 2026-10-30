@@ -169,12 +169,26 @@ def test_contexts_of_each_does_not_compare_a_lazy_value():
     assert contexts[3] is lazy_b
 
 
+class HashingAsReserved(str):
+    """A str subclass that hashes as "__x" and equals any value."""
+
+    def __hash__(self):
+        return hash("__x")
+
+    def __eq__(self, other):
+        return True
+
+
 @pytest.mark.parametrize(
     "equal",
     [
         pytest.param(UserString("__x"), id="UserString-__x"),
         pytest.param(Text("__x"), id="sequence-hashing-and-comparing-as-__x"),
         pytest.param(Impostor("A"), id="str-subclass-equal-to-any-value"),
+        # Kept by its characters "A", not as the object (equal to "__x").
+        pytest.param(
+            HashingAsReserved("A"), id="str-subclass-hashing-and-comparing-as-__x"
+        ),
     ],
 )
 def test_contexts_of_each_keeps_a_reserved_str_beside_a_value_equal_to_it(equal):
@@ -186,9 +200,10 @@ def test_contexts_of_each_keeps_a_reserved_str_beside_a_value_equal_to_it(equal)
 
 
 def test_contexts_of_each_is_linear():
+    # CPU time (no preemption noise): quadratic, it takes about 20 s.
     body = [{"c": [str(n), str(n)]} for n in range(50_000)]
 
-    with deadline(2):
+    with deadline(10, cpu=True):
         assert len(_contexts_of_each_c(body)) == 50_000
 
 
@@ -995,6 +1010,18 @@ def test_an_update_does_not_compare_an_rbac_context_that_is_not_a_str(user, wrap
 
 
 @pytest.mark.django_db
+class SameAsAny(str):
+    """A str subclass equal (and not unequal) to any value."""
+
+    def __eq__(self, other):
+        return True
+
+    def __ne__(self, other):
+        return False
+
+    __hash__ = str.__hash__
+
+
 def test_an_update_tells_a_moved_str_rbac_context_by_its_characters(user):
     from types import SimpleNamespace
 
@@ -1010,7 +1037,8 @@ def test_an_update_tells_a_moved_str_rbac_context_by_its_characters(user):
         persisted=lambda saved, db: saved,
     )
 
-    moved = Impostor("B")  # equal to anything, yet moved from "A"
+    # Its own == and != say it is "A" still; its characters say it moved.
+    moved = SameAsAny("B")
 
     def save():
         instance.rbac_context = moved
@@ -1045,11 +1073,32 @@ def test_the_request_check_reads_the_contexts_once(user, written, monkeypatch):
     assert len(read) == 100
 
 
+def _may_request(request, contexts, list_request):
+    return access.may_request(
+        request, POST, contexts, {}, allow_undetermined=list_request
+    )
+
+
+def _authorize_request(request, contexts, list_request):
+    try:
+        access.authorize_request(request, POST, contexts, {}, list_request=list_request)
+    except access.AccessDenied:
+        return False
+    return True
+
+
 @pytest.mark.django_db
-@pytest.mark.parametrize("list_request", [False, True], ids=["one", "list"])
+@pytest.mark.parametrize(
+    "check",
+    [
+        pytest.param(_may_request, id="may_request"),
+        pytest.param(_authorize_request, id="authorize_request"),
+    ],
+)
+@pytest.mark.parametrize("list_request", [False, True], ids=["detail", "list"])
 @pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
 def test_the_request_check_decides_names_of_no_context_once(
-    user, list_request, everywhere, monkeypatch
+    user, check, list_request, everywhere, monkeypatch
 ):
     # Each is reached by a grant in every context only, so one decides all.
     from scoped_rbac.policy import RootPolicy
@@ -1066,9 +1115,7 @@ def test_the_request_check_decides_names_of_no_context_once(
         monkeypatch.setattr(RootPolicy, method, counted)
     contexts = [0, b"A", UserString("A"), 1.5, "B"] * 20
 
-    allowed = access.may_request(
-        _request(user), POST, contexts, {}, allow_undetermined=list_request
-    )
+    allowed = check(_request(user), contexts, list_request)
 
     assert allowed is everywhere
     # (should_allow asks evaluate: count the values, not the calls.)
@@ -1159,3 +1206,20 @@ def test_a_condition_on_another_field_reads_it_for_each_value(user, name, allowe
     else:
         with pytest.raises(access.AccessDenied):
             authorize()
+
+
+def test_a_plain_requests_form_is_the_one_refused():
+    # A plain HttpRequest keeps its form in POST (a WSGIRequest in _post).
+    from django.http import HttpRequest, QueryDict
+    from ninja.errors import ValidationError
+
+    from scoped_rbac.ninja.blocks import RbacBodyParser
+
+    request = HttpRequest()
+    request.POST = QueryDict("name=x&name=y")
+
+    with pytest.raises(ValidationError):
+        RbacBodyParser().parse_querydict(request.POST, [], request)
+    assert RbacBodyParser().parse_querydict(request.POST, ["name"], request) == {
+        "name": ["x", "y"]
+    }

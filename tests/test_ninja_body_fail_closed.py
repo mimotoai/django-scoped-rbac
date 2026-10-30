@@ -139,6 +139,15 @@ def put_form(request, pk: str, payload: Form[ExampleIn], obj):
     return _write(obj, payload)
 
 
+@router.patch("/form/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def patch_form(request, pk: str, payload: Form[ExamplePatch], obj):
+    for name, value in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, name, value)
+    obj.save()
+    return obj
+
+
 @router.put("/form-async/{pk}/", response=ExampleOut)
 @scrudful(load=load)
 async def put_form_async(request, pk: str, payload: Form[ExampleIn], obj):
@@ -591,11 +600,20 @@ def test_a_repeated_single_valued_form_field_is_refused(
     [
         # Any one context the body names passes the request-level check; the
         # object lands in "" (its rbac_context), checked after the save.
-        ("name=x&rbac_contexts=A&rbac_contexts=B", ["A"], 403),
-        ("name=x&rbac_contexts=A", ["A"], 403),
-        ("name=x&rbac_contexts=B", ["A"], 403),
-        ("name=x&rbac_contexts=B", ["", "A"], 201),
-        ("name=x&rbac_contexts=A&rbac_contexts=B", ["", "A"], 201),
+        pytest.param(
+            "name=x&rbac_contexts=A&rbac_contexts=B", ["A"], 403, id="A-B-granted-A"
+        ),
+        pytest.param("name=x&rbac_contexts=A", ["A"], 403, id="A-granted-A"),
+        pytest.param("name=x&rbac_contexts=B", ["A"], 403, id="B-granted-A"),
+        pytest.param(
+            "name=x&rbac_contexts=B", ["", "A"], 201, id="B-granted-default-and-A"
+        ),
+        pytest.param(
+            "name=x&rbac_contexts=A&rbac_contexts=B",
+            ["", "A"],
+            201,
+            id="A-B-granted-default-and-A",
+        ),
     ],
 )
 def test_contexts_a_form_names_are_checked_where_the_object_lands(
@@ -614,13 +632,15 @@ def test_contexts_a_form_names_are_checked_where_the_object_lands(
 
 @pytest.mark.parametrize(
     "body, status",
-    [("name=x&rbac_context=", 201), ("name=x&name=x&rbac_context=", 400)],
+    [
+        pytest.param("name=x&rbac_context=", 201, id="named-x"),
+        pytest.param("name=y&rbac_context=", 403, id="named-y"),
+    ],
 )
-def test_a_condition_never_sees_a_repeated_single_valued_field(
+def test_a_condition_reads_a_form_field_given_once_as_its_value(
     user, body, status, settings
 ):
-    # ``name == 'x'`` reads "x"; "x" given twice is refused (400) before any
-    # condition (a list field's values are all read: see the tags tests).
+    # (Given twice, it is refused before any condition: see #56's tests.)
     grant(user, {"http.POST": {EXAMPLE: {"condition": "name == 'x'"}}}, "")
     client = form_client(user, settings)
 
@@ -1002,39 +1022,65 @@ def test_a_repeated_query_parameter_is_read_as_by_ninja():
     assert response.json() == {"tag": "b", "tags": ["c", "d"]}
 
 
-@pytest.mark.parametrize("uniform", [True, False])
-def test_a_repeated_form_field_is_answered_by_each_error_style(
-    rf, monkeypatch, uniform
-):
-    # Our 400 problem, or (UNIFORM_ERRORS off) ninja's own 422.
-    from scoped_rbac import conf
+def test_the_parser_refuses_a_repeated_field_with_ninjas_validation_error(rf):
+    from ninja.errors import ValidationError
+
     from scoped_rbac.ninja.blocks import RbacBodyParser
 
-    handled = api
-    if not uniform:
-        monkeypatch.setattr(
-            conf,
-            "RESOLVED_SETTINGS",
-            conf.Settings([{"UNIFORM_ERRORS": {"ninja": False}}]),
-        )
-        handled = NinjaAPI(urls_namespace="test-ninja-repeated-native")
-        install_error_handlers(handled)
     request = rf.post("/", "name=x&name=y", content_type=URLENCODED)
 
-    with pytest.raises(Exception) as raised:
+    with pytest.raises(ValidationError) as raised:
         RbacBodyParser().parse_querydict(request.POST, [], request)
-    response = handled.on_exception(request, raised.value)
+    assert [e["loc"] for e in raised.value.errors] == [("form", "name")]
 
-    message = "A single value is expected; the field was given more than once."
+
+REPEATED_MESSAGE = "A single value is expected; the field was given more than once."
+
+
+@pytest.mark.parametrize("uniform", [True, False], ids=["uniform-400", "native-422"])
+def test_a_repeated_form_field_is_answered_by_each_error_style(
+    user, settings, monkeypatch, uniform
+):
+    # Our 400 problem, or (UNIFORM_ERRORS off when the API is built) ninja's
+    # own 422, through a request.
+    import types
+    import uuid
+
+    from django.test import override_settings
+
+    from scoped_rbac import conf
+
+    monkeypatch.setattr(
+        conf,
+        "RESOLVED_SETTINGS",
+        conf.Settings([{"UNIFORM_ERRORS": {"ninja": uniform}}]),
+    )
+    styled = NinjaAPI(urls_namespace=f"test-ninja-repeated-{uuid.uuid4().hex}")
+
+    @styled.post("/form/")
+    def styled_form(request, payload: Form[ExampleIn]):
+        return {"name": payload.name}
+
+    install_error_handlers(styled)
+    urls = types.ModuleType("styled_urls")
+    urls.urlpatterns = [path("styled/", styled.urls)]
+
+    with override_settings(ROOT_URLCONF=urls):
+        response = form_client(user, settings).post(
+            "/styled/form/", "name=x&name=y&rbac_context=", content_type=URLENCODED
+        )
+
     if uniform:
         assert response.status_code == 400, response.content
         assert json.loads(response.content)["errors"] == {
-            "name": [{"code": "invalid", "message": message}]
+            "name": [{"code": "invalid", "message": REPEATED_MESSAGE}]
         }
     else:
         assert response.status_code == 422, response.content
         assert json.loads(response.content) == {
-            "detail": [{"type": "repeated", "loc": ["form", "name"], "msg": message}]
+            "detail": [
+                {"type": "repeated", "loc": ["form", "name"], "msg": REPEATED_MESSAGE}
+            ]
         }
 
 
@@ -1227,3 +1273,48 @@ def test_a_form_read_before_its_parameters_gives_a_field_given_once_as_itself(rf
         "rbac_context": "A",
     }
     assert blocks.request_content(request_once) == {"name": "x", "tags": "a"}
+
+
+# Files are read as by ninja: a file given twice is ninja's last one.
+
+
+def test_a_repeated_file_is_read_as_by_ninja(user):
+    client = Client()
+    client.force_login(user)
+    body, content_type = _multipart(
+        {
+            "file": [io.BytesIO(b"x"), io.BytesIO(b"xyz")],
+            "name": "n",
+            "rbac_context": "B",
+        }
+    )
+
+    response = client.post("/ninja/upload-form/", body, content_type=content_type)
+
+    assert response.status_code == 200, response.content
+    assert response.json() == {"name": "n", "size": 3}
+
+
+# A form PATCH is checked in its destination (rbac_load), and a field it gives
+# twice refused first.
+
+
+@pytest.mark.parametrize(
+    "body, status",
+    [
+        pytest.param("rbac_context=", 200, id="staying-in-default"),
+        pytest.param("rbac_context=B", 403, id="moving-to-B"),
+        pytest.param("rbac_context=&rbac_context=", 400, id="default-twice"),
+    ],
+)
+def test_a_form_patch_is_checked_in_its_destination(user, item, settings, body, status):
+    grant(user, {"http.PATCH": [EXAMPLE]}, "")
+    client = form_client(user, settings)
+
+    response = client.generic(
+        "PATCH", f"/ninja/form/{item.pk}/", body, content_type=URLENCODED
+    )
+
+    assert response.status_code == status, response.content
+    item.refresh_from_db()
+    assert item.rbac_context == ""

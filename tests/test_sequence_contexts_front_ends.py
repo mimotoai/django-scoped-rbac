@@ -763,7 +763,10 @@ def test_a_mixed_json_rbac_context_logs_each_type_once(user, everywhere, caplog)
         )
         assert response.status_code == (400 if everywhere else 403), response.content
 
-    assert _logged_on_both(caplog, request) == _alike([INT, FLOAT, BOOL, DICT])
+    logged = _logged_on_both(caplog, request)
+    for front_end in FRONT_ENDS:
+        assert len(logged[front_end]) == 4
+        assert set(logged[front_end]) == {INT, FLOAT, BOOL, DICT}
 
 
 # A SimpleLazyObject is one context, never evaluated (not even to tell whether
