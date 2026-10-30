@@ -1318,3 +1318,53 @@ def test_a_form_patch_is_checked_in_its_destination(user, item, settings, body, 
     assert response.status_code == status, response.content
     item.refresh_from_db()
     assert item.rbac_context == ""
+
+
+# A positive condition passes a list rbac_context of values it allows: each
+# value is read as its object's rbac_context (#56).
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+@pytest.mark.parametrize(
+    "condition",
+    [
+        pytest.param("rbac_context == 'A'", id="equal"),
+        pytest.param("rbac_context in ['A', 'B']", id="in"),
+        pytest.param("rbac_context.startsWith('A')", id="startsWith"),
+    ],
+)
+def test_a_positive_condition_passes_a_form_list_given_once(
+    user, settings, encoding, condition
+):
+    grant(user, {"http.POST": {EXAMPLE: {"condition": condition}}}, "*")
+    client = form_client(user, settings)
+    body, content_type = _form([("name", "x"), ("rbac_context", "A")])[encoding]
+
+    response = client.post("/ninja/each-context/", body, content_type=content_type)
+
+    assert response.status_code == 201, response.content
+    assert _stored_contexts() == ["A"]
+
+
+@pytest.mark.parametrize(
+    "contexts, stored",
+    [
+        pytest.param(["A", "B"], ["A", "B"], id="A-and-B"),
+        pytest.param(["A", "C"], [], id="A-and-C"),
+    ],
+)
+def test_a_positive_condition_passes_a_json_list_it_allows(user, contexts, stored):
+    grant(
+        user, {"http.POST": {EXAMPLE: {"condition": "rbac_context in ['A', 'B']"}}}, "*"
+    )
+    client = Client()
+    client.force_login(user)
+
+    response = client.post(
+        "/ninja/each-context-json/",
+        json.dumps({"name": "x", "rbac_context": contexts}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == (201 if stored else 403), response.content
+    assert _stored_contexts() == stored

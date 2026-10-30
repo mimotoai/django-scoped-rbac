@@ -778,7 +778,13 @@ def authorize_request(
     object in each) needs `permission` in each of its values, each checked as
     the object written there: `resource` with that value as its
     ``rbac_context``, which its conditions read (a negated one, ``rbac_context
-    != 'x'``, is true of the list ``["x"]``, not of ``"x"``).
+    != 'x'``, is true of the list ``["x"]``, not of ``"x"``; a positive one,
+    ``rbac_context == 'x'``, of ``"x"``, not of ``["x"]``). Each of
+    `contexts` that is a value of the list is read so too; one a
+    ``contexts_from`` names from elsewhere is checked with `resource` as it
+    is. When `contexts` are the list's own values (the default), every value
+    allowing the request, one does. Each distinct value is checked once, and
+    `resource` is copied only for a value whose check evaluates a condition.
 
     `contexts` that are `written` (the default: the contexts a body writes, or
     any a caller names) are refused first if one is reserved (``__``-prefixed,
@@ -796,21 +802,137 @@ def authorize_request(
     names = list(_flattened(contexts))
     if written:
         check_not_reserved(names)
-    if not _may_request_in(
-        request, permission, names, resource, allow_undetermined=list_request
-    ):
-        raise AccessDenied()
     column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
-    if bodies.is_array(column) and not (
-        column
-        and all(
-            may_request(
-                request, permission, [value], {**resource, "rbac_context": value}
-            )
-            for value in column
-        )
-    ):
+    if not bodies.is_array(column):
+        if not _may_request_in(
+            request, permission, names, resource, allow_undetermined=list_request
+        ):
+            raise AccessDenied()
+        return
+    value_resources = _check_each_value(request, permission, column, resource)
+    if _read_from(contexts, column):
+        return  # Every value allows the request: one of them does.
+    effective_policy = policy_for(request)
+
+    def whole():
+        return resource
+
+    unnamed_read = False
+    for name in names:
+        if type(name) is _Unnamed:
+            if unnamed_read:
+                continue
+            unnamed_read = True
+            name_resource = whole
+        else:
+            name_resource = value_resources.get(name, whole)
+        if _decided(
+            effective_policy,
+            permission,
+            name,
+            name_resource,
+            allow_undetermined=list_request,
+        ):
+            return
+    raise AccessDenied()
+
+
+def _check_each_value(request, permission, column, resource) -> dict:
+    """
+    Raise `AccessDenied` unless `permission` is allowed in each value of
+    `column`, a body's list ``rbac_context``, checked as the object written
+    there: `resource` with that value as its ``rbac_context`` (built only if a
+    condition is evaluated). Each distinct value is checked once: a ``str``
+    by its characters, a number, bool or ``null`` by its type and value (any
+    other value each time). Return the resource of each ``str`` context the
+    column names, by name.
+    """
+    if not column:
         raise AccessDenied()
+    effective_policy = policy_for(request)
+    resources = {}
+    checked = set()
+    for value in column:
+        name = _exact_str(value)
+        if name is not None:
+            key = (str, name)
+            value_names = (name,)
+        else:
+            key = _scalar_key(value)
+            value_names = None
+        if key is not None:
+            if key in checked:
+                continue
+            checked.add(key)
+        if value_names is None:
+            value_names = list(_flattened([value]))
+        value_resource = _with_rbac_context(resource, value)
+        for value_name in value_names:
+            if type(value_name) is str:
+                resources.setdefault(value_name, value_resource)
+        if not any(
+            _decided(
+                effective_policy,
+                permission,
+                value_name,
+                value_resource,
+                allow_undetermined=False,
+            )
+            for value_name in value_names
+        ):
+            raise AccessDenied()
+    return resources
+
+
+#: The JSON scalars that are not strings: one of each value is checked.
+_SCALAR_KEYS = frozenset({int, float, bool, type(None)})
+
+
+def _scalar_key(value):
+    """`value`'s key among the values checked, for a JSON scalar that is not
+    a string (by type, so ``True`` is not ``1``), else ``None``."""
+    kind = type(value)
+    return (kind, value) if kind in _SCALAR_KEYS else None
+
+
+def _with_rbac_context(resource, value):
+    """A function giving `resource` with `value` as its ``rbac_context`` (a
+    shallow copy, made once, when first asked for)."""
+    made = []
+
+    def made_resource():
+        if not made:
+            made.append({**resource, "rbac_context": value})
+        return made[0]
+
+    return made_resource
+
+
+def _read_from(contexts, column) -> bool:
+    """Whether `contexts` are `column`'s own values, as the default
+    ``contexts_from`` gives them (each the very object)."""
+    return (
+        isinstance(contexts, list | tuple)
+        and len(contexts) == len(column)
+        and all(c is v for c, v in zip(contexts, column, strict=True))
+    )
+
+
+def _decided(effective_policy, permission, name, resource, *, allow_undetermined):
+    """Whether `permission` is allowed in `name` (``UNDETERMINED`` too with
+    `allow_undetermined`). `resource` is a function giving the resource, asked
+    for only if a condition must be evaluated: a grant allowing in `name`
+    whatever the resource, or none that could, decides without it."""
+    keys = (name, *permission)
+    node = effective_policy.policy
+    if node._grants_outright(keys):
+        return True
+    if not node._may_grant(keys):
+        return False
+    decision = effective_policy.evaluate(permission, name, resource())
+    if allow_undetermined:
+        return decision is not policy.Decision.DENIED
+    return decision is policy.Decision.ALLOWED
 
 
 def scope_queryset(

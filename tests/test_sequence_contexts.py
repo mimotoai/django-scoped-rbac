@@ -1223,3 +1223,108 @@ def test_a_plain_requests_form_is_the_one_refused():
     assert RbacBodyParser().parse_querydict(request.POST, ["name"], request) == {
         "name": ["x", "y"]
     }
+
+
+# The check of each value of a list rbac_context costs linear time without
+# conditions (no copy of the body per value) and for repeated values (each
+# distinct one is checked once).
+
+
+def _big_body(values, k):
+    body = {f"k{i}": 0 for i in range(k)}
+    body["rbac_context"] = values
+    return body
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "values, grant_in",
+    [
+        pytest.param(["A"] * 100_000, "A", id="one-value-repeated"),
+        pytest.param([f"A{i}" for i in range(100_000)], "*", id="distinct-values"),
+        pytest.param([0] * 100_000, "*", id="a-number-repeated"),
+    ],
+)
+def test_each_value_of_a_large_column_is_checked_in_linear_time(user, values, grant_in):
+    # A copy of the 100 000 fields per value, as quadratic, takes about 30 s
+    # of CPU; linear, well under a second.
+    grant(user, {"http.POST": [EXAMPLE]}, grant_in)
+    body = _big_body(values, 100_000)
+
+    with deadline(10, cpu=True):
+        access.authorize_request(
+            _request(user), POST, list(values), body, list_request=False
+        )
+
+
+# A condition reads each value of a list rbac_context as its rbac_context, in
+# the check that one context allows the request as in the check of every
+# value: a positive condition passes a list of values it allows.
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "condition",
+    [
+        pytest.param("rbac_context == 'A'", id="equal"),
+        pytest.param("rbac_context in ['A', 'B']", id="in"),
+        pytest.param("rbac_context.startsWith('A')", id="startsWith"),
+    ],
+)
+@pytest.mark.parametrize(
+    "column, allowed",
+    [
+        pytest.param(["A"], True, id="A"),
+        pytest.param(["A", "A"], True, id="A-twice"),
+        pytest.param(["A", "C"], False, id="A-and-C"),
+        pytest.param("A", True, id="A-not-listed"),
+    ],
+)
+def test_a_positive_condition_reads_each_value_of_the_column(
+    user, condition, column, allowed
+):
+    grant(user, {"http.POST": {EXAMPLE: {"condition": condition}}}, "*")
+    resource = {"rbac_context": column, "name": "x"}
+
+    def authorize():
+        access.authorize_request(
+            _request(user),
+            POST,
+            access.body_contexts(resource),
+            resource,
+            list_request=False,
+        )
+
+    if allowed:
+        authorize()
+    else:
+        with pytest.raises(access.AccessDenied):
+            authorize()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "condition, allowed",
+    [
+        pytest.param("rbac_context == ['A']", True, id="reading-the-list"),
+        pytest.param("rbac_context == 'A'", False, id="reading-a-value"),
+    ],
+)
+def test_a_context_named_elsewhere_reads_the_whole_body(user, condition, allowed):
+    # A contexts_from of your own naming "Z" (not a value of the column): the
+    # request is checked in Z with the body as it is (its list rbac_context);
+    # the column's value "A" is checked as its own object.
+    grant(user, {"http.POST": {EXAMPLE: {"condition": "rbac_context == 'A'"}}}, "A")
+    grant(user, {"http.POST": {EXAMPLE: {"condition": condition}}}, "Z")
+    resource = {"rbac_context": ["A"], "name": "x"}
+
+    def authorize():
+        access.authorize_request(
+            _request(user), POST, ["Z"], resource, list_request=False
+        )
+
+    if allowed:
+        authorize()
+    else:
+        with pytest.raises(access.AccessDenied):
+            authorize()
