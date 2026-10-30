@@ -427,9 +427,9 @@ destination. An empty list is refused. The contexts may be given in any sequence
 string, which is one context: a ``str``, ``bytes``, ``bytearray``,
 ``memoryview`` or ``UserString`` (subclasses included, such as a ``StrEnum``
 member), a string-like sequence of your own (one whose first item is of its
-own type, one long and equal to its own first item), or an iterable that
-iterates to the characters of a string and equals it (a lazy string). A value
-that cannot be iterated (a number) is one context too. A context that is itself an
+own type, one long and equal to its own first item), or a lazy string (a
+``django.utils.functional.Promise``, not evaluated). A value that cannot be
+iterated (a number) is one context too. A context that is itself an
 array stands for each of its own; contexts nested in a cycle, nested deeper than
 100 000, or that raise when read are refused (403), as are contexts a
 ``contexts_from`` returns that cannot be read.

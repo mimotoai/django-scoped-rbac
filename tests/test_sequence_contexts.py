@@ -191,7 +191,7 @@ class Iterated:
 
 class Spelled(Iterated):
     """An iterable of your own that iterates to the characters of a string
-    and equals it, as a lazy string does."""
+    and equals it (as a lazy string does): its items are its contexts."""
 
     def __init__(self, text):
         super().__init__(text)
@@ -206,12 +206,37 @@ class Spelled(Iterated):
 
 class Unequal(Iterated):
     """An iterable of your own iterating to characters, that cannot be
-    compared."""
+    compared: its items are its contexts."""
 
     def __eq__(self, other):
         raise RuntimeError("cannot be compared")
 
     __hash__ = None
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(lambda: Spelled("AB"), id="string-like-iterable"),
+        pytest.param(lambda: Unequal("AB"), id="incomparable-iterable"),
+    ],
+)
+def test_as_contexts_reads_an_iterable_of_your_own_as_its_items(make):
+    # Only a Sequence that is not an array, or a lazy value, is one context.
+    assert access.as_contexts(make()) == ["A", "B"]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [pytest.param("AB", id="lazy-str"), pytest.param(5, id="lazy-int")],
+)
+def test_as_contexts_does_not_call_the_lazy_function(result):
+    calls = []
+    value = lazy(_counted(calls, result), type(result))()
+
+    (context,) = access.as_contexts(value)
+
+    assert context is value and calls == []
 
 
 def _five():
@@ -224,8 +249,6 @@ def _five():
         pytest.param(lambda: lazystr("AB"), id="lazystr"),
         pytest.param(lambda: lazystr(""), id="empty-lazystr"),
         pytest.param(lambda: gettext_lazy("AB"), id="gettext_lazy"),
-        pytest.param(lambda: Spelled("AB"), id="string-like-iterable"),
-        pytest.param(lambda: Unequal("AB"), id="incomparable-iterable"),
         pytest.param(lambda: 5, id="int"),
         pytest.param(lambda: lazy(_five, int)(), id="lazy-int"),
         pytest.param(lambda: object(), id="object"),

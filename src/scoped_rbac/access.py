@@ -13,6 +13,7 @@ from typing import Any
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models, transaction
 from django.db.models import Q, QuerySet
+from django.utils.functional import Promise
 
 from . import bodies, policy
 from .conf import (
@@ -473,40 +474,24 @@ def as_contexts(value):
     """`value`, contexts as a ``contexts_from`` or a caller gives them, in the
     one shape every check reads: ``None`` stays ``None`` (no context
     written); an array (:func:`scoped_rbac.bodies.is_array`) or any other
-    iterable (a set, a generator, a ``QuerySet``) is a list of its items; a
-    string is one context, not its characters: a sequence that is not an
-    array (a ``str``, ``bytes``, ``UserString``, ...) or an iterable of your
-    own that iterates to the characters of a string and equals it (a lazy
-    string, ``gettext_lazy``); so is any other value (a number, a lazy
-    number, an object), that cannot be iterated. A context that is not a
-    ``str`` then names no context (:func:`context_name`)."""
+    iterable (a set, a generator, a ``QuerySet``, an iterable of your own) is
+    a list of its items; a string is one context, not its characters: a
+    sequence that is not an array (a ``str``, ``bytes``, ``UserString``, ...)
+    or a lazy value (a ``django.utils.functional.Promise``, e.g.
+    ``gettext_lazy``, which is not evaluated); so is any value that cannot
+    be iterated (a number, an object). A context that is not a ``str`` then
+    names no context (:func:`context_name`)."""
     if value is None:
         return None
     if bodies.is_array(value):
         return list(value)
-    if isinstance(value, Sequence):
+    if isinstance(value, Sequence | Promise):
         return [value]
     try:
         items = iter(value)
     except TypeError:  # not iterable: one value
         return [value]
-    items = list(items)
-    return [value] if _spells(value, items) else items
-
-
-def _spells(value, items) -> bool:
-    """Whether `value`, iterating to `items`, is a string of characters: each
-    item is one character, and `value` equals them joined (a lazy string
-    does). One that cannot be compared is taken for one (one context, naming
-    none), rather than read as its characters."""
-    if not all(type(item) is str and len(item) == 1 for item in items):
-        return False
-    try:
-        return (value == "".join(items)) is True
-    except TimeoutError:
-        raise
-    except Exception:
-        return True
+    return list(items)
 
 
 def call_contexts_from(contexts_from, body, *, where: str | None = None):
