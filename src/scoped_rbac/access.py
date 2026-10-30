@@ -7,7 +7,6 @@ framework, so the DRF classes and other front ends can share it.
 import functools
 import logging
 import unicodedata
-from collections import UserString
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -218,10 +217,11 @@ _INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Mn", "Me"})
 
 
 class _Unnamed:
-    """A context that is not a string (a ``bytes``, a number, a value of your
-    own that only compares or hashes as a string): it names no context of a
-    policy, so only a grant in every context (``"*"``) reaches it. One per
-    value, equal only to itself."""
+    """A context that is not a ``str`` (a lazy string, a ``UserString``, an
+    object passing as a ``str``, ``bytes``, a number, a value of your own): it
+    names no context of a policy, so only a grant in every context (``"*"``)
+    reaches it. One per value, equal only to itself. Its ``value`` is the
+    value given, never read."""
 
     __slots__ = ("value",)
 
@@ -229,59 +229,73 @@ class _Unnamed:
         self.value = value
 
     def __repr__(self):
-        return f"<not a context name: {self.value!r}>"
+        kind = type(self.value)
+        return f"<not a context name: a {kind.__module__}.{kind.__qualname__}>"
 
 
 def context_name(context):
     """
     `context` in the one shape the checks read, the name a policy is looked
-    up by: the exact ``str`` of its characters for a ``str`` (a subclass,
-    such as a ``StrEnum`` member, as its value; one hashing or comparing as
-    another name as its own characters); for a ``collections.UserString``, a
-    lazy string (a ``django.utils.functional.Promise`` whose value is a
-    ``str``, e.g. ``gettext_lazy``) or an object passing as a ``str`` (a
-    ``SimpleLazyObject``), the exact ``str`` it stands for; any other value
-    (``bytes``, a number, a lazy number, a value of your own) a name of no
-    context (`_Unnamed`), which only a grant in every context (``"*"``)
-    reaches. So no value can find a policy's context by hashing and comparing
-    as its name (``"__SOME_CONTEXT__"`` included) without being read, and
-    checked, as that name.
+    up by. A context name is a ``str`` and nothing else: a ``str`` is the
+    exact ``str`` of its characters (a subclass, such as a ``StrEnum`` member,
+    as its value; one hashing or comparing as another name as its own
+    characters). Any other value names no context (`_Unnamed`), which only a
+    grant in every context (``"*"``) reaches: a lazy string
+    (``gettext_lazy``, ``lazystr``), a ``collections.UserString``, an object
+    passing as a ``str`` (a ``SimpleLazyObject``), ``bytes``, a number, a
+    value of your own. Such a value is never read (no ``str()``, and a lazy
+    one's function is not called), and is logged at WARNING, naming its type
+    (not its value). Most come from Python code of your own (a
+    ``contexts_for``, a ``contexts_from``, an ``rbac_context`` set in
+    memory), which should give ``str`` contexts; a number a request body
+    names is logged too. ``None`` (a JSON ``null``, a column without a value)
+    names no context either, and is not logged. So no value can find a
+    policy's context by hashing and comparing as its name
+    (``"__SOME_CONTEXT__"`` included) without being that name.
     """
-    if type(context) is str or isinstance(context, _Unnamed):
-        return context
+    name, unnamed = _name(context)
+    if unnamed:
+        _log_unnamed(context)
+    return name
+
+
+def _name(context):
+    """:func:`context_name` without logging: the name of `context`, and
+    whether it is a value (not ``None``) read as naming no context."""
+    if type(context) is _Unnamed:
+        return context, False
     name = _exact_str(context)
-    if name is None and isinstance(context, str | UserString | Promise):
-        try:
-            text = _promised(context) if isinstance(context, Promise) else str(context)
-        except Exception:  # a value that cannot be read: no name
-            text = None
-        name = _exact_str(text)
-    return _Unnamed(context) if name is None else name
+    if name is not None:
+        return name, False
+    return _Unnamed(context), context is not None
 
 
 def _exact_str(value):
     """The exact ``str`` of the characters of `value`, a ``str`` (subclasses
-    included), or ``None``: ``str.__str__`` reads the characters, not a
-    subclass's ``__str__``, ``__hash__`` or ``__eq__``, and refuses an object
-    only passing as a ``str``."""
-    if type(value) is str:
+    included), or ``None`` for any other value. ``str.__str__`` reads the
+    characters, not a subclass's ``__str__``, ``__hash__`` or ``__eq__``. Only
+    `value`'s type is looked at (``isinstance`` would ask an object passing as
+    a ``str``, a ``SimpleLazyObject``, for its ``__class__``, calling its
+    function)."""
+    kind = type(value)
+    if kind is str:
         return value
-    if not isinstance(value, str):
-        return None
-    try:
+    if issubclass(kind, str):
         return str.__str__(value)
-    except TypeError:  # e.g. a SimpleLazyObject, passing as a str
-        return None
+    return None
 
 
-def _promised(promise):
-    """The value the lazy object `promise` stands for (as pickling it
-    reads it: its function and arguments), or ``None`` when it cannot tell."""
-    try:
-        _unpickle, (function, args, kwargs, *_types) = promise.__reduce__()
-    except Exception:
-        return None
-    return function(*args, **kwargs)
+def _log_unnamed(context):
+    """Log that `context`, not a ``str``, names no context: by its type, as
+    its value is your data (and reading it could call a lazy function)."""
+    kind = type(context)
+    logger.warning(
+        'A context of type %s.%s is not a str: it names no context, so only a '
+        'grant in every context ("*") reaches it. Give contexts as str (e.g. '
+        'from contexts_for or contexts_from).',
+        kind.__module__,
+        kind.__qualname__,
+    )
 
 
 def is_reserved_context(context):
@@ -290,13 +304,14 @@ def is_reserved_context(context):
     removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
     filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
     with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). It is read as
-    :func:`context_name` reads it: a ``UserString`` or a lazy string as the
-    ``str`` it stands for. Any other context that is not a string (``bytes``,
-    a number, a value of your own) is never reserved: it names no context, so
-    only a grant in every context (``"*"``) reaches it.
+    :func:`context_name` reads it, without logging: a ``str`` (subclasses
+    included) by its characters. A context that is not a ``str`` (a lazy
+    string, a ``UserString``, ``bytes``, a number, a value of your own) is
+    never reserved: it names no context, so only a grant in every context
+    (``"*"``) reaches it.
     """
-    context = context_name(context)
-    if not isinstance(context, str):
+    context = _exact_str(context)
+    if context is None:
         return False
     normalized = unicodedata.normalize("NFKC", context)
     visible = "".join(
@@ -669,7 +684,9 @@ def check_object_access(
     """Return if `permission` is allowed on `obj` in any of `contexts`. Otherwise
     raise `AccessDenied` if the user may read (``http.GET``) `obj` there, else
     `ObjectNotFound`: an object the user cannot read is hidden, whatever the
-    method, rather than revealed by a 403."""
+    method, rather than revealed by a 403. Each context is read by its name
+    once (:func:`context_name`), for both checks."""
+    contexts = [context_name(c) for c in usable_contexts(contexts)]
     if may_act_on(request, permission, obj, contexts):
         return
     if may_read(request, permission.resource_type, obj, contexts):
@@ -720,10 +737,12 @@ def authorize_request(
     no context: ``written=False``), is not.
 
     Every call evaluates the check (a write's hooks may make it two or three
-    times, each seeing the body as it is then).
+    times, each seeing the body as it is then). Each context is read by its
+    name once (:func:`_flattened`), for both checks.
     """
+    contexts = list(_flattened(contexts))
     if written:
-        check_not_reserved(_flattened(contexts))
+        check_not_reserved(contexts)
     if not may_request(
         request, permission, contexts, resource, allow_undetermined=list_request
     ):
@@ -992,11 +1011,21 @@ def _filter_per_object(queryset, policy, permission, request, contexts_fors, sco
     a context granting it outright is kept without evaluation, the others
     evaluated with the object as the resource of their conditions. Each
     ``contexts_for`` is called once per object: a ``get_queryset`` should
-    prefetch the relations it reads.
+    prefetch the relations it reads. A context that is not a ``str`` is
+    logged once per list (:func:`context_name`), not once per object.
     """
+    logged = False
+
+    def name(context):
+        nonlocal logged
+        named, unnamed = _name(context)
+        if unnamed and not logged:
+            logged = True
+            _log_unnamed(context)
+        return named
 
     def allowed(obj, contexts, resource):
-        contexts = [context_name(c) for c in usable_contexts(contexts)]
+        contexts = [name(c) for c in usable_contexts(contexts)]
         if not contexts:
             return False
         if scope.unrestricted or any(c in scope.outright for c in contexts):
