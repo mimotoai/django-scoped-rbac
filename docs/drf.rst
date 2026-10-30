@@ -319,8 +319,10 @@ Errors are problem details while ``UNIFORM_ERRORS`` is on for ``"drf"``. An
 ``access.authorized_list`` or ``access.filter_authorized`` called in a view) is
 answered as the ninja front end answers it: 403 (401 unauthenticated), 404,
 400 ``reserved_rbac_context`` / ``primary_key_changed`` /
-``conditional_list_too_large``, and another subclass with its status, code and
-message. Your own
+``conditional_list_too_large``, ``InvalidContext`` as a validation problem (code
+``invalid``, detail "Invalid input.", its message under ``errors.rbac_context``),
+and another subclass with its status, code and message (a ``field`` attribute of
+your own does not make it a validation problem). Your own
 DRF ``ValidationError`` messages are replaced by scoped-rbac's canonical wording for
 their code (``required``, ``invalid``, ...), unless you raise them with the code
 ``scoped_rbac_invalid``, which keeps the message and reports code ``invalid``:

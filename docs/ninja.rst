@@ -473,7 +473,8 @@ Errors
 ======
 
 ``install_error_handlers`` answers as DRF: access errors (403, 404, 400 reserved
-context, primary key change and ``conditional_list_too_large``, 401 for the
+context, primary key change and ``conditional_list_too_large``, 400 validation
+problem for ``InvalidContext``: ``rbac_context``, ``invalid``; 401 for the
 anonymous), ninja's validation errors as
 400 problems keyed by dotted field path (without ``body``/``query``/``path``
 prefixes), a body that is not JSON as 400 ``parse_error``, a body of another media
