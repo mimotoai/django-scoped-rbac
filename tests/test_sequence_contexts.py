@@ -1009,7 +1009,6 @@ def test_an_update_does_not_compare_an_rbac_context_that_is_not_a_str(user, wrap
     assert rechecked == [instance.rbac_context]
 
 
-@pytest.mark.django_db
 class SameAsAny(str):
     """A str subclass equal (and not unequal) to any value."""
 
@@ -1022,6 +1021,7 @@ class SameAsAny(str):
     __hash__ = str.__hash__
 
 
+@pytest.mark.django_db
 def test_an_update_tells_a_moved_str_rbac_context_by_its_characters(user):
     from types import SimpleNamespace
 

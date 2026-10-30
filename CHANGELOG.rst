@@ -79,8 +79,14 @@ Unreleased
   - Both front ends: each value of a list ``rbac_context`` (a JSON array, a
     list ``Form`` field) is checked as the object written there, the body
     with that value as its ``rbac_context`` (it was checked against the whole
-    list). ``{"rbac_context": ["secret"]}`` is now a 403 on both front ends,
-    where the check passed and the field then refused the list (400).
+    list), in the check of every value as in the check that one of the
+    contexts allows the request: ``rbac_context == 'A'`` allows ``["A"]``,
+    ``rbac_context != 'secret'`` refuses ``["public", "secret"]``. A context
+    a ``contexts_from`` names from elsewhere is checked with the body as it
+    is. Each distinct value is checked once, and the body is copied only for
+    a value whose check evaluates a condition (linear time without
+    conditions). ``{"rbac_context": ["secret"]}`` is now a 403 on both front
+    ends, where the check passed and the field then refused the list (400).
 
   An operation without ``Form`` parameters that reads ``request.POST`` itself
   must read every value with ``getlist``, or use ``save_checked``

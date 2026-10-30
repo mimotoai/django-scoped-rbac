@@ -372,8 +372,11 @@ A PUT or POST is checked twice, on both front ends:
    ``rbac_context`` (a JSON array, or a list ``Form`` field in ninja, e.g. a bulk
    create writing an object in each) needs **each** of its values, each checked
    as the object written there: a condition reads that value as its
-   ``rbac_context`` (so ``rbac_context != 'secret'`` refuses ``["public",
-   "secret"]``). A body's ``rbac_contexts`` is not among them. A body naming a reserved context
+   ``rbac_context``, in the check of every value as in the check that one of
+   the contexts allows the request (so ``rbac_context != 'secret'`` refuses
+   ``["public", "secret"]``, and ``rbac_context in ['A', 'B']`` allows ``["A",
+   "B"]``); a context a ``contexts_from`` names from elsewhere is checked with
+   the body as it is. A body's ``rbac_contexts`` is not among them. A body naming a reserved context
    (``__``-prefixed, ``__SOME_CONTEXT__`` included, or ``"*"``) is refused first, a
    400 ``reserved_rbac_context``, whatever the user's grants. A PATCH is checked in
    the contexts it writes too (only if it writes one: without it the object keeps

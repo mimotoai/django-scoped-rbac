@@ -406,12 +406,13 @@ def body_contexts(content) -> list | None:
     (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
     the ninja ``default_contexts_from``): its ``rbac_context`` column, each
     value of an array (any sequence but a string,
-    :func:`scoped_rbac.bodies.is_array`; e.g. a form field given more than
-    once, each of which :func:`authorize_request` then requires), or ``None``
+    :func:`scoped_rbac.bodies.is_array`; e.g. a JSON array or a list ``Form``
+    field, each value of which :func:`authorize_request` then requires), or
+    ``None``
     when the body has none (it writes no context; :func:`request_contexts`
-    then decides by method). A body's ``rbac_contexts`` is not among them: a model that writes
-    several contexts names them in a ``contexts_from`` of its own (any one
-    allowed suffices there).
+    then decides by method). A body's ``rbac_contexts`` is not among them: a
+    model that writes several contexts names them in a ``contexts_from`` of
+    its own (any one allowed suffices there).
 
     The ``contexts_from`` contract, for every front end and building block:
     given the body as a mapping (``{}`` for a body that is not a JSON object,

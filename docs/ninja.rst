@@ -250,7 +250,11 @@ read, with the parser ``install_error_handlers`` sets:
 * a form (``application/x-www-form-urlencoded``, ``multipart/form-data``) is
   authorized by ``request.POST``, the fields ninja's ``Form`` parameters read,
   whatever its ``Content-Length`` (under ASGI Django builds ``request.POST`` from
-  the whole body). In an operation with ``Form`` parameters, a form field given
+  the whole body), as the handler gets them once the parameters are read: by
+  the handler or its ``load`` (``rbac_load``), not by a scrudful ``before``
+  hook, which runs before the parameters are read (a list field given once is
+  then still its value; the library's ``item_check`` reads JSON only). In an
+  operation with ``Form`` parameters, a form field given
   more than once that is not a list ``Form`` field (a ``list[str]`` ``Form``
   parameter, or such a field of a ``Form`` schema) is refused, a 400 validation
   error naming the field, before anything is checked or written: ninja would
@@ -264,7 +268,10 @@ read, with the parser ``install_error_handlers`` sets:
   authorized, and a condition reads that list. A list ``rbac_context`` (e.g. a
   bulk create writing an object in each) needs each of its values, each checked
   as the object written there: a condition reads that value as its
-  ``rbac_context``. An ``rbac_contexts`` list counts only through a
+  ``rbac_context``, in the check that one of the contexts allows the request
+  too (so ``rbac_context == 'A'`` passes ``rbac_context=A`` given once, and
+  ``rbac_context != 'secret'`` refuses ``secret`` among others). An
+  ``rbac_contexts`` list counts only through a
   ``contexts_from`` that names it (any one of its contexts then;
   ``save_checked`` checks where the object lands). An operation without
   ``Form`` parameters that reads ``request.POST`` itself is not covered: it

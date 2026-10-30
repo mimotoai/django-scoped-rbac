@@ -661,13 +661,14 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
     The destination of a PATCH that writes contexts, after the lookup and the
     object check (where DRF's post-save check of the new ``rbac_context``
     comes): the contexts ``contexts_from`` says the body writes (by default its
-    ``rbac_context``), any one of them (each value of a repeated
-    ``rbac_context``), or nothing when it returns ``None`` (the PATCH writes
-    no context: the object keeps its own), reserved ones
-    refused (400), else one of them must allow the method, with the object as
-    the PATCH would leave it as the resource. A body that cannot be read is
-    not checked here: nothing is written from it (a typed body parameter has
-    already refused it, a handler reading it later refuses it).
+    ``rbac_context``), or nothing when it returns ``None`` (the PATCH writes no
+    context: the object keeps its own), reserved ones refused (400), else one
+    of them must allow the method, with the object as the PATCH would leave it
+    as the resource; each value of a list ``rbac_context`` must allow it, each
+    checked as the object written there (:func:`access.authorize_request`).
+    A body that cannot be read is not checked here: nothing is written from
+    it (a typed body parameter has already refused it, a handler reading it
+    later refuses it).
     """
     try:
         content = _contexts_content(request)
