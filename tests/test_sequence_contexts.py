@@ -24,7 +24,7 @@ from scoped_rbac.bodies import is_array
 from scoped_rbac.policy import Permission
 
 from .deadline import deadline
-from .helpers import EXAMPLE, grant
+from .helpers import EXAMPLE, grant, granted
 from .models import ExampleAccessControlledModel
 from .sequences import (
     Chars,
@@ -531,13 +531,6 @@ NOT_A_STR_VALUES = [
     pytest.param(lambda: object(), id="object"),
 ]
 
-#: The names a test grants in: what the values above would stand for.
-NAMES = ("A", "5", "1.5", "True")
-
-
-def _five():
-    return 5
-
 
 def _counted(calls, value):
     def read():
@@ -547,24 +540,13 @@ def _counted(calls, value):
     return read
 
 
-def _granted(user, permissions, everywhere):
-    """`user` granted `permissions` in each of `NAMES`, and in every context
-    too when `everywhere`."""
-    from .helpers import assign, make_role
-
-    for name in NAMES:
-        grant(user, permissions, name)
-    if everywhere:
-        assign(user, make_role(permissions), "*")
-
-
 @pytest.mark.django_db
 @pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
 @pytest.mark.parametrize("make", NOT_A_STR_VALUES)
 def test_a_value_that_is_not_a_str_is_reached_only_by_any_context(
     user, make, everywhere
 ):
-    _granted(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, everywhere)
+    granted(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, everywhere)
     get = Permission("http.GET", EXAMPLE)
     obj = ExampleAccessControlledModel(name="x", rbac_context="A")
 
@@ -578,7 +560,7 @@ def test_a_value_that_is_not_a_str_is_reached_only_by_any_context(
 @pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
 def test_none_among_contexts_is_reached_only_by_any_context(user, everywhere):
     # (A bare None is no contexts: an object then is granted by no role.)
-    _granted(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, everywhere)
+    granted(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, everywhere)
     get = Permission("http.GET", EXAMPLE)
     obj = ExampleAccessControlledModel(name="x", rbac_context="A")
 
@@ -609,21 +591,6 @@ def test_a_str_subclass_is_named_by_its_characters(user, context, name):
     assert type(named) is str and named == name
     assert access.may_request(_request(user), POST, [context]) is (name == "A")
     assert access.may_act_on(_request(user), get, obj, [context]) is (name == "A")
-
-
-def test_a_lazy_string_is_one_context_that_names_no_context():
-    value = lazystr("AB")
-
-    for contexts in (
-        access.as_contexts(value),
-        access.body_contexts({"rbac_context": value}),
-        access.call_contexts_from(lambda body: value, {}),
-        access.contexts_of_each(lambda item: value)([{}]),
-        access.usable_contexts(value),
-    ):
-        (context,) = contexts
-        assert context is value
-        assert isinstance(access.context_name(context), access._Unnamed)
 
 
 @pytest.mark.parametrize("make", NOT_A_STR_VALUES)
@@ -895,12 +862,32 @@ def test_another_type_is_logged_once_more(caplog):
 # not to name it, nor to tell whether it is an array.
 
 LAZY_KINDS = [
-    pytest.param(lambda read: lazy(read, str)(), "__SOME_CONTEXT__", id="lazy-str"),
-    pytest.param(lambda read: lazy(read, list)(), ["A"], id="lazy-list"),
-    pytest.param(lambda read: lazy(read, int)(), 5, id="lazy-int"),
-    pytest.param(SimpleLazyObject, "__SOME_CONTEXT__", id="SimpleLazyObject-str"),
-    pytest.param(SimpleLazyObject, ["A"], id="SimpleLazyObject-list"),
+    pytest.param(
+        lambda read: lazy(read, str)(),
+        "__SOME_CONTEXT__",
+        id="lazy-str-__SOME_CONTEXT__",
+    ),
+    pytest.param(lambda read: lazy(read, str)(), "AB", id="lazy-str-AB"),
+    pytest.param(lambda read: lazy(read, list)(), ["A"], id="lazy-list-A"),
+    pytest.param(lambda read: lazy(read, int)(), 5, id="lazy-int-5"),
+    pytest.param(
+        SimpleLazyObject, "__SOME_CONTEXT__", id="SimpleLazyObject-__SOME_CONTEXT__"
+    ),
+    pytest.param(SimpleLazyObject, ["A"], id="SimpleLazyObject-list-A"),
 ]
+
+
+class LazySequence(SimpleLazyObject, Sequence):
+    """A lazy object that is a Sequence too."""
+
+
+def test_as_contexts_tells_a_lazy_value_before_a_sequence():
+    calls = []
+    context = LazySequence(_counted(calls, ["A", "B"]))
+
+    (given,) = access.as_contexts(context)
+
+    assert given is context and calls == []
 
 
 class _Saved:
@@ -917,6 +904,13 @@ LAZY_READS = {
     "is_array": lambda request, c: is_array(c),
     "as_contexts": lambda request, c: access.as_contexts(c),
     "as_contexts-in-a-list": lambda request, c: access.as_contexts([c]),
+    "body_contexts": lambda request, c: access.body_contexts({"rbac_context": c}),
+    "call_contexts_from": lambda request, c: access.call_contexts_from(
+        lambda body: c, {}
+    ),
+    "contexts_of_each": lambda request, c: access.contexts_of_each(lambda item: c)(
+        [{}, {}]
+    ),
     "_flattened": lambda request, c: list(access._flattened([c, [c]])),
     "usable_contexts": lambda request, c: access.usable_contexts(c),
     "usable_contexts-in-a-list": lambda request, c: access.usable_contexts([c]),
@@ -946,14 +940,22 @@ def test_a_lazy_value_is_never_evaluated(user, wrap, value, read):
 @pytest.mark.django_db
 @pytest.mark.parametrize("wrap, value", LAZY_KINDS)
 def test_a_lazy_value_is_one_context_that_names_no_context(user, wrap, value):
-    # Even one standing for a list: not read as an array.
-    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    # Even one standing for a list or a string: not read as an array, nor as
+    # its characters, wherever contexts are read.
+    granted(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, everywhere=False)
     context = wrap(lambda: value)
     obj = ExampleAccessControlledModel(name="x", rbac_context="A")
 
     assert not is_array(context)
-    (given,) = access.as_contexts(context)
-    assert given is context
+    for contexts in (
+        access.as_contexts(context),
+        access.body_contexts({"rbac_context": context}),
+        access.call_contexts_from(lambda body: context, {}),
+        access.contexts_of_each(lambda item: context)([{}]),
+        access.usable_contexts(context),
+    ):
+        (given,) = contexts
+        assert given is context
     assert not access.may_request(_request(user), POST, [context])
     assert not access.may_act_on(
         _request(user), Permission("http.GET", EXAMPLE), obj, context
@@ -1052,7 +1054,7 @@ def test_the_request_check_decides_names_of_no_context_once(
     # Each is reached by a grant in every context only, so one decides all.
     from scoped_rbac.policy import RootPolicy
 
-    _granted(user, {"http.POST": [EXAMPLE]}, everywhere)
+    granted(user, {"http.POST": [EXAMPLE]}, everywhere)
     looked_up = []
     for method in ("should_allow", "evaluate"):
         original = getattr(RootPolicy, method)

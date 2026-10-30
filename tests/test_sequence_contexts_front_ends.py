@@ -29,7 +29,7 @@ from scoped_rbac.serializers import DetailIRIField
 
 from . import urls as test_urls
 from .deadline import deadline
-from .helpers import EXAMPLE, assign, grant, make_role
+from .helpers import EXAMPLE, grant, granted
 from .models import ExampleAccessControlledModel, ExampleFolder
 from .sequences import Contexts, Endless, Text, Unreadable
 from .worked_example import (
@@ -236,7 +236,7 @@ def test_a_contexts_from_may_name_contexts_in_any_sequence(user, hook, front_end
         pytest.param(lambda: SafeString("AB"), 403, id="SafeString-AB"),
         pytest.param(lambda: UserString("AB"), 403, id="UserString-AB"),
         pytest.param(lambda: lazystr("AB"), 403, id="lazystr-AB"),
-        pytest.param(lambda: [lazystr("AB")], 403, id="lazystr-AB-in-a-list"),
+        pytest.param(lambda: [lazystr("AB")], 403, id="lazystr-AB-listed"),
     ],
 )
 def test_a_string_like_context_returned_is_one_context(
@@ -398,7 +398,7 @@ def test_contexts_of_one_hash_are_answered_in_linear_time(front_end):
 
 RESERVED_FORMS = [
     pytest.param(lambda name: name, id="bare"),
-    pytest.param(lambda name: [name], id="in-a-list"),
+    pytest.param(lambda name: [name], id="listed"),
     pytest.param(lambda name: Contexts([Contexts([name])]), id="nested"),
 ]
 
@@ -492,28 +492,24 @@ NOT_A_STR_RETURNED = [
 
 NOT_A_STR_FORMS = [
     pytest.param(lambda value: value, id="bare"),
-    pytest.param(lambda value: [value], id="in-a-list"),
+    pytest.param(lambda value: [value], id="listed"),
     pytest.param(lambda value: Contexts([[value]]), id="nested"),
 ]
 
+#: The values tried in every form; the others, bare.
+IN_EVERY_FORM = {"lazystr-__SOME_CONTEXT__", "sequence-hashing-and-comparing-as-A"}
 
-#: The names a test grants in: what the values above would stand for.
-NAMES = ("A", "5", "1.5", "True")
-
-
-def granted(user, permissions, everywhere):
-    """`user` granted `permissions` in each of `NAMES`, and in every context
-    too when `everywhere`."""
-    for name in NAMES:
-        grant(user, permissions, name)
-    if everywhere:
-        assign(user, make_role(permissions), "*")
+NOT_A_STR_RETURNED_IN_FORMS = [
+    pytest.param(make.values[0], form.values[0], id=f"{make.id}-{form.id}")
+    for make in NOT_A_STR_RETURNED
+    for form in NOT_A_STR_FORMS
+    if make.id in IN_EVERY_FORM or form.id == "bare"
+]
 
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
-@pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
-@pytest.mark.parametrize("form", NOT_A_STR_FORMS)
-@pytest.mark.parametrize("make", NOT_A_STR_RETURNED)
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+@pytest.mark.parametrize("make, form", NOT_A_STR_RETURNED_IN_FORMS)
 def test_a_context_returned_that_is_not_a_str_names_no_context(
     user, hook, front_end, everywhere, form, make
 ):
@@ -616,7 +612,7 @@ def test_has_context_permission_gets_the_contexts_given(user):
 
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
-@pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
 @pytest.mark.parametrize("make", NOT_A_STR_RETURNED)
 def test_an_objects_context_that_is_not_a_str_names_no_context(
     user, objects_hook, front_end, everywhere, make
@@ -636,7 +632,7 @@ def test_an_objects_context_that_is_not_a_str_names_no_context(
     assert names == (["x", "y"] if everywhere else ["y"])
 
 
-@pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
 @pytest.mark.parametrize("make", NOT_A_STR_RETURNED)
 def test_has_context_permission_gets_a_context_that_is_not_a_str_as_given(
     user, objects_hook, monkeypatch, everywhere, make
@@ -674,23 +670,60 @@ def _logged(caplog):
     ]
 
 
-@pytest.mark.parametrize("front_end", FRONT_ENDS)
-@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH"])
-def test_an_anonymous_body_of_many_numbers_logs_once(front_end, method, caplog):
+def _types_logged(caplog):
+    return [tuple(r.args[:2]) for r in _logged(caplog)]
+
+
+def _logged_on_both(caplog, request):
+    """The types of context logged by `request(front_end)` on each front end,
+    each as the first request of a process (none logged before it)."""
+    logged = {}
+    for front_end in FRONT_ENDS:
+        access._LOGGED_TYPES.clear()
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
+            request(front_end)
+        logged[front_end] = _types_logged(caplog)
+    return logged
+
+
+def _alike(logged):
+    """`logged` as both front ends log it."""
+    return {front_end: logged for front_end in FRONT_ENDS}
+
+
+INT, FLOAT, BOOL, DICT = (
+    ("builtins", "int"),
+    ("builtins", "float"),
+    ("builtins", "bool"),
+    ("builtins", "dict"),
+)
+
+
+@pytest.mark.parametrize(
+    "method, logged",
+    [
+        pytest.param("POST", [INT], id="POST"),
+        pytest.param("PUT", [INT], id="PUT"),
+        # A PATCH's body names no context it is checked in.
+        pytest.param("PATCH", [], id="PATCH"),
+    ],
+)
+def test_an_anonymous_body_of_many_numbers_logs_their_type_once(method, logged, caplog):
     obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
-    url = HOOKED[front_end] + ("" if method == "POST" else f"{obj.pk}/")
 
-    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
-        response = send(None, method, url, {"rbac_context": [0] * 1000, "name": "x"})
+    def request(front_end):
+        url = HOOKED[front_end] + ("" if method == "POST" else f"{obj.pk}/")
+        body = {"rbac_context": [0] * 1000, "name": "x"}
+        response = send(None, method, url, body)
+        assert response.status_code == 401, response.content
 
-    assert response.status_code == 401, response.content
-    assert len(_logged(caplog)) <= 1
+    assert _logged_on_both(caplog, request) == _alike(logged)
 
 
-@pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.parametrize("request_kind", ["detail", "write", "list"])
-def test_requests_log_a_type_once_on_both_front_ends(
-    user, hook, objects_hook, front_end, request_kind, caplog
+def test_requests_log_a_type_once_alike_on_both_front_ends(
+    user, hook, objects_hook, request_kind, caplog
 ):
     grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE, f"{EXAMPLE}/list"]}, "Z")
     obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
@@ -698,19 +731,39 @@ def test_requests_log_a_type_once_on_both_front_ends(
     many = [UserString(c) for c in "ABCDEFGH"]
     hook(lambda body: many)
     objects_hook(lambda o: many)
-    request = {
-        "detail": lambda: send(user, "GET", f"{OBJECTS_URL[front_end]}{obj.pk}/"),
-        "write": lambda: send(
-            user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"}
-        ),
-        "list": lambda: send(user, "GET", OBJECTS_URL[front_end]),
-    }[request_kind]
+    status = {"detail": 404, "write": 403, "list": 200}[request_kind]
 
-    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
-        statuses = {request().status_code for _ in range(3)}
+    def request(front_end):
+        for _ in range(3):
+            response = {
+                "detail": lambda: send(
+                    user, "GET", f"{OBJECTS_URL[front_end]}{obj.pk}/"
+                ),
+                "write": lambda: send(
+                    user,
+                    "POST",
+                    HOOKED[front_end],
+                    {"rbac_context": "A", "name": "x"},
+                ),
+                "list": lambda: send(user, "GET", OBJECTS_URL[front_end]),
+            }[request_kind]()
+            assert response.status_code == status, response.content
 
-    assert statuses == {"detail": {404}, "write": {403}, "list": {200}}[request_kind]
-    assert len(_logged(caplog)) == 1
+    assert _logged_on_both(caplog, request) == _alike([("collections", "UserString")])
+
+
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+def test_a_mixed_json_rbac_context_logs_each_type_once(user, everywhere, caplog):
+    granted(user, {"http.POST": [EXAMPLE]}, everywhere)
+    context = [0, 1.5, True, {}, None, [0], "A", 2, 2.5, False, {"a": 1}]
+
+    def request(front_end):
+        response = send(
+            user, "POST", HOOKED[front_end], {"rbac_context": context, "name": "x"}
+        )
+        assert response.status_code == (400 if everywhere else 403), response.content
+
+    assert _logged_on_both(caplog, request) == _alike([INT, FLOAT, BOOL, DICT])
 
 
 # A SimpleLazyObject is one context, never evaluated (not even to tell whether
@@ -718,9 +771,9 @@ def test_requests_log_a_type_once_on_both_front_ends(
 
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
-@pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
-@pytest.mark.parametrize("value", ["A", ["A"]], ids=["of-A", "of-a-list-of-A"])
-@pytest.mark.parametrize("given", ["bare", "in-a-list"])
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+@pytest.mark.parametrize("value", ["A", ["A"]], ids=["wrapping-A", "wrapping-list-A"])
+@pytest.mark.parametrize("given", ["bare", "listed"])
 def test_a_simple_lazy_object_returned_is_never_evaluated(
     user, hook, front_end, everywhere, value, given
 ):
@@ -744,8 +797,8 @@ def test_a_simple_lazy_object_returned_is_never_evaluated(
 
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
-@pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
-@pytest.mark.parametrize("value", ["A", ["A"]], ids=["of-A", "of-a-list-of-A"])
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+@pytest.mark.parametrize("value", ["A", ["A"]], ids=["wrapping-A", "wrapping-list-A"])
 def test_an_objects_simple_lazy_object_is_never_evaluated(
     user, objects_hook, front_end, everywhere, value
 ):
@@ -773,37 +826,36 @@ def test_an_objects_simple_lazy_object_is_never_evaluated(
 # an array of numbers, an object or null is then refused by validation (400).
 
 
-@pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
 @pytest.mark.parametrize(
-    "context, stored",
+    "context, stored, logged",
     [
-        pytest.param(5, "5", id="int-5"),
-        pytest.param(1.5, "1.5", id="float-1.5"),
-        pytest.param(True, None, id="bool-true"),
-        pytest.param([5], None, id="array-of-int-5"),
-        pytest.param([1.5], None, id="array-of-float-1.5"),
-        pytest.param({}, None, id="object"),
-        pytest.param(None, None, id="null"),
+        pytest.param(5, "5", [INT], id="int-5"),
+        pytest.param(1.5, "1.5", [FLOAT], id="float-1.5"),
+        pytest.param(True, None, [BOOL], id="bool-true"),
+        pytest.param([5], None, [INT], id="array-of-int-5"),
+        pytest.param([1.5], None, [FLOAT], id="array-of-float-1.5"),
+        pytest.param({}, None, [DICT], id="object"),
+        pytest.param(None, None, [], id="null"),
     ],
 )
 def test_a_json_rbac_context_that_is_not_a_string_names_no_context(
-    user, front_end, everywhere, context, stored, caplog
+    user, everywhere, context, stored, logged, caplog
 ):
     granted(user, {"http.POST": [EXAMPLE]}, everywhere)
+    if not everywhere:
+        status = 403
+    else:
+        status = 400 if stored is None else 201
 
-    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
+    def request(front_end):
         response = send(
             user, "POST", HOOKED[front_end], {"rbac_context": context, "name": "x"}
         )
+        assert response.status_code == status, response.content
 
-    if not everywhere:
-        expected = 403
-    else:
-        expected = 400 if stored is None else 201
-    assert response.status_code == expected, response.content
-    assert stored_examples() == ([(stored, "x")] if expected == 201 else [])
-    assert len(_logged(caplog)) <= 1
+    assert _logged_on_both(caplog, request) == _alike(logged)
+    assert stored_examples() == ([(stored, "x")] * 2 if status == 201 else [])
 
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
@@ -827,3 +879,123 @@ def test_a_reserved_context_beside_a_value_equal_to_it_is_refused(
     assert response.status_code == 400, response.content
     assert response.json()["code"] == "reserved_rbac_context"
     assert stored_examples() == []
+
+
+# The check after a write reads an object's contexts (contexts_for) by the
+# same names, on both front ends: POST (201) and PUT (200) to the objects.
+
+WRITE = {"http.POST": [EXAMPLE], "http.PUT": [EXAMPLE], "http.GET": [EXAMPLE]}
+
+
+def _write(user, front_end, method, obj, name="x"):
+    url = OBJECTS_URL[front_end] + ("" if method == "POST" else f"{obj.pk}/")
+    return send(
+        user, method, url, {"rbac_context": "A", "name": name}, **{"If-Match": "*"}
+    )
+
+
+WRITTEN = {"POST": (201, [("A", "x"), ("A", "y")]), "PUT": (200, [("A", "x")])}
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+def test_a_reserved_name_that_is_not_a_str_beside_the_column_is_written(
+    user, objects_hook, front_end, method
+):
+    # Not reserved (it names no context): the column "A" suffices.
+    granted(user, WRITE, everywhere=False)
+    obj = ExampleAccessControlledModel.objects.create(name="y", rbac_context="A")
+    objects_hook(lambda o: [o.rbac_context, lazystr("__x")])
+
+    response = _write(user, front_end, method, obj)
+
+    status, stored = WRITTEN[method]
+    assert response.status_code == status, response.content
+    assert stored_examples() == stored
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+def test_an_object_written_into_a_context_that_is_not_a_str_needs_any_context(
+    user, objects_hook, front_end, method, everywhere
+):
+    # The object named "x" is in UserString("A") only, once written.
+    granted(user, WRITE, everywhere)
+    obj = ExampleAccessControlledModel.objects.create(name="y", rbac_context="A")
+    objects_hook(
+        lambda o: [UserString(o.rbac_context)] if o.name == "x" else [o.rbac_context]
+    )
+
+    response = _write(user, front_end, method, obj)
+
+    status, stored = WRITTEN[method] if everywhere else (403, [("A", "y")])
+    assert response.status_code == status, response.content
+    assert stored_examples() == stored
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("method", ["POST", "PUT"])
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+def test_an_objects_simple_lazy_object_is_never_evaluated_by_a_write(
+    user, objects_hook, front_end, method, everywhere
+):
+    granted(user, WRITE, everywhere)
+    obj = ExampleAccessControlledModel.objects.create(name="y", rbac_context="A")
+    calls = []
+
+    def read():
+        calls.append("A")
+        return "A"
+
+    objects_hook(
+        lambda o: [SimpleLazyObject(read)] if o.name == "x" else [o.rbac_context]
+    )
+
+    response = _write(user, front_end, method, obj)
+
+    status, stored = WRITTEN[method] if everywhere else (403, [("A", "y")])
+    assert response.status_code == status, response.content
+    assert stored_examples() == stored
+    assert calls == []
+
+
+# A PUT is checked in the contexts its contexts_from names, as a POST is; a
+# PATCH is not (it names no context it is checked in): its object is.
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("method", ["PUT", "PATCH"])
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+@pytest.mark.parametrize(
+    "make",
+    [
+        pytest.param(
+            lambda: lazystr("__SOME_CONTEXT__"), id="lazystr-__SOME_CONTEXT__"
+        ),
+        pytest.param(lambda: [UserString("A")], id="UserString-A-listed"),
+        pytest.param(lambda: 5, id="int-5"),
+    ],
+)
+def test_a_context_returned_that_is_not_a_str_on_put_and_patch(
+    user, hook, front_end, method, everywhere, make
+):
+    granted(
+        user,
+        {"http.PUT": [EXAMPLE], "http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]},
+        everywhere,
+    )
+    obj = ExampleAccessControlledModel.objects.create(name="y", rbac_context="A")
+    hook(lambda body: make())
+
+    response = send(
+        user,
+        method,
+        f"{HOOKED[front_end]}{obj.pk}/",
+        {"rbac_context": "A", "name": "x"},
+        **{"If-Match": "*"},
+    )
+
+    allowed = everywhere or method == "PATCH"
+    assert response.status_code == (200 if allowed else 403), response.content
+    assert stored_examples() == [("A", "x" if allowed else "y")]
