@@ -14,6 +14,7 @@ from typing import Any
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models, transaction
 from django.db.models import Q, QuerySet
+from django.utils.functional import Promise
 
 from . import bodies, policy
 from .conf import (
@@ -216,19 +217,52 @@ _INVISIBLE_FILLERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
 _INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Mn", "Me"})
 
 
+class _Unnamed:
+    """A context that is not a string (a ``bytes``, a number, a value of your
+    own that only compares or hashes as a string): it names no context of a
+    policy, so only a grant in every context (``"*"``) reaches it. One per
+    value, equal only to itself."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+    def __repr__(self):
+        return f"<not a context name: {self.value!r}>"
+
+
+def context_name(context):
+    """
+    `context` in the one shape the checks read: a ``str`` (subclasses
+    included) as it is; a ``collections.UserString`` or a lazy string
+    (``django.utils.functional.Promise``, e.g. ``gettext_lazy``) as the
+    ``str`` it stands for; any other value as a name of no context
+    (`_Unnamed`), which only a grant in every context (``"*"``) reaches, so
+    that no value can find a policy's context by hashing and comparing as its
+    name (``"__SOME_CONTEXT__"`` included) without being read as that name.
+    """
+    if isinstance(context, str):
+        return context
+    if isinstance(context, UserString | Promise):
+        return str(context)
+    if isinstance(context, _Unnamed):
+        return context
+    return _Unnamed(context)
+
+
 def is_reserved_context(context):
     """
     True if `context` is in the reserved namespace: after NFKC normalisation,
     removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
     filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
-    with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). A
-    ``collections.UserString`` is read as the ``str`` it holds (it reaches
-    the same grants: it hashes and compares as it does). Other contexts that
-    are not strings (``bytes``, numbers) are never reserved: no policy holds
-    them, so they are granted nowhere (403).
+    with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). It is read as
+    :func:`context_name` reads it: a ``UserString`` or a lazy string as the
+    ``str`` it stands for. Any other context that is not a string (``bytes``,
+    a number, a value of your own) is never reserved: it names no context, so
+    only a grant in every context (``"*"``) reaches it.
     """
-    if isinstance(context, UserString):
-        context = context.data
+    context = context_name(context)
     if not isinstance(context, str):
         return False
     normalized = unicodedata.normalize("NFKC", context)
@@ -390,12 +424,14 @@ def as_contexts(value):
     """`value`, contexts as a ``contexts_from`` or a caller gives them, in the
     one shape every check reads: ``None`` stays ``None`` (no context written),
     a string (a ``str``, ``bytes``, ``UserString``, ...: a sequence that is not
-    an array, :func:`scoped_rbac.bodies.is_array`) is one context (not its
-    characters), an array or any other iterable (a set, a generator) a
-    list."""
+    an array, :func:`scoped_rbac.bodies.is_array`; or a lazy string) is one
+    context (not its characters), an array or any other iterable (a set, a
+    generator) a list."""
     if value is None:
         return None
-    if isinstance(value, Sequence) and not bodies.is_array(value):
+    if isinstance(value, Promise) or (
+        isinstance(value, Sequence) and not bodies.is_array(value)
+    ):
         return [value]
     return list(value)
 
@@ -499,13 +535,16 @@ def _flattened(contexts):
     Each context of `contexts`, each of whose arrays
     (:func:`scoped_rbac.bodies.is_array`) stands for each of its own: read
     with a stack of iterators, so contexts nested to any depth are read once
-    each (no recursion; linear). Contexts that cannot be read to their end,
-    which only a ``contexts_from`` or a parser of your own can give, name no
-    context that could be allowed: refused (`AccessDenied`, logged at ERROR),
-    rather than read without end or answered with a 500. That is an array
-    holding itself at any depth (a cycle), arrays nested deeper than
-    ``_MAX_CONTEXTS_DEPTH`` (e.g. a sequence making a new, deeper one each
-    time it is read), and an array that raises when it is read.
+    each (no recursion; linear), each as :func:`context_name` reads it.
+    Contexts that cannot be read to their end name no context that could be
+    allowed: refused (`AccessDenied`), rather than read without end or
+    answered with a 500. That is an array holding itself at any depth (a
+    cycle) and an array that raises when it is read (only a ``contexts_from``
+    or a parser of your own can give them: logged at ERROR), and arrays
+    nested deeper than ``_MAX_CONTEXTS_DEPTH`` (e.g. a sequence of your own
+    making a new, deeper one each time it is read, or a JSON body on a Python
+    whose ``json.loads`` reads that deep, 3.14: logged at WARNING). A
+    ``TimeoutError`` (e.g. a deadline) is not a refusal: it is raised.
     """
     pending = [(iter(contexts), contexts)]
     # The arrays being read, by id; each is kept alive on `pending`.
@@ -518,9 +557,12 @@ def _flattened(contexts):
                 if id(context) in reading:
                     _refuse_contexts("nested in a cycle (an array holding itself)")
                 if len(pending) > _MAX_CONTEXTS_DEPTH:
-                    _refuse_contexts(f"nested over {_MAX_CONTEXTS_DEPTH} deep")
+                    _refuse_contexts(
+                        f"nested over {_MAX_CONTEXTS_DEPTH} deep",
+                        level=logging.WARNING,
+                    )
                 items = iter(context)
-        except AccessDenied:
+        except (AccessDenied, TimeoutError):
             raise
         except Exception:
             logger.exception(
@@ -534,20 +576,22 @@ def _flattened(contexts):
             reading.add(id(context))
             pending.append((items, context))
         else:
-            yield context
+            yield context_name(context)
 
 
-def _refuse_contexts(why: str):
-    logger.error("Contexts %s; the request is refused (403).", why)
+def _refuse_contexts(why: str, level: int = logging.ERROR):
+    logger.log(level, "Contexts %s; the request is refused (403).", why)
     raise AccessDenied()
 
 
 def usable_contexts(contexts: Iterable[str]) -> list[str]:
-    """`contexts` without the reserved ones (:func:`is_reserved_context`): an
-    object's context of ``__SOME_CONTEXT__`` (where every grant is also held),
-    ``"*"`` or ``__x`` grants nothing. Every object check and the per-object
-    list path read an object's contexts through it."""
-    return [c for c in as_contexts(contexts) or () if not is_reserved_context(c)]
+    """`contexts`, each as :func:`context_name` reads it, without the reserved
+    ones (:func:`is_reserved_context`): an object's context of
+    ``__SOME_CONTEXT__`` (where every grant is also held), ``"*"`` or ``__x``
+    grants nothing. Every object check and the per-object list path read an
+    object's contexts through it."""
+    names = map(context_name, as_contexts(contexts) or ())
+    return [c for c in names if not is_reserved_context(c)]
 
 
 def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) -> bool:
@@ -1023,15 +1067,17 @@ def written_contexts(
 ) -> list[str]:
     """The rbac contexts `instance` is stored in, whichever it has (annotations
     included): its ``rbac_context`` and its ``rbac_contexts``, plus those each
-    of `extra_contexts_for` gives (a front end's custom ``contexts_for``)."""
+    of `extra_contexts_for` gives (a front end's custom ``contexts_for``),
+    read as the request-level check reads a body's (:func:`_flattened`: an
+    array stands for each of its contexts, each named by
+    :func:`context_name`)."""
     contexts = []
     if hasattr(instance, "rbac_context"):
-        value = instance.rbac_context
-        contexts.extend(value if isinstance(value, (list, tuple)) else [value])
+        contexts.append(instance.rbac_context)
     contexts.extend(as_contexts(getattr(instance, "rbac_contexts", None)) or ())
     for contexts_for in extra_contexts_for:
         contexts.extend(as_contexts(contexts_for(instance)) or ())
-    return contexts
+    return list(_flattened(contexts))
 
 
 def check_not_reserved(contexts: Iterable[str]) -> None:

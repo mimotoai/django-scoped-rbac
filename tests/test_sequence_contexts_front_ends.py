@@ -11,6 +11,7 @@ from collections import UserString
 import pytest
 from django.test import Client
 from django.urls import include, path
+from django.utils.functional import lazystr
 from ninja import NinjaAPI, Schema
 from scrudful.ninja import ScrudfulRouter
 
@@ -23,7 +24,7 @@ from . import urls as test_urls
 from .deadline import deadline
 from .helpers import EXAMPLE, grant
 from .models import ExampleAccessControlledModel
-from .test_sequence_contexts import Contexts, nest
+from .test_sequence_contexts import Contexts, Text
 from .worked_example import (
     SCHEMA,
     ExampleIn,
@@ -241,6 +242,23 @@ def test_contexts_in_a_cycle_are_refused(user, hook, front_end):
 DEPTH = 3000
 
 
+def _nested_body(context, depth):
+    """The JSON text of a body whose rbac_context is `context` in `depth`
+    nested arrays (made as text: json.dumps recurses)."""
+    nested = "[" * depth + json.dumps(context) + "]" * depth
+    return '{"rbac_context": ' + nested + ', "name": "x"}'
+
+
+def _json_reads(depth):
+    """Whether this Python's json.loads reads arrays nested `depth` deep (3.12
+    and later read thousands; 3.11 fewer than 1000)."""
+    try:
+        json.loads(_nested_body("A", depth))
+    except RecursionError:
+        return False
+    return True
+
+
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.parametrize(
     "context, status, code",
@@ -249,12 +267,16 @@ DEPTH = 3000
 def test_a_deeply_nested_rbac_context_is_answered(front_end, context, status, code):
     # "A" shows only that nothing crashes: the anonymous user gets a 401
     # whatever contexts are read. "__x" (400) shows they are read at depth.
+    # Where json.loads cannot read the body (Python 3.11), both front ends
+    # refuse it as a parse_error first (as on master).
+    if not _json_reads(DEPTH):
+        status, code = 400, "parse_error"
     with deadline(10):
-        response = send(
-            None,
+        response = Client().generic(
             "POST",
             HOOKED[front_end],
-            {"rbac_context": nest(context, DEPTH), "name": "x"},
+            _nested_body(context, DEPTH),
+            content_type="application/json",
         )
 
     assert response.status_code == status, response.content
@@ -283,6 +305,9 @@ RESERVED_FORMS = [
     pytest.param(lambda name: UserString(name), id="bare"),
     pytest.param(lambda name: [UserString(name)], id="in-a-list"),
     pytest.param(lambda name: Contexts([Contexts([UserString(name)])]), id="nested"),
+    pytest.param(lambda name: lazystr(name), id="lazy-bare"),
+    pytest.param(lambda name: [lazystr(name)], id="lazy-in-a-list"),
+    pytest.param(lambda name: Contexts([[lazystr(name)]]), id="lazy-nested"),
 ]
 
 
@@ -338,3 +363,45 @@ def test_contexts_that_cannot_be_read_to_the_end_are_refused(
 
     assert response.status_code == 403, response.content
     assert stored_examples() == []
+
+
+# A string-like value of your own names no context (not a str): it is not
+# reserved (400), but it finds no grant of a named context (403).
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "form",
+    [
+        pytest.param(lambda name: Text(name), id="bare"),
+        pytest.param(lambda name: [Text(name)], id="in-a-list"),
+        pytest.param(lambda name: Contexts([[Text(name)]]), id="nested"),
+    ],
+)
+@pytest.mark.parametrize("name", ["__SOME_CONTEXT__", "*", "A"])
+def test_a_string_like_value_of_your_own_names_no_context(
+    user, hook, front_end, form, name
+):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    hook(lambda body: form(body["project"]))
+
+    response = send(
+        user,
+        "POST",
+        HOOKED[front_end],
+        {"rbac_context": "A", "name": "x", "project": name},
+    )
+
+    assert response.status_code == 403, response.content
+    assert stored_examples() == []
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_writable_memoryview_named_bare_is_refused(user, hook, front_end):
+    # Unhashable: it names no context (403, not a 500).
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    hook(lambda body: memoryview(bytearray(b"A")))
+
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
+
+    assert response.status_code == 403, response.content

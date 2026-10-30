@@ -15,7 +15,9 @@ from collections.abc import Sequence
 
 import pytest
 from django.test import RequestFactory
+from django.utils.functional import lazystr
 from django.utils.safestring import SafeString
+from django.utils.translation import gettext_lazy
 
 from scoped_rbac import access
 from scoped_rbac.bodies import is_array
@@ -23,6 +25,7 @@ from scoped_rbac.policy import Permission
 
 from .deadline import deadline
 from .helpers import EXAMPLE, grant
+from .models import ExampleAccessControlledModel
 
 
 class Contexts(Sequence):
@@ -71,6 +74,15 @@ class Unindexable(Sequence):
         return iter(["A"])
 
 
+def raw(contexts):
+    """`contexts` as given: a context that is not a string is read as naming
+    no context (access.context_name); this is the value it stands for."""
+    return [
+        context.value if isinstance(context, access._Unnamed) else context
+        for context in contexts
+    ]
+
+
 def nest(value, depth):
     """`value` in `depth` nested lists."""
     for _ in range(depth):
@@ -106,7 +118,7 @@ def test_a_string_like_value_is_one_context(value):
     assert access.body_contexts({"rbac_context": value}) == [value]
     assert access.as_contexts(value) == [value]
     with deadline(2):
-        assert list(access._flattened([value])) == [value]
+        assert raw(access._flattened([value])) == [value]
 
 
 class Loose(Contexts):
@@ -144,7 +156,7 @@ def test_a_first_item_of_a_subtype_does_not_make_an_array_string_like():
     value = Contexts([SubChars("A"), "B"])
 
     assert is_array(value)
-    assert list(access._flattened([value])) == [SubChars("A"), "B"]
+    assert raw(access._flattened([value])) == [SubChars("A"), "B"]
 
 
 def test_a_sequence_holding_one_of_its_own_type_is_an_array():
@@ -225,7 +237,7 @@ def test_flattened_reads_any_sequence_but_strings():
         bytearray(b"F"),
     ]
 
-    assert list(access._flattened(contexts)) == ["A", "B", "C", "D", b"E", b"F"]
+    assert raw(access._flattened(contexts)) == ["A", "B", "C", "D", b"E", b"F"]
 
 
 DEEP = 50_000
@@ -299,16 +311,38 @@ class Unreadable(Sequence):
 
 
 @pytest.mark.parametrize(
-    "contexts",
-    [[Endless()], ["A", Unreadable()], [Contexts(["A", Unreadable()])]],
+    "contexts, level, message",
+    [
+        # Any client's JSON may nest that deep (on Python 3.14): a warning.
+        ([Endless()], logging.WARNING, "deep"),
+        # Only code of your own makes these: an error, with its traceback.
+        (["A", Unreadable()], logging.ERROR, "cannot be read"),
+        ([Contexts(["A", Unreadable()])], logging.ERROR, "cannot be read"),
+    ],
     ids=["endless", "unreadable", "nested-unreadable"],
 )
-def test_contexts_that_cannot_be_read_to_the_end_are_refused(contexts, caplog):
+def test_contexts_that_cannot_be_read_to_the_end_are_refused(
+    contexts, level, message, caplog
+):
     with deadline(10), pytest.raises(access.AccessDenied):
         list(access._flattened(contexts))
 
-    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
-    assert "contexts" in record.getMessage().lower()
+    (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert record.levelno == level and message in record.getMessage()
+
+
+def test_a_deadline_while_reading_contexts_is_not_a_refusal():
+    # The tests' deadline (a TimeoutError) passes through: a check that never
+    # ends fails its test rather than reading as a refusal.
+    class Slow(Sequence):
+        def __getitem__(self, index):
+            raise TimeoutError("took too long")
+
+        def __len__(self):
+            return 2
+
+    with pytest.raises(TimeoutError):
+        list(access._flattened([Slow()]))
 
 
 def test_contexts_as_deep_as_json_reads_are_read():
@@ -395,7 +429,35 @@ RESERVED_LIKE = [
     pytest.param(UserString("__SOME_CONTEXT__"), id="some-context"),
     pytest.param(UserString("*"), id="any-context"),
     pytest.param(UserString("__x"), id="prefixed"),
+    pytest.param(lazystr("__SOME_CONTEXT__"), id="lazy-some-context"),
+    pytest.param(lazystr("*"), id="lazy-any-context"),
+    pytest.param(gettext_lazy("__x"), id="lazy-prefixed"),
 ]
+
+
+class Text(Sequence):
+    """A string-like value of your own that hashes and compares as its str
+    (so it would find a policy's context of that name)."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def __getitem__(self, index):
+        return Text(self.text[index])
+
+    def __len__(self):
+        return len(self.text)
+
+    def __eq__(self, other):
+        if isinstance(other, str | Text):
+            return str(other) == self.text
+        return NotImplemented
+
+    def __hash__(self):
+        return hash(self.text)
+
+    def __str__(self):
+        return self.text
 
 
 @pytest.mark.parametrize("context", RESERVED_LIKE)
@@ -408,6 +470,58 @@ def test_a_string_like_reserved_context_is_reserved(context):
         access.check_not_reserved(access._flattened([Contexts([context])]))
 
 
+def test_a_lazy_string_is_one_context():
+    (context,) = access.as_contexts(lazystr("AB"))
+
+    assert str(context) == "AB"
+    assert access.body_contexts({"rbac_context": lazystr("AB")}) == ["AB"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "context, allowed",
+    [
+        (lazystr("A"), True),
+        (UserString("A"), True),
+        (Text("A"), False),  # not a str: no named context
+        (b"A", False),
+        (memoryview(bytearray(b"A")), False),  # unhashable: no 500
+        (Text("__SOME_CONTEXT__"), False),
+    ],
+    ids=str,
+)
+def test_only_a_string_names_a_context(user, context, allowed):
+    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    get = Permission("http.GET", EXAMPLE)
+    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
+
+    assert access.may_request(_request(user), POST, [context]) is allowed
+    assert access.may_act_on(_request(user), get, obj, [context]) is allowed
+    assert access.may_act_on(_request(user), get, obj, context) is allowed
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "context", [Text("B"), b"B", 5, None, memoryview(bytearray(b"B"))], ids=repr
+)
+def test_a_context_that_is_not_a_string_is_granted_by_any_context(user, context):
+    from .helpers import assign, make_role
+
+    assign(user, make_role({"http.POST": [EXAMPLE]}), "*")
+
+    assert access.may_request(_request(user), POST, [context])
+
+
+def test_a_model_writing_reserved_contexts_is_refused_after_the_save():
+    class Saved:
+        rbac_context = "A"
+        rbac_contexts = [["B", [UserString("__x")]]]
+
+    with pytest.raises(access.ReservedContext):
+        access.check_not_reserved(access.written_contexts(Saved()))
+    assert access.written_contexts(Saved()) == ["A", "B", "__x"]
+
+
 def test_bytes_are_not_a_reserved_context():
     # They match no context of a policy (whose contexts are strings).
     assert not access.is_reserved_context(b"__x")
@@ -417,8 +531,6 @@ def test_bytes_are_not_a_reserved_context():
 @pytest.mark.django_db
 @pytest.mark.parametrize("context", RESERVED_LIKE)
 def test_an_object_in_a_string_like_reserved_context_is_not_readable(user, context):
-    from .models import ExampleAccessControlledModel
-
     grant(user, {"http.GET": [EXAMPLE]}, "A")
     obj = ExampleAccessControlledModel(name="x", rbac_context="A")
     get = Permission("http.GET", EXAMPLE)
