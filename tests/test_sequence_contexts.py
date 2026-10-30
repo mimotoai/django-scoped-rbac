@@ -1099,3 +1099,63 @@ def test_types_of_one_name_in_two_modules_are_logged_twice(caplog):
         ("one", "Context"),
         ("two", "Context"),
     ]
+
+
+# Each value of a repeated rbac_context is checked as the object written there
+# (#56): a condition reads that value as its rbac_context, not the list.
+
+NOT_SECRET = {"condition": "rbac_context != 'secret'"}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "column, allowed",
+    [
+        pytest.param("secret", False, id="secret"),
+        pytest.param("public", True, id="public"),
+        pytest.param(["secret"], False, id="list-of-secret"),
+        pytest.param(["secret", "secret"], False, id="secret-twice"),
+        pytest.param(["public", "secret"], False, id="public-and-secret"),
+        pytest.param(["secret", "public"], False, id="secret-and-public"),
+        pytest.param(["public", "other"], True, id="public-and-other"),
+    ],
+)
+def test_a_condition_reads_each_value_of_the_column_as_its_own(user, column, allowed):
+    grant(user, {"http.POST": {EXAMPLE: NOT_SECRET}}, "*")
+    resource = {"rbac_context": column, "name": "x"}
+
+    def authorize():
+        access.authorize_request(
+            _request(user),
+            POST,
+            access.body_contexts(resource),
+            resource,
+            list_request=False,
+        )
+
+    if allowed:
+        authorize()
+    else:
+        with pytest.raises(access.AccessDenied):
+            authorize()
+    assert resource == {"rbac_context": column, "name": "x"}  # not changed
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "name, allowed", [pytest.param("y", True), pytest.param("x", False)]
+)
+def test_a_condition_on_another_field_reads_it_for_each_value(user, name, allowed):
+    grant(user, {"http.POST": {EXAMPLE: {"condition": "name != 'x'"}}}, "A", "B")
+    resource = {"rbac_context": ["A", "B"], "name": name}
+
+    def authorize():
+        access.authorize_request(
+            _request(user), POST, ["A", "B"], resource, list_request=False
+        )
+
+    if allowed:
+        authorize()
+    else:
+        with pytest.raises(access.AccessDenied):
+            authorize()

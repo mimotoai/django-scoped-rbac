@@ -312,6 +312,41 @@ def post_tags_form(request, payload: Form[TaggedIn]):
     )
 
 
+@router.post("/each-context/", response={201: list[ExampleOut]})
+def post_each_context(request, name: Form[str], rbac_context: Form[list[str]]):
+    """One object per context given (a bulk create), checked before the save
+    only."""
+    body = request_content(request)
+    authorize_write(request, EXAMPLE, default_contexts_from(body), body)
+    return Status(
+        201,
+        [
+            ExampleAccessControlledModel.objects.create(name=name, rbac_context=c)
+            for c in rbac_context
+        ],
+    )
+
+
+class EachContextIn(Schema):
+    name: str
+    rbac_context: list[str]
+
+
+@router.post("/each-context-json/", response={201: list[ExampleOut]})
+def post_each_context_json(request, payload: EachContextIn):
+    body = request_content(request)
+    authorize_write(request, EXAMPLE, default_contexts_from(body), body)
+    return Status(
+        201,
+        [
+            ExampleAccessControlledModel.objects.create(
+                name=payload.name, rbac_context=c
+            )
+            for c in payload.rbac_context
+        ],
+    )
+
+
 @router.post("/query-body/")
 def query_and_body(request, q: Query[str], payload: ExampleIn):
     """A query parameter, read before a JSON body parameter."""
@@ -1033,3 +1068,61 @@ def test_a_query_only_write_reads_no_form(body, multipart_parses):
     assert response.status_code == 200, response.content
     assert response.json() == {"q": "1"}
     assert multipart_parses == []
+
+
+# Each value of a repeated rbac_context is checked as the object written in it
+# (#56): a negated condition reads that value, not the list of them.
+
+
+def _stored_contexts():
+    return sorted(
+        ExampleAccessControlledModel.objects.values_list("rbac_context", flat=True)
+    )
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+@pytest.mark.parametrize(
+    "contexts, stored",
+    [
+        pytest.param(["public", "secret"], [], id="public-and-secret"),
+        pytest.param(["secret", "public"], [], id="secret-and-public"),
+        pytest.param(["public", "other"], ["other", "public"], id="public-and-other"),
+    ],
+)
+def test_each_context_of_a_form_list_is_checked_as_its_object(
+    user, settings, encoding, contexts, stored
+):
+    grant(user, {"http.POST": {EXAMPLE: NOT_SECRET}}, "*")
+    client = form_client(user, settings)
+    body, content_type = _form(
+        [("name", "x"), *[("rbac_context", c) for c in contexts]]
+    )[encoding]
+
+    response = client.post("/ninja/each-context/", body, content_type=content_type)
+
+    assert response.status_code == (201 if stored else 403), response.content
+    assert _stored_contexts() == stored
+
+
+@pytest.mark.parametrize(
+    "contexts, stored",
+    [
+        pytest.param(["secret"], [], id="secret"),
+        pytest.param(["secret", "secret"], [], id="secret-twice"),
+        pytest.param(["public", "secret"], [], id="public-and-secret"),
+        pytest.param(["public"], ["public"], id="public"),
+    ],
+)
+def test_each_context_of_a_json_list_is_checked_as_its_object(user, contexts, stored):
+    grant(user, {"http.POST": {EXAMPLE: NOT_SECRET}}, "*")
+    client = Client()
+    client.force_login(user)
+
+    response = client.post(
+        "/ninja/each-context-json/",
+        json.dumps({"name": "x", "rbac_context": contexts}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == (201 if stored else 403), response.content
+    assert _stored_contexts() == stored

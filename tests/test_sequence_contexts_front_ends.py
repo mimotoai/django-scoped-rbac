@@ -999,3 +999,36 @@ def test_a_context_returned_that_is_not_a_str_on_put_and_patch(
     allowed = everywhere or method == "PATCH"
     assert response.status_code == (200 if allowed else 403), response.content
     assert stored_examples() == [("A", "x" if allowed else "y")]
+
+
+# A list rbac_context in a JSON body: each value is checked as the object
+# written there (#56), alike on both front ends, before the field refuses a
+# list (400).
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "context, status",
+    [
+        pytest.param(["secret"], 403, id="list-of-secret"),
+        pytest.param(["public", "secret"], 403, id="public-and-secret"),
+        pytest.param(["public"], 400, id="list-of-public"),
+        pytest.param("secret", 403, id="secret"),
+        # Allowed before the save, but the check after it reads the saved
+        # object, whose condition fields (to_cel) have no rbac_context.
+        pytest.param("public", 403, id="public"),
+    ],
+)
+def test_a_negated_condition_reads_each_value_of_a_list_rbac_context(
+    user, front_end, context, status
+):
+    grant(
+        user, {"http.POST": {EXAMPLE: {"condition": "rbac_context != 'secret'"}}}, "*"
+    )
+
+    response = send(
+        user, "POST", HOOKED[front_end], {"rbac_context": context, "name": "x"}
+    )
+
+    assert response.status_code == status, response.content
+    assert stored_examples() == []

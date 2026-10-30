@@ -368,11 +368,12 @@ A PUT or POST is checked twice, on both front ends:
    update, ``crud_router``'s ``exclude_unset`` with ``save_checked``) and is
    checked as a PATCH: in ``SOME_CONTEXT``, then on the object's current contexts
    (``access.request_contexts``); through ninja's ``rbac_load`` alone it is
-   checked in ``""``, the default its handler may write. A repeated (list)
-   ``rbac_context``,
-   such as a form field given more than once, needs **each** of its values (the
-   object has one ``rbac_context``, which may be any of them). A body's
-   ``rbac_contexts`` is not among them. A body naming a reserved context
+   checked in ``""``, the default its handler may write. A list
+   ``rbac_context`` (a JSON array, or a list ``Form`` field in ninja, e.g. a bulk
+   create writing an object in each) needs **each** of its values, each checked
+   as the object written there: a condition reads that value as its
+   ``rbac_context`` (so ``rbac_context != 'secret'`` refuses ``["public",
+   "secret"]``). A body's ``rbac_contexts`` is not among them. A body naming a reserved context
    (``__``-prefixed, ``__SOME_CONTEXT__`` included, or ``"*"``) is refused first, a
    400 ``reserved_rbac_context``, whatever the user's grants. A PATCH is checked in
    the contexts it writes too (only if it writes one: without it the object keeps

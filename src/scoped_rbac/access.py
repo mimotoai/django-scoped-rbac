@@ -774,9 +774,11 @@ def authorize_request(
     :func:`body_contexts`: its ``rbac_context``), so a write without a
     post-save check (``rbac_load`` alone, no ``save_checked``) lands only in a
     context the user may write it in. A body whose ``rbac_context`` is a list
-    (a form field given more than once, of which a single-valued form
-    parameter reads one value) needs `permission` in each of its values: the
-    object's one ``rbac_context`` may be any of them.
+    (a JSON array, a list ``Form`` field; e.g. a bulk create writing an
+    object in each) needs `permission` in each of its values, each checked as
+    the object written there: `resource` with that value as its
+    ``rbac_context``, which its conditions read (a negated one, ``rbac_context
+    != 'x'``, is true of the list ``["x"]``, not of ``"x"``).
 
     `contexts` that are `written` (the default: the contexts a body writes, or
     any a caller names) are refused first if one is reserved (``__``-prefixed,
@@ -801,7 +803,12 @@ def authorize_request(
     column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
     if bodies.is_array(column) and not (
         column
-        and all(may_request(request, permission, [value], resource) for value in column)
+        and all(
+            may_request(
+                request, permission, [value], {**resource, "rbac_context": value}
+            )
+            for value in column
+        )
     ):
         raise AccessDenied()
 
