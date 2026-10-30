@@ -14,7 +14,7 @@ from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models, transaction
 from django.db.models import Q, QuerySet
 
-from . import policy
+from . import bodies, policy
 from .conf import (
     conditional_list_max_rows,
     policy_for_authenticated,
@@ -309,17 +309,23 @@ def body_contexts(content) -> list | None:
     The contexts a request body writes, the default ``contexts_from``
     (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
     the ninja ``default_contexts_from``): its ``rbac_context`` column, each
-    value of a list (e.g. a form field given more than once, each of which
-    :func:`authorize_request` then requires), or ``None`` when the body has
-    none (it writes no context; :func:`request_contexts` then decides by
-    method). A body's ``rbac_contexts`` is not among them: a model that writes
+    value of an array (any sequence but a string,
+    :func:`scoped_rbac.bodies.is_array`; e.g. a form field given more than
+    once, each of which :func:`authorize_request` then requires), or ``None``
+    when the body has none (it writes no context; :func:`request_contexts`
+    then decides by method). A body's ``rbac_contexts`` is not among them: a model that writes
     several contexts names them in a ``contexts_from`` of its own (any one
     allowed suffices there).
 
     The ``contexts_from`` contract, for every front end and building block:
     given the body as a mapping (``{}`` for a body that is not a JSON object,
-    see :func:`body_mapping`), return the contexts it writes (a list), or
-    ``None`` when it writes none.
+    see :func:`body_mapping`; the array of a list body, see
+    :func:`contexts_body`), return the contexts it writes (any sequence; a
+    string, :func:`scoped_rbac.bodies.is_array`, is one context), or ``None``
+    when it writes none. The body is the very one the view then saves: a
+    ``contexts_from`` reads it and must not change it (``body.get("x")``,
+    never ``body.pop("x")``); one that does is a bug in it, and what it
+    changed is saved.
     """
     if not isinstance(content, Mapping) or "rbac_context" not in content:
         return None
@@ -335,9 +341,10 @@ def body_mapping(content) -> Mapping:
 
 def contexts_body(content):
     """`content` (a parsed body) as a ``contexts_from`` gets it, on both front
-    ends: a mapping or a list (e.g. a bulk create) as it is, ``{}`` for a JSON
-    string, number or null."""
-    return content if isinstance(content, (Mapping, list)) else {}
+    ends: a mapping or an array (:func:`scoped_rbac.bodies.is_array`, e.g. the
+    list of a bulk create) as it is, ``{}`` for a JSON string, number or
+    null."""
+    return content if isinstance(content, Mapping) or bodies.is_array(content) else {}
 
 
 def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
@@ -345,7 +352,9 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
     A ``contexts_from`` built from `item_contexts`, the contexts one object
     body writes (or ``None``), that also takes a list body (a bulk create):
     the union of what its object items write; an item that is not an object
-    writes none. ``None`` when nothing writes a context::
+    writes none. A list body is any array
+    (:func:`scoped_rbac.bodies.is_array`). ``None`` when nothing writes a
+    context::
 
         @access.contexts_of_each
         def contexts_from(item):
@@ -356,7 +365,7 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
 
     @functools.wraps(item_contexts)
     def contexts_from(body):
-        items = body if isinstance(body, list) else [body]
+        items = body if bodies.is_array(body) else [body]
         written, writes = [], False
         for item in items:
             if not isinstance(item, Mapping):
@@ -374,11 +383,13 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
 def as_contexts(value):
     """`value`, contexts as a ``contexts_from`` or a caller gives them, in the
     one shape every check reads: ``None`` stays ``None`` (no context written),
-    a ``str`` is one context (not its characters), any other iterable a
+    a string (a ``str``, ``bytes``, ``UserString``, ...: a sequence that is not
+    an array, :func:`scoped_rbac.bodies.is_array`) is one context (not its
+    characters), an array or any other iterable (a set, a generator) a
     list."""
     if value is None:
         return None
-    if isinstance(value, str):
+    if isinstance(value, Sequence) and not bodies.is_array(value):
         return [value]
     return list(value)
 
@@ -434,7 +445,10 @@ def request_contexts(method: str, content, contexts, *, put_keeps_context: bool)
 
 
 def _listed(value) -> list:
-    return list(value) if isinstance(value, (list, tuple)) else [value]
+    """`value`, a body's column, as its values: each item of an array
+    (:func:`scoped_rbac.bodies.is_array`), else itself (a string is one
+    value)."""
+    return list(value) if bodies.is_array(value) else [value]
 
 
 def may_request(
@@ -446,16 +460,18 @@ def may_request(
     allow_undetermined: bool = False,
 ) -> bool:
     """True if `permission` is allowed in any of `contexts` for `resource`. A
-    context that is a list (e.g. a repeated form field's values, from a
-    ``contexts_from`` of your own) stands for each of its contexts, any one of
-    which suffices too.
+    context that is an array (:func:`scoped_rbac.bodies.is_array`: a list, a
+    tuple or any other sequence but a string, e.g. a repeated form field's
+    values, from a ``contexts_from`` of your own) stands for each of its
+    contexts, any one of which suffices too. Each distinct context is
+    evaluated once.
 
     With `allow_undetermined`, an ``UNDETERMINED`` decision also passes: only
     ``DENIED`` fails. It is for a gate with no resource (e.g. a GET list) whose
     every later check is per object and fails closed, so that a grant conditional
     on the objects' fields can reach those checks."""
     effective_policy = policy_for(request)
-    for context in _flattened(contexts):
+    for context in _distinct(_flattened(contexts)):
         if allow_undetermined:
             decision = effective_policy.evaluate(permission, context, resource)
             if decision is not policy.Decision.DENIED:
@@ -466,11 +482,47 @@ def may_request(
 
 
 def _flattened(contexts):
-    for context in contexts:
-        if isinstance(context, (list, tuple)):
-            yield from _flattened(context)
-        else:
+    """
+    Each context of `contexts`, each of whose arrays
+    (:func:`scoped_rbac.bodies.is_array`) stands for each of its own: read
+    with a stack of iterators, so contexts nested to any depth are read once
+    each (no recursion; linear). An array that holds itself, at any depth
+    (contexts in a cycle, which only a ``contexts_from`` or a parser of your
+    own can make), names no context that could be allowed: refused
+    (`AccessDenied`, logged at ERROR), rather than read without end.
+    """
+    pending = [(iter(contexts), contexts)]
+    # The arrays being read, by id; each is kept alive on `pending`.
+    reading = {id(contexts)}
+    while pending:
+        for context in pending[-1][0]:
+            if bodies.is_array(context):
+                if id(context) in reading:
+                    logger.error(
+                        "Contexts nested in a cycle (an array holding itself); "
+                        "the request is refused (403)."
+                    )
+                    raise AccessDenied()
+                reading.add(id(context))
+                pending.append((iter(context), context))
+                break
             yield context
+        else:
+            reading.discard(id(pending.pop()[1]))
+
+
+def _distinct(contexts):
+    """`contexts` without repeats, so that a condition is evaluated once per
+    distinct context; one that cannot be hashed is kept each time."""
+    seen = set()
+    for context in contexts:
+        try:
+            if context in seen:
+                continue
+            seen.add(context)
+        except TypeError:
+            pass
+        yield context
 
 
 def usable_contexts(contexts: Iterable[str]) -> list[str]:
@@ -564,9 +616,12 @@ def authorize_request(
     ):
         raise AccessDenied()
     column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
-    if isinstance(column, (list, tuple)) and not (
+    if bodies.is_array(column) and not (
         column
-        and all(may_request(request, permission, [value], resource) for value in column)
+        and all(
+            may_request(request, permission, [value], resource)
+            for value in _distinct(column)
+        )
     ):
         raise AccessDenied()
 

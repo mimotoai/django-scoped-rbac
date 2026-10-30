@@ -1,0 +1,312 @@
+"""
+The contexts a request body writes, read from any sequence (#55): a
+``collections.abc.Sequence`` that is not a string is an array of contexts
+(``scoped_rbac.bodies.is_array``), not only a ``list`` or ``tuple``; a string
+(``str``, ``bytes``, ``bytearray``, ``memoryview``, ``UserString``, or a
+string-like sequence of your own) is one context. Contexts nested to any
+depth are read iteratively, once each; contexts in a cycle are refused.
+"""
+
+import enum
+import logging
+import time
+from collections import UserString
+from collections.abc import Sequence
+
+import pytest
+from django.test import RequestFactory
+from django.utils.safestring import SafeString
+
+from scoped_rbac import access
+from scoped_rbac.bodies import is_array
+from scoped_rbac.policy import Permission
+
+from .deadline import deadline
+from .helpers import EXAMPLE, grant
+
+
+class Contexts(Sequence):
+    """A read-only sequence that is neither a ``list`` nor a ``tuple``."""
+
+    def __init__(self, items):
+        self._items = list(items)
+
+    def __getitem__(self, index):
+        return self._items[index]
+
+    def __len__(self):
+        return len(self._items)
+
+
+class Chars(Sequence):
+    """A string-like sequence: each item is a one-item Chars equal to its own
+    first item (as each character of a ``str`` is a ``str``)."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def __getitem__(self, index):
+        return Chars(self.text[index])
+
+    def __len__(self):
+        return len(self.text)
+
+    def __eq__(self, other):
+        return isinstance(other, Chars) and other.text == self.text
+
+    def __hash__(self):
+        return hash(self.text)
+
+
+class Unindexable(Sequence):
+    """A sequence of your own that cannot be indexed."""
+
+    def __getitem__(self, index):
+        raise RuntimeError("not by index")
+
+    def __len__(self):
+        return 1
+
+    def __iter__(self):
+        return iter(["A"])
+
+
+def nest(value, depth):
+    """`value` in `depth` nested lists."""
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+STRING_LIKE = [
+    pytest.param(enum.StrEnum("Names", ["A"]).A, id="StrEnum"),
+    pytest.param(SafeString("A"), id="SafeString"),
+    pytest.param(UserString("A"), id="UserString"),
+    pytest.param(UserString(""), id="empty-UserString"),
+    pytest.param(Chars("AB"), id="string-like"),
+    pytest.param(b"AB", id="bytes"),
+    pytest.param(bytearray(b"AB"), id="bytearray"),
+    pytest.param(memoryview(b"AB"), id="memoryview"),
+]
+
+
+# What is an array of contexts
+
+
+def test_is_array_takes_any_sequence_but_a_string():
+    for value in ([], (), Contexts([]), Contexts(["A"]), range(1), Unindexable()):
+        assert is_array(value)
+    for value in ("ab", b"ab", bytearray(b"ab"), memoryview(b"ab"), {}, 1, None):
+        assert not is_array(value)
+
+
+@pytest.mark.parametrize("value", STRING_LIKE)
+def test_a_string_like_value_is_one_context(value):
+    assert not is_array(value)
+    assert access.body_contexts({"rbac_context": value}) == [value]
+    assert access.as_contexts(value) == [value]
+    with deadline(2):
+        assert list(access._flattened([value])) == [value]
+
+
+def test_a_sequence_holding_one_of_its_own_type_is_an_array():
+    nested = Contexts([Contexts(["A"])])
+
+    assert is_array(nested)
+    assert list(access._flattened([nested])) == ["A"]
+
+
+# The issue's test, and the helpers reading a body's contexts
+
+
+def test_body_contexts_reads_each_context_of_a_read_only_sequence():
+    assert access.body_contexts({"rbac_context": Contexts(["A", "B"])}) == ["A", "B"]
+
+
+def test_contexts_body_takes_any_sequence_as_a_list_body():
+    items = Contexts([{"rbac_context": "A"}])
+
+    assert access.contexts_body(items) is items
+    assert access.contexts_body(("x",)) == ("x",)
+    for scalar in ("x", b"x", bytearray(b"x"), memoryview(b"x"), 1, None):
+        assert access.contexts_body(scalar) == {}
+
+
+def test_contexts_of_each_takes_any_sequence_as_a_list_body():
+    @access.contexts_of_each
+    def contexts_from(item):
+        return item.get("c")
+
+    items = Contexts([{"c": "A"}, {"c": Contexts(["B", "A"])}, "x", {}])
+
+    assert contexts_from(items) == ["A", "B"]
+    assert contexts_from(("y", {"c": "C"})) == ["C"]
+
+
+@pytest.mark.parametrize(
+    "value, contexts",
+    [
+        ("AB", ["AB"]),
+        (b"AB", [b"AB"]),
+        (UserString("AB"), [UserString("AB")]),
+        (("A", "B"), ["A", "B"]),
+        (Contexts(["A", "B"]), ["A", "B"]),
+        ({"A"}, ["A"]),
+        (None, None),
+    ],
+    ids=["str", "bytes", "UserString", "tuple", "sequence", "set", "none"],
+)
+def test_as_contexts_reads_a_string_as_one_context(value, contexts):
+    assert access.as_contexts(value) == contexts
+
+
+def test_as_contexts_reads_any_other_iterable_as_a_list():
+    assert access.as_contexts(iter(["A", "B"])) == ["A", "B"]
+    assert access.as_contexts(n for n in "AB") == ["A", "B"]
+
+
+def test_ninja_gives_contexts_from_a_list_body_of_any_sequence(rf):
+    # As a parser reading a JSON array as another sequence would leave it.
+    from scoped_rbac.ninja import blocks
+
+    request = rf.post("/", data="[]", content_type="application/json")
+    items = Contexts([{"rbac_context": "A"}])
+    setattr(request, blocks._PARSED_BODY_ATTR, items)
+
+    assert blocks._contexts_content(request) is items
+
+
+# Contexts nested in arrays: iteratively, once each; cycles refused
+
+
+def test_flattened_reads_any_sequence_but_strings():
+    contexts = [
+        Contexts(["A", Contexts(["B"]), ("C",)]),
+        "D",
+        b"E",
+        bytearray(b"F"),
+    ]
+
+    assert list(access._flattened(contexts)) == ["A", "B", "C", "D", b"E", b"F"]
+
+
+DEEP = 50_000
+
+
+def test_flattened_needs_no_recursion():
+    assert list(access._flattened([nest("A", DEEP), "B"])) == ["A", "B"]
+
+
+def _flattening_time(depth, count=100_000):
+    contexts = [nest(["A"] * count, depth)]
+    started = time.perf_counter()
+    assert sum(1 for _ in access._flattened(contexts)) == count
+    return time.perf_counter() - started
+
+
+def test_flattened_is_linear():
+    # Each value is read once, whatever its depth: a "yield from" chain
+    # through 900 levels cost each 900 steps, a hundred times one through 9.
+    shallow = min(_flattening_time(9) for _ in range(3))
+    deep = min(_flattening_time(900) for _ in range(3))
+
+    assert deep < 3 * shallow
+
+
+def test_a_deeply_nested_reserved_context_is_refused():
+    with pytest.raises(access.ReservedContext):
+        access.check_not_reserved(access._flattened([nest("__x", DEEP)]))
+
+
+def test_contexts_nested_in_a_cycle_are_refused(caplog):
+    cyclic = ["A"]
+    cyclic.append(cyclic)
+    # (One holding only itself would be string-like, one value: no cycle.)
+    inner = Contexts(["C"])
+    inner._items.append(inner)
+
+    for contexts in ([cyclic], [Contexts(["B", inner])]):
+        caplog.clear()
+        with deadline(2), pytest.raises(access.AccessDenied):
+            list(access._flattened(contexts))
+        (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert "cycle" in record.getMessage()
+
+
+def test_contexts_repeated_but_not_in_a_cycle_are_read():
+    shared = ["A"]
+
+    assert list(access._flattened([shared, [shared, shared]])) == ["A"] * 3
+
+
+# The request-level check
+
+
+def _request(user):
+    request = RequestFactory().post("/")
+    request.user = user
+    return request
+
+
+POST = Permission("http.POST", EXAMPLE)
+
+
+@pytest.mark.django_db
+def test_the_repeated_column_check_reads_any_sequence(user):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    resource = {"rbac_context": Contexts(["A", "B"])}
+
+    with pytest.raises(access.AccessDenied):
+        access.authorize_request(
+            _request(user), POST, ["A"], resource, list_request=False
+        )
+
+    grant(user, {"http.POST": [EXAMPLE]}, "B")
+    access.authorize_request(
+        _request(user), POST, [Contexts(["A", "B"])], resource, list_request=False
+    )
+
+
+@pytest.mark.django_db
+def test_a_context_in_a_cycle_is_refused_by_the_check(user):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    cyclic = ["A"]
+    cyclic.append(cyclic)
+
+    with deadline(2), pytest.raises(access.AccessDenied):
+        access.authorize_request(_request(user), POST, [cyclic], {}, list_request=False)
+
+
+@pytest.mark.django_db
+def test_a_condition_is_evaluated_once_per_distinct_context(user, operators):
+    def undetermined(resource, configuration):
+        operators.seen.append(resource)
+        return None
+
+    operators("undetermined", undetermined)
+    condition = {"condition": {"operator": "undetermined"}}
+    grant(user, {"http.POST": {EXAMPLE: condition}}, "A")
+    body = {"rbac_context": "A"}
+
+    assert not access.may_request(_request(user), POST, ["A"] * 50, body)
+    assert len(operators.seen) == 1
+    with pytest.raises(access.AccessDenied):
+        access.authorize_request(
+            _request(user),
+            POST,
+            ["A"],
+            {"rbac_context": ["A"] * 50},
+            list_request=False,
+        )
+    assert len(operators.seen) == 2
+
+
+def test_the_operators_fixture_registers_after_a_lookup(operators):
+    from scoped_rbac import conf
+
+    operators("first", lambda resource, configuration: True)
+    assert "first" in conf.operators()
+
+    operators("second", lambda resource, configuration: True)
+
+    assert {"first", "second"} <= set(conf.operators())

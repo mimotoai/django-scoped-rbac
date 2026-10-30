@@ -638,11 +638,11 @@ def rbac_load(
 def _contexts_content(request):
     """The body a ``contexts_from`` gets, as :func:`access.contexts_body` makes
     it on both front ends: :func:`request_content` (an object, or a form's
-    fields), or the list of a JSON list body (which ``request_content`` reads
-    as ``{}``)."""
+    fields), or the array of a JSON list body (which ``request_content``
+    reads as ``{}``; any array, :func:`scoped_rbac.bodies.is_array`)."""
     content = request_content(request)
     parsed = getattr(request, _PARSED_BODY_ATTR, _UNPARSED)
-    if not content and isinstance(parsed, list):
+    if not content and bodies.is_array(parsed):
         return parsed
     return content
 
