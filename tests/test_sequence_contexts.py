@@ -143,6 +143,55 @@ def test_contexts_of_each_takes_any_sequence_as_a_list_body():
     assert contexts_from(("y", {"c": "C"})) == ["C"]
 
 
+def _contexts_of_each_c(body):
+    return access.contexts_of_each(lambda item: item.get("c"))(body)
+
+
+def test_contexts_of_each_keeps_the_order_of_each_str_once():
+    body = [{"c": ["B", "A"]}, {"c": ["A", "C", "B"]}, {"c": "C"}]
+
+    assert _contexts_of_each_c(body) == ["B", "A", "C"]
+
+
+def test_contexts_of_each_does_not_compare_a_lazy_value():
+    calls = []
+    lazy_b = lazy(_counted(calls, "B"), str)()
+    simple_lazy_b = SimpleLazyObject(_counted(calls, "B"))
+
+    contexts = _contexts_of_each_c(
+        [{"c": ["B", lazy_b, simple_lazy_b]}, {"c": [lazy_b, "B"]}]
+    )
+
+    assert calls == []
+    assert contexts[0] == "B" and type(contexts[0]) is str
+    assert len(contexts) == 4
+    assert contexts[1] is lazy_b and contexts[2] is simple_lazy_b
+    assert contexts[3] is lazy_b
+
+
+@pytest.mark.parametrize(
+    "equal",
+    [
+        pytest.param(UserString("__x"), id="UserString-__x"),
+        pytest.param(Text("__x"), id="sequence-hashing-and-comparing-as-__x"),
+        pytest.param(Impostor("A"), id="str-subclass-equal-to-any-value"),
+    ],
+)
+def test_contexts_of_each_keeps_a_reserved_str_beside_a_value_equal_to_it(equal):
+    contexts = _contexts_of_each_c([{"c": [equal]}, {"c": ["__x"]}])
+
+    assert "__x" in [c for c in contexts if type(c) is str]
+    with pytest.raises(access.ReservedContext):
+        access.check_not_reserved(access._flattened(contexts))
+
+
+def test_contexts_of_each_is_linear():
+    body = [{"c": [str(n), str(n)]} for n in range(50_000)]
+
+    with deadline(2):
+        assert len(_contexts_of_each_c(body)) == 50_000
+
+
 @pytest.mark.parametrize(
     "value, contexts",
     [

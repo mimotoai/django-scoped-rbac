@@ -449,7 +449,10 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
     the union of what its object items write; an item that is not an object
     writes none. A list body is any array
     (:func:`scoped_rbac.bodies.is_array`). ``None`` when nothing writes a
-    context::
+    context. Each ``str`` is kept once, in order, told by its characters
+    (:func:`context_name`); a context that is not a ``str`` is kept as it is,
+    every time, without comparing it (it names no context, and a comparison
+    could evaluate it, or let it pass as a reserved name)::
 
         @access.contexts_of_each
         def contexts_from(item):
@@ -461,7 +464,7 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
     @functools.wraps(item_contexts)
     def contexts_from(body):
         items = body if bodies.is_array(body) else [body]
-        written, writes = [], False
+        written, names, writes = [], set(), False
         for item in items:
             if not isinstance(item, Mapping):
                 continue
@@ -469,7 +472,13 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
             if contexts is None:
                 continue
             writes = True
-            written.extend(c for c in as_contexts(contexts) if c not in written)
+            for context in as_contexts(contexts):
+                name = _exact_str(context)
+                if name is None:
+                    written.append(context)
+                elif name not in names:
+                    names.add(name)
+                    written.append(context)
         return written if writes else None
 
     return contexts_from

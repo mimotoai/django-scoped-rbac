@@ -804,3 +804,26 @@ def test_a_json_rbac_context_that_is_not_a_string_names_no_context(
     assert response.status_code == expected, response.content
     assert stored_examples() == ([(stored, "x")] if expected == 201 else [])
     assert len(_logged(caplog)) <= 1
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "equal",
+    [
+        pytest.param(lambda: UserString("__x"), id="UserString-__x"),
+        pytest.param(lambda: Text("__x"), id="sequence-hashing-and-comparing-as-__x"),
+    ],
+)
+def test_a_reserved_context_beside_a_value_equal_to_it_is_refused(
+    user, hook, front_end, equal
+):
+    # contexts_of_each keeps both: the reserved str is refused (400), even for
+    # a user granted in every context.
+    granted(user, {"http.POST": [EXAMPLE]}, everywhere=True)
+    hook(access.contexts_of_each(lambda item: [equal(), "__x"]))
+
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
+
+    assert response.status_code == 400, response.content
+    assert response.json()["code"] == "reserved_rbac_context"
+    assert stored_examples() == []
