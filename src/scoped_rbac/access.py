@@ -649,7 +649,11 @@ def _flattened(contexts):
     Each context of `contexts`, each of whose arrays
     (:func:`scoped_rbac.bodies.is_array`) stands for each of its own: read
     with a stack of iterators, so contexts nested to any depth are read once
-    each (no recursion; linear), each as :func:`context_name` reads it.
+    each where they appear (no recursion), each as :func:`context_name`
+    reads it: linear in the size of a JSON body, whose arrays are never
+    shared. An array of your own shared at several places is read at each
+    (contexts sharing a sub-array at every level, ``a = [b, b]``, ``b = [c,
+    c]``, ..., cost reads exponential in their depth).
     Contexts that cannot be read to their end name no context that could be
     allowed: refused (`AccessDenied`), rather than read without end or
     answered with a 500. That is an array holding itself at any depth (a

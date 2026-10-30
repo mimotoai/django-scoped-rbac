@@ -22,10 +22,11 @@ Unreleased
   own first item), or a lazy value (a ``django.utils.functional.Promise`` or
   ``LazyObject``, such as a ``SimpleLazyObject``, even one standing for a
   list), which is never evaluated: an array is told by its type. A value that
-  cannot be iterated (a number) is one context. A read-only sequence of two contexts was read as one context
-  (the sequence itself), a 403 where a list was allowed; ``as_contexts`` read
-  ``bytes``, a ``UserString`` or a lazy string as its characters, and raised
-  ``TypeError`` for a number.
+  cannot be iterated (a number) is one context. A read-only sequence of two
+  contexts was read as one context (the sequence itself), a 403 where a list
+  was allowed; ``as_contexts`` read ``bytes`` as its integers
+  (``list(b"A") == [65]``), a ``UserString`` or a lazy string as its
+  characters, and raised ``TypeError`` for a number.
 
 * Every context is read by one name before it is checked
   (``access.context_name``, new), on the request side (``authorize_request``,
@@ -42,9 +43,9 @@ Unreleased
     ``str`` (``SimpleLazyObject``), ``bytes``, a number, ``None``, a value of
     your own that hashes and compares as a string. It is not read (no
     ``str()``, no call of a lazy function). The first value of each type is
-    logged at WARNING, once per process, naming its type (not its value;
-    ``None`` is not logged), so the log stays bounded whatever a request
-    sends.
+    logged at WARNING, once per process (a type told by its module and name),
+    naming its type (not its value; ``None`` is not logged), so the log stays
+    bounded whatever a request sends.
 
   On master a lazy string or a ``UserString`` was found by its hash and
   equality, as the ``str`` it stands for; a value of your own hashing and

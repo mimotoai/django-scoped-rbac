@@ -444,10 +444,10 @@ reserved: a lazy string (``gettext_lazy``, ``lazystr``), a ``UserString``, an
 object passing as a ``str`` (``SimpleLazyObject``), ``bytes``, a number, a value
 of your own (even one that hashes and compares as a string). Such a value is not
 read (no ``str()``; a lazy one's function is not called). The first value of
-each type is logged at WARNING, once per process, naming its type but not its
-value, so the log stays bounded whatever a request sends. Give ``str`` contexts: a
-``contexts_for`` or ``contexts_from`` holding a lazy string returns ``str()`` of
-it. An object's contexts (``contexts_for``) are read by the same names, but not
+each type is logged at WARNING, once per process (a type told by its module and
+name), naming its type but not its value, so the log stays bounded whatever a
+request sends. Give ``str`` contexts: a ``contexts_for`` or ``contexts_from``
+holding a lazy string returns ``str()`` of it. An object's contexts (``contexts_for``) are read by the same names, but not
 flattened: an array among them names no context. An
 ``IsAuthorized.has_context_permission`` of your own still gets each context as
 its ``contexts_for`` gives it.
