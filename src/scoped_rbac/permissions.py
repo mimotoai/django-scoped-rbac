@@ -42,18 +42,32 @@ class AccessAPIError(APIException):
         super().__init__(exc.message, code=exc.code)
 
 
+class AccessValidationError(ValidationError):
+    """The DRF ``ValidationError`` standing for an access core error answered
+    with a 400 (`access_error`: a ``ReservedContext``, ``PrimaryKeyChanged`` or
+    ``InvalidContext``, subclasses included): the DRF exception handler answers
+    it as the ninja front end does (:func:`scoped_rbac.problems.from_access_error`:
+    its own code and message), with uniform errors on."""
+
+    def __init__(self, detail, access_error, code=None):
+        super().__init__(detail, code=code)
+        self.access_error = access_error
+
+
 def drf_error(exc, request=None):
     """The DRF exception equivalent to the access core's `exc`, same code: as
     the ninja front end answers it. An ``AccessDenied`` of an unauthenticated
     `request` (a DRF ``Request``) is ``NotAuthenticated``, as DRF's
     ``permission_denied`` decides it."""
     if isinstance(exc, (access.ReservedContext, access.PrimaryKeyChanged)):
-        return ValidationError(exc.message, code=exc.code)
+        return AccessValidationError(exc.message, exc, code=exc.code)
     if isinstance(exc, access.InvalidContext):
         # The code passing the message through, as the ninja front end gives it.
         from .serializers import SCOPED_RBAC_INVALID
 
-        return ValidationError({exc.field: [exc.message]}, code=SCOPED_RBAC_INVALID)
+        return AccessValidationError(
+            {exc.field: [exc.message]}, exc, code=SCOPED_RBAC_INVALID
+        )
     if isinstance(exc, access.ObjectNotFound):
         return NotFound(exc.message, code=exc.code)
     if isinstance(exc, access.AccessDenied):

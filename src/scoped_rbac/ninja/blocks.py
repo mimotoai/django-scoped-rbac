@@ -679,7 +679,10 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
         contexts_from, content, where=f"PATCH of {permission.resource_type}"
     )
     if contexts is None:
-        # It writes no context: the object keeps its own.
+        # It writes no context: the object keeps its own; a reserved column
+        # the body writes all the same is refused (no check after the save
+        # may follow).
+        access.check_column_not_reserved(content)
         return
     resource = {**access.cel_mapping(request, obj), **access.body_mapping(content)}
     access.authorize_request(

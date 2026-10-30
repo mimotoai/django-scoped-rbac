@@ -885,6 +885,16 @@ def authorize_request(
     raise AccessDenied()
 
 
+def check_column_not_reserved(content) -> None:
+    """Raise `ReservedContext` if the body `content` (a mapping) has a reserved
+    ``rbac_context`` (a ``str``, or a value of a list): what a write writes,
+    whatever its ``contexts_from`` names."""
+    column = body_mapping(content).get("rbac_context")
+    values = column if bodies.is_array(column) else (column,)
+    if any(is_reserved_context(value) for value in values):
+        raise ReservedContext()
+
+
 def _check_each_value(request, permission, column, resource) -> dict:
     """
     Raise `AccessDenied` unless `permission` is allowed in each value of

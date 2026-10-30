@@ -1132,3 +1132,78 @@ def test_an_access_error_with_a_field_answers_as_its_class(
     assert response.status_code == status, response.content
     assert response.json()["code"] == code
     assert "errors" not in response.json()
+
+
+# A PATCH into a reserved context is refused (400) alike on both front ends:
+# after the save on DRF and crud_router (rolled back), before it with
+# rbac_load alone.
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_patch_into_a_reserved_context_is_refused(user, front_end):
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+
+    response = send(
+        user,
+        "PATCH",
+        f"{HOOKED[front_end]}{item.pk}/",
+        {"rbac_context": "__SOME_CONTEXT__"},
+        **{"If-Match": "*"},
+    )
+
+    assert response.status_code == 400, response.content
+    assert response.json()["code"] == "reserved_rbac_context"
+    item.refresh_from_db()
+    assert item.rbac_context == "A"
+
+
+# An AccessError subclass of your own with a code of its own answers alike on
+# both front ends (problem details).
+
+
+class MyReserved(access.ReservedContext):
+    code = "my_reserved"
+
+
+class MyInvalidCode(access.InvalidContext):
+    code = "bad_owner"
+
+
+class MyInvalidField(access.InvalidContext):
+    field = "owner"
+    default_message = "Not an owner of ours."
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(MyReserved, id="reserved-with-a-code"),
+        pytest.param(MyInvalidCode, id="invalid-with-a-code"),
+        pytest.param(MyInvalidField, id="invalid-with-a-field"),
+    ],
+)
+def test_an_access_error_of_your_own_answers_alike(user, hook, error):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+
+    def contexts_from(body):
+        raise error()
+
+    hook(contexts_from)
+
+    answers = {
+        front_end: send(
+            user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"}
+        )
+        for front_end in FRONT_ENDS
+    }
+
+    assert {f: r.status_code for f, r in answers.items()} == {"drf": 400, "ninja": 400}
+    assert answers["drf"].json() == answers["ninja"].json()
+    body = answers["ninja"].json()
+    if issubclass(error, access.InvalidContext):
+        assert body["errors"] == {
+            error.field: [{"code": error.code, "message": error.default_message}]
+        }
+    else:
+        assert (body["code"], body["detail"]) == (error.code, error.default_message)

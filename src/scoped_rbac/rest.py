@@ -54,7 +54,13 @@ from .models import (
     model_etag,
     model_modified_at,
 )
-from .permissions import IsAuthorized, custom_contexts_for, drf_error, policy_for
+from .permissions import (
+    AccessValidationError,
+    IsAuthorized,
+    custom_contexts_for,
+    drf_error,
+    policy_for,
+)
 from .policy import ANY
 from .serializers import (
     SCOPED_RBAC_INVALID,
@@ -345,6 +351,9 @@ def exception_handler(exc, context):
 
 def _problem_for(exc, response):
     """The status and problem details answering `exc`."""
+    if isinstance(exc, AccessValidationError):
+        # As the ninja front end answers it: its own code and message.
+        return problems.from_access_error(exc.access_error)
     if isinstance(exc, ValidationError):
         detail = exc.detail
         if (

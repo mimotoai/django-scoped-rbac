@@ -385,6 +385,22 @@ def post_writing_no_context(request, payload: ExampleIn):
     return Status(201, ExampleAccessControlledModel.objects.create(**payload.dict()))
 
 
+load_writing_no_context = rbac_load(
+    ExampleAccessControlledModel, EXAMPLE, contexts_from=lambda body: None
+)
+
+
+@router.patch("/patch-writes-no-context/{pk}/", response=ExampleOut)
+@scrudful(load=load_writing_no_context)
+def patch_writing_no_context(request, pk: str, payload: ExamplePatch, obj):
+    """A PATCH whose contexts_from says it writes no context, checked by
+    rbac_load alone (no save_checked)."""
+    for name, value in payload.model_dump(exclude_unset=True).items():
+        setattr(obj, name, value)
+    obj.save()
+    return obj
+
+
 @router.get("/query/")
 def read_query(request, tag: str, tags: Query[list[str]] = None):
     """A query parameter (single-valued) and a list one."""
@@ -1392,3 +1408,45 @@ def test_a_reserved_column_of_a_write_writing_no_context_is_refused(user):
     assert response.status_code == 400, response.content
     assert json.loads(response.content)["code"] == "reserved_rbac_context"
     assert not ExampleAccessControlledModel.objects.exists()
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        pytest.param("__SOME_CONTEXT__", id="some-context"),
+        pytest.param("*", id="any-context"),
+    ],
+)
+def test_a_reserved_column_of_a_patch_writing_no_context_is_refused(user, context):
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    client = Client()
+    client.force_login(user)
+
+    response = client.patch(
+        f"/ninja/patch-writes-no-context/{item.pk}/",
+        json.dumps({"rbac_context": context}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 400, response.content
+    assert json.loads(response.content)["code"] == "reserved_rbac_context"
+    item.refresh_from_db()
+    assert item.rbac_context == "A"
+
+
+def test_a_patch_writing_no_context_and_no_column_is_checked_as_before(user):
+    grant(user, {"http.PATCH": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    client = Client()
+    client.force_login(user)
+
+    response = client.patch(
+        f"/ninja/patch-writes-no-context/{item.pk}/",
+        json.dumps({"name": "b"}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 200, response.content
+    item.refresh_from_db()
+    assert item.name == "b"
