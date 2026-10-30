@@ -15,7 +15,7 @@ from collections.abc import Sequence
 
 import pytest
 from django.test import RequestFactory
-from django.utils.functional import SimpleLazyObject, lazy, lazystr
+from django.utils.functional import Promise, SimpleLazyObject, lazy, lazystr
 from django.utils.safestring import SafeString
 from django.utils.translation import gettext_lazy
 
@@ -545,3 +545,32 @@ def test_an_object_in_a_string_like_reserved_context_is_not_readable(user, conte
 
     assert not access.may_act_on(_request(user), get, obj, context)
     assert not access.may_act_on(_request(user), get, obj, [context])
+
+
+class Unpromising(Promise):
+    """A lazy object of your own that cannot tell its value."""
+
+    def __reduce__(self):
+        raise TypeError("cannot be pickled")
+
+    def __str__(self):
+        return "__SOME_CONTEXT__"
+
+
+class Unprintable(UserString):
+    """A UserString whose str cannot be read."""
+
+    def __str__(self):
+        raise RuntimeError("no str")
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        pytest.param(Unpromising(), id="Promise"),
+        pytest.param(Unprintable("A"), id="UserString"),
+    ],
+)
+def test_a_value_whose_str_cannot_be_read_names_no_context(context):
+    assert isinstance(access.context_name(context), access._Unnamed)
+    assert not access.is_reserved_context(context)
