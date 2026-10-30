@@ -1052,3 +1052,27 @@ def test_the_request_check_decides_names_of_no_context_once(
     unnamed = {id(c) for c in looked_up if isinstance(c, access._Unnamed)}
     assert len(unnamed) == 1
     assert ("B" in looked_up) is not everywhere
+
+
+def test_a_type_made_again_and_again_is_logged_once(caplog):
+    # lazy() makes a class (__proxy__) each time it is called, as code of your
+    # own calling it per request would: one name, logged once.
+    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
+        for _ in range(20):
+            access.context_name(lazy(lambda: "A", str)())
+
+    assert len(_warnings(caplog)) == 1
+
+
+def test_types_of_one_name_in_two_modules_are_logged_twice(caplog):
+    first = type("Context", (), {"__module__": "one"})
+    second = type("Context", (), {"__module__": "two"})
+
+    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
+        for kind in (first, second, first, second):
+            access.context_name(kind())
+
+    assert [r.args[:2] for r in _warnings(caplog)] == [
+        ("one", "Context"),
+        ("two", "Context"),
+    ]

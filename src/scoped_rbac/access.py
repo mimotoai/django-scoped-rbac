@@ -7,7 +7,6 @@ framework, so the DRF classes and other front ends can share it.
 import functools
 import logging
 import unicodedata
-import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -280,10 +279,12 @@ def _exact_str(value):
     return None
 
 
-#: The types of context already logged as naming no context: each is logged
-#: once per process. Weak, so a type made at run time (``lazy()`` makes one
-#: per call) is not kept alive by it.
-_LOGGED_TYPES = weakref.WeakSet()
+#: The types of context already logged as naming no context, by name
+#: (module, qualified name): each is logged once per process. By name, not the
+#: type itself, so a type made again and again (``lazy()`` makes a
+#: ``__proxy__`` class per call) is logged once and not kept alive; names are
+#: fixed by code, not by requests, so the set stays small.
+_LOGGED_TYPES: set[tuple[str, str]] = set()
 
 
 def _log_unnamed(context):
@@ -291,15 +292,15 @@ def _log_unnamed(context):
     its type was logged before: by its type, as its value is your data (and
     reading it could call a lazy function)."""
     kind = type(context)
-    if kind in _LOGGED_TYPES:
+    name = (kind.__module__, kind.__qualname__)
+    if name in _LOGGED_TYPES:
         return
-    _LOGGED_TYPES.add(kind)
+    _LOGGED_TYPES.add(name)
     logger.warning(
         'A context of type %s.%s is not a str: it names no context, so only a '
         'grant in every context ("*") reaches it. Give contexts as str (e.g. '
         'from contexts_for or contexts_from).',
-        kind.__module__,
-        kind.__qualname__,
+        *name,
     )
 
 
