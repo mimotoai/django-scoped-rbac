@@ -95,9 +95,11 @@ Unreleased
     **A condition reading** ``rbac_context`` **as a list no longer sees it**
     in a value's own check: it reads that value, ``size(rbac_context) <= 2``
     or ``'A' in rbac_context`` a string, not the list, so a cap on the size of
-    a bulk write written that way no longer holds (only a context a
-    ``contexts_from`` names from elsewhere reads the body as it is). Cap it
-    elsewhere (e.g. the serializer or schema).
+    a bulk write written that way no longer holds. Only in the check that one
+    of the contexts allows the request does a context read the body as it is:
+    one a ``contexts_from`` names from elsewhere, or one that is not a
+    ``str`` (a number, bool or ``null`` of the list, which then fails
+    closed). Cap it elsewhere (e.g. the serializer or schema).
   - Both front ends: a list ``rbac_context`` holding an array or object (a
     nested value: ``[["A"]]``, ``[{"a": 1}]``, ``["A", ["B"]]``) is refused,
     a 400 validation problem naming ``rbac_context`` (``invalid``, "A context
@@ -106,15 +108,27 @@ Unreleased
     flattened and each checked, at a cost quadratic in the body with a
     conditional grant. A number, bool or ``null`` in the list still names no
     context.
-  - Both front ends: a write's reserved ``rbac_context`` (a ``str``, or a
-    value of a list) is refused (400 ``reserved_rbac_context``) whatever a
-    ``contexts_from`` of your own names, ``None`` included. One that left the
-    column out let ``["__SOME_CONTEXT__"]`` through the request-level check
-    (as on master), where every grant is also held, and one returning
-    ``None`` let ``authorize_write`` alone store an object there. The
-    refusals come before any grant, in order: reserved contexts the body
-    writes, then an array or object in a list ``rbac_context``
-    (``InvalidContext``), then a reserved ``rbac_context``.
+  - Both front ends: at the request level, a reserved ``rbac_context`` (a
+    ``str``, or a value of a list) in a JSON object body of a PUT or POST,
+    and of a PATCH through ninja's ``rbac_load``, is refused (400
+    ``reserved_rbac_context``) whatever a ``contexts_from`` of your own
+    names, ``None`` included. One that left the column out let
+    ``["__SOME_CONTEXT__"]`` through the request-level check (as on master),
+    where every grant is also held; one returning ``None`` let
+    ``authorize_write``, or a PATCH through ``rbac_load`` alone, store an
+    object there. Elsewhere (a PUT keeping the object's context, DRF's
+    PATCH, a list body, a field aliased onto the column) the check after the
+    save catches it (DRF's viewsets, ``crud_router``, ``save_checked``),
+    whose answer depends on the grants. The request-level refusals come
+    before any grant, in order (after a 403 for contexts that cannot be
+    read, in a cycle or raising, which only code of your own makes): a
+    reserved context among those written (those ``contexts_from``
+    returns), then an array or object in a list ``rbac_context``
+    (``InvalidContext``), then a reserved ``rbac_context`` of the body.
+  - DRF: an ``AccessError`` subclass of ``ReservedContext``,
+    ``PrimaryKeyChanged`` or ``InvalidContext`` with a code or message of its
+    own keeps them, as on ninja (with uniform errors on); it was a 400
+    ``invalid`` with a generic message, or its code was ``invalid``.
   - Both front ends: each ``str`` context is evaluated once in the check that
     one of the contexts allows the request (a ``contexts_from`` naming one
     context again and again cost that many evaluations, as on master).

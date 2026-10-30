@@ -379,17 +379,31 @@ A PUT or POST is checked twice, on both front ends:
    the body as it is. Each value of the list is a string: a number, bool or
    ``null`` in it names no context (only ``"*"`` reaches it). In a value's own
    check a condition reads that value, never the list: a cap on the size of a
-   bulk write (``size(rbac_context) <= 2``) does not hold in a condition (only a
-   context named from elsewhere reads the body as it is). A body's
-   ``rbac_contexts`` is not among them. Before any grant is evaluated, whatever
-   the user's grants, a body is refused (400), in this order: one naming a
-   reserved context (``__``-prefixed, ``__SOME_CONTEXT__`` included, or ``"*"``)
-   among the contexts it writes (``reserved_rbac_context``); then one whose list
-   ``rbac_context`` holds an array or object (``[["A"]]``, ``[{"a": 1}]``: it
-   names no context; a validation problem naming ``rbac_context``, ``invalid``);
-   then one whose ``rbac_context`` is reserved, a string or a value of a list
-   (``reserved_rbac_context``), whatever a ``contexts_from`` names, ``None``
-   included: a write's column is what it writes. A PATCH is checked in
+   bulk write (``size(rbac_context) <= 2``) does not hold in a condition. Only
+   in the check that one of the contexts allows the request does a context read
+   the body as it is: one a ``contexts_from`` names from elsewhere, or one that
+   is not a string (a number, bool or ``null`` of the list, which then fails
+   closed). A body's ``rbac_contexts`` is not among them.
+
+   At the request level, before any grant is evaluated (whatever the user's
+   grants), a body is refused, in this order (after a 403 for contexts that
+   cannot be read: in a cycle, or an array raising when read, which only code
+   of your own makes): one naming a reserved context (``__``-prefixed,
+   ``__SOME_CONTEXT__`` included, or ``"*"``) among the contexts it writes, those
+   its ``contexts_from`` returns (400 ``reserved_rbac_context``); then one whose
+   list ``rbac_context`` holds an array or object (``[["A"]]``, ``[{"a": 1}]``:
+   it names no context; a 400 validation problem naming ``rbac_context``,
+   ``invalid``); then one whose ``rbac_context`` is reserved, a string or a value
+   of a list (400 ``reserved_rbac_context``), whatever its ``contexts_from``
+   names, ``None`` included. That last refusal reads the literal ``rbac_context``
+   key of a JSON object body: of a PUT or POST, and of a PATCH through ninja's
+   ``rbac_load`` (after the object check, where a PATCH's destination is
+   checked). Anywhere else (a PUT that keeps the object's context, DRF's PATCH,
+   a list body of a bulk create, a field of your own aliased onto the column) a
+   reserved context is caught by the check after the save (DRF's viewsets,
+   ``crud_router``, ``save_checked``): nothing is stored, and the answer depends
+   on the grants (a 403 or 404 first for a user who may not write the object
+   there). A PATCH is checked in
    the contexts it writes too (only if it writes one: without it the object keeps
    its own), by ``rbac_load`` after the object check, as DRF's post-save check
    does. ``rbac_load`` takes ``post_save_checked``, and its ``item_check`` reads it

@@ -322,7 +322,11 @@ answered as the ninja front end answers it: 403 (401 unauthenticated), 404,
 ``conditional_list_too_large``, ``InvalidContext`` as a validation problem (code
 ``invalid``, detail "Invalid input.", its message under ``errors.rbac_context``),
 and another subclass with its status, code and message (a ``field`` attribute of
-your own does not make it a validation problem). Your own
+your own does not make it a validation problem); a subclass of
+``ReservedContext``, ``PrimaryKeyChanged`` or ``InvalidContext`` keeps a code and
+message of its own. The bodies are the same as ninja's only with uniform errors
+on: off, each front end gives its own (DRF's ``{"detail": ...}``, a list, or field
+errors). Your own
 DRF ``ValidationError`` messages are replaced by scoped-rbac's canonical wording for
 their code (``required``, ``invalid``, ...), unless you raise them with the code
 ``scoped_rbac_invalid``, which keeps the message and reports code ``invalid``:
