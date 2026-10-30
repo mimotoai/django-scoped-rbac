@@ -39,9 +39,10 @@ Unreleased
     (``gettext_lazy``, ``lazystr``), a ``UserString``, an object passing as a
     ``str`` (``SimpleLazyObject``), ``bytes``, a number, ``None``, a value of
     your own that hashes and compares as a string. It is not read (no
-    ``str()``, no call of a lazy function), and is logged at WARNING, naming
-    its type (not its value; ``None`` is not logged): once per check, and once
-    per list filtered per object.
+    ``str()``, no call of a lazy function). The first value of each type is
+    logged at WARNING, once per process, naming its type (not its value;
+    ``None`` is not logged), so the log stays bounded whatever a request
+    sends.
 
   On master a lazy string or a ``UserString`` was found by its hash and
   equality, as the ``str`` it stands for; a value of your own hashing and

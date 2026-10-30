@@ -799,50 +799,45 @@ def test_whether_a_context_is_reserved_is_not_logged(caplog, make):
 
 
 @pytest.mark.django_db
-def test_a_request_check_logs_a_value_that_is_not_a_str_once(user, caplog):
-    grant(user, {"http.POST": [EXAMPLE]}, "A")
-
-    with (
-        caplog.at_level(logging.WARNING, logger="scoped_rbac.access"),
-        pytest.raises(access.AccessDenied),
-    ):
-        access.authorize_request(
-            _request(user), POST, [UserString("A")], {}, list_request=False
-        )
-
-    assert len(_warnings(caplog)) == 1
-
-
-@pytest.mark.django_db
-def test_an_object_check_logs_a_value_that_is_not_a_str_once(user, caplog):
-    grant(user, {"http.GET": [EXAMPLE]}, "A")
-    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
-
-    with (
-        caplog.at_level(logging.WARNING, logger="scoped_rbac.access"),
-        pytest.raises(access.ObjectNotFound),
-    ):
-        access.check_object_access(
-            _request(user), Permission("http.GET", EXAMPLE), obj, [UserString("A")]
-        )
-
-    assert len(_warnings(caplog)) == 1
-
-
-@pytest.mark.django_db
-def test_a_list_logs_values_that_are_not_a_str_once(user, caplog):
-    grant(user, {"http.GET": [EXAMPLE]}, "A")
+def test_a_type_is_logged_once_per_process(user, caplog):
+    # Whatever the checks and however many values: the log is bounded.
+    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
     for name in "xyz":
         ExampleAccessControlledModel.objects.create(name=name, rbac_context="A")
+    get = Permission("http.GET", EXAMPLE)
 
     with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
+        with pytest.raises(access.AccessDenied):
+            access.authorize_request(
+                _request(user),
+                POST,
+                [UserString("A")] * 1000,
+                {"rbac_context": [UserString("A"), 5]},
+                list_request=False,
+            )
+        with pytest.raises(access.ObjectNotFound):
+            access.check_object_access(
+                _request(user),
+                get,
+                ExampleAccessControlledModel(name="x", rbac_context="A"),
+                [UserString("A"), UserString("B")],
+            )
         listed = access.filter_authorized(
             ExampleAccessControlledModel.objects.all(),
             access.policy_for(_request(user)),
-            Permission("http.GET", EXAMPLE),
+            get,
             request=_request(user),
             contexts_for=lambda obj: [UserString(obj.rbac_context)],
         )
+        assert list(listed) == []
 
-    assert list(listed) == []
-    assert len(_warnings(caplog)) == 1
+    (record,) = _warnings(caplog)
+    assert "collections.UserString" in record.getMessage()
+
+
+def test_another_type_is_logged_once_more(caplog):
+    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
+        for context in (UserString("A"), 5, UserString("B"), 6, b"A"):
+            access.context_name(context)
+
+    assert [r.args[-1] for r in _warnings(caplog)] == ["UserString", "int", "bytes"]

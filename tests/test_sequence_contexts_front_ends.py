@@ -639,23 +639,52 @@ def test_has_context_permission_gets_a_context_that_is_not_a_str_as_given(
     assert received and all(context is given for context in received)
 
 
-@pytest.mark.parametrize("front_end", FRONT_ENDS)
-def test_a_list_logs_a_context_that_is_not_a_str_once(
-    user, objects_hook, front_end, caplog
-):
-    grant(user, {"http.GET": [EXAMPLE, f"{EXAMPLE}/list"]}, "A")
-    for name in "xyz":
-        ExampleAccessControlledModel.objects.create(name=name, rbac_context="A")
-    objects_hook(lambda o: [UserString(o.rbac_context)])
+# A type of context that is not a str is logged once per process, whatever
+# the request: a client cannot flood the log.
 
-    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
-        listed = send(user, "GET", OBJECTS_URL[front_end])
 
-    assert listed.status_code == 200, listed.content
-    assert listed.json()["content"] == []
-    logged = [
+def _logged(caplog):
+    return [
         r
         for r in caplog.records
         if r.name == "scoped_rbac.access" and "is not a str" in r.getMessage()
     ]
-    assert len(logged) == 1
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH"])
+def test_an_anonymous_body_of_many_numbers_logs_once(front_end, method, caplog):
+    obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+    url = HOOKED[front_end] + ("" if method == "POST" else f"{obj.pk}/")
+
+    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
+        response = send(None, method, url, {"rbac_context": [0] * 1000, "name": "x"})
+
+    assert response.status_code == 401, response.content
+    assert len(_logged(caplog)) <= 1
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("request_kind", ["detail", "write", "list"])
+def test_requests_log_a_type_once_on_both_front_ends(
+    user, hook, objects_hook, front_end, request_kind, caplog
+):
+    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE, f"{EXAMPLE}/list"]}, "Z")
+    obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+    ExampleAccessControlledModel.objects.create(name="y", rbac_context="A")
+    many = [UserString(c) for c in "ABCDEFGH"]
+    hook(lambda body: many)
+    objects_hook(lambda o: many)
+    request = {
+        "detail": lambda: send(user, "GET", f"{OBJECTS_URL[front_end]}{obj.pk}/"),
+        "write": lambda: send(
+            user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"}
+        ),
+        "list": lambda: send(user, "GET", OBJECTS_URL[front_end]),
+    }[request_kind]
+
+    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
+        statuses = {request().status_code for _ in range(3)}
+
+    assert statuses == {"detail": {404}, "write": {403}, "list": {200}}[request_kind]
+    assert len(_logged(caplog)) == 1

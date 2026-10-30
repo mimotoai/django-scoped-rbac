@@ -7,6 +7,7 @@ framework, so the DRF classes and other front ends can share it.
 import functools
 import logging
 import unicodedata
+import weakref
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -244,30 +245,24 @@ def context_name(context):
     (``gettext_lazy``, ``lazystr``), a ``collections.UserString``, an object
     passing as a ``str`` (a ``SimpleLazyObject``), ``bytes``, a number, a
     value of your own. Such a value is never read (no ``str()``, and a lazy
-    one's function is not called), and is logged at WARNING, naming its type
-    (not its value). Most come from Python code of your own (a
-    ``contexts_for``, a ``contexts_from``, an ``rbac_context`` set in
-    memory), which should give ``str`` contexts; a number a request body
-    names is logged too. ``None`` (a JSON ``null``, a column without a value)
-    names no context either, and is not logged. So no value can find a
-    policy's context by hashing and comparing as its name
-    (``"__SOME_CONTEXT__"`` included) without being that name.
+    one's function is not called). The first value of each type read so is
+    logged at WARNING, once per process, naming its type (never its value):
+    the log stays bounded whatever a request sends. Most come from Python
+    code of your own (a ``contexts_for``, a ``contexts_from``, an
+    ``rbac_context`` set in memory), which should give ``str`` contexts; a
+    number a request body names is logged too. ``None`` (a JSON ``null``, a
+    column without a value) names no context either, and is not logged. So
+    no value can find a policy's context by hashing and comparing as its
+    name (``"__SOME_CONTEXT__"`` included) without being that name.
     """
-    name, unnamed = _name(context)
-    if unnamed:
-        _log_unnamed(context)
-    return name
-
-
-def _name(context):
-    """:func:`context_name` without logging: the name of `context`, and
-    whether it is a value (not ``None``) read as naming no context."""
     if type(context) is _Unnamed:
-        return context, False
+        return context
     name = _exact_str(context)
     if name is not None:
-        return name, False
-    return _Unnamed(context), context is not None
+        return name
+    if context is not None:
+        _log_unnamed(context)
+    return _Unnamed(context)
 
 
 def _exact_str(value):
@@ -285,10 +280,20 @@ def _exact_str(value):
     return None
 
 
+#: The types of context already logged as naming no context: each is logged
+#: once per process. Weak, so a type made at run time (``lazy()`` makes one
+#: per call) is not kept alive by it.
+_LOGGED_TYPES = weakref.WeakSet()
+
+
 def _log_unnamed(context):
-    """Log that `context`, not a ``str``, names no context: by its type, as
-    its value is your data (and reading it could call a lazy function)."""
+    """Log that `context`, not a ``str``, names no context, if no value of
+    its type was logged before: by its type, as its value is your data (and
+    reading it could call a lazy function)."""
     kind = type(context)
+    if kind in _LOGGED_TYPES:
+        return
+    _LOGGED_TYPES.add(kind)
     logger.warning(
         'A context of type %s.%s is not a str: it names no context, so only a '
         'grant in every context ("*") reaches it. Give contexts as str (e.g. '
@@ -692,9 +697,7 @@ def check_object_access(
     """Return if `permission` is allowed on `obj` in any of `contexts`. Otherwise
     raise `AccessDenied` if the user may read (``http.GET``) `obj` there, else
     `ObjectNotFound`: an object the user cannot read is hidden, whatever the
-    method, rather than revealed by a 403. Each context is read by its name
-    once (:func:`context_name`), for both checks."""
-    contexts = [context_name(c) for c in usable_contexts(contexts)]
+    method, rather than revealed by a 403."""
     if may_act_on(request, permission, obj, contexts):
         return
     if may_read(request, permission.resource_type, obj, contexts):
@@ -745,8 +748,8 @@ def authorize_request(
     no context: ``written=False``), is not.
 
     Every call evaluates the check (a write's hooks may make it two or three
-    times, each seeing the body as it is then). Each context is read by its
-    name once (:func:`_flattened`), for both checks.
+    times, each seeing the body as it is then). The contexts are read
+    (:func:`_flattened`) once, for both checks.
     """
     contexts = list(_flattened(contexts))
     if written:
@@ -1019,21 +1022,11 @@ def _filter_per_object(queryset, policy, permission, request, contexts_fors, sco
     a context granting it outright is kept without evaluation, the others
     evaluated with the object as the resource of their conditions. Each
     ``contexts_for`` is called once per object: a ``get_queryset`` should
-    prefetch the relations it reads. A context that is not a ``str`` is
-    logged once per list (:func:`context_name`), not once per object.
+    prefetch the relations it reads.
     """
-    logged = False
-
-    def name(context):
-        nonlocal logged
-        named, unnamed = _name(context)
-        if unnamed and not logged:
-            logged = True
-            _log_unnamed(context)
-        return named
 
     def allowed(obj, contexts, resource):
-        contexts = [name(c) for c in usable_contexts(contexts)]
+        contexts = [context_name(c) for c in usable_contexts(contexts)]
         if not contexts:
             return False
         if scope.unrestricted or any(c in scope.outright for c in contexts):
