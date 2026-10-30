@@ -759,13 +759,34 @@ def test_a_value_that_is_not_a_str_is_not_read(wrap):
     assert calls == []
 
 
-def test_a_name_of_no_context_shows_only_its_type():
+@pytest.mark.parametrize(
+    "wrap, kind",
+    [
+        pytest.param(
+            lambda read: lazy(read, str)(),
+            "django.utils.functional.lazy.<locals>.__proxy__",
+            id="lazy-str",
+        ),
+        pytest.param(
+            SimpleLazyObject,
+            "django.utils.functional.SimpleLazyObject",
+            id="SimpleLazyObject",
+        ),
+        pytest.param(
+            lambda read: UserString(read()),
+            "collections.UserString",
+            id="UserString",
+        ),
+    ],
+)
+def test_a_name_of_no_context_shows_only_its_type(wrap, kind):
     calls = []
-    named = access.context_name(lazy(_counted(calls, "s3cret"), str)())
+    context = wrap(_counted(calls, "s3cret"))
+    calls.clear()  # (a UserString reads its value when made)
 
-    shown = repr(named)
+    shown = repr(access.context_name(context))
 
-    assert "__proxy__" in shown and "s3cret" not in shown
+    assert shown == f"<not a context name: a {kind}>"
     assert calls == []
 
 
