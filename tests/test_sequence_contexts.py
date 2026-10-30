@@ -15,7 +15,7 @@ from collections.abc import Sequence
 
 import pytest
 from django.test import RequestFactory
-from django.utils.functional import Promise, SimpleLazyObject, lazy, lazystr
+from django.utils.functional import SimpleLazyObject, lazy, lazystr
 from django.utils.safestring import SafeString
 from django.utils.translation import gettext_lazy
 
@@ -45,7 +45,7 @@ STRING_LIKE = [
     pytest.param(SafeString("A"), id="SafeString"),
     pytest.param(UserString("A"), id="UserString"),
     pytest.param(UserString(""), id="empty-UserString"),
-    pytest.param(Chars("AB"), id="string-like"),
+    pytest.param(Chars("AB"), id="sequence-of-items-of-its-own-type"),
     pytest.param(b"AB", id="bytes"),
     pytest.param(bytearray(b"AB"), id="bytearray"),
     pytest.param(memoryview(b"AB"), id="memoryview"),
@@ -156,7 +156,9 @@ def test_contexts_of_each_takes_any_sequence_as_a_list_body():
     ],
     ids=["str", "bytes", "UserString", "tuple", "sequence", "set", "none"],
 )
-def test_as_contexts_reads_a_string_as_one_context(value, contexts):
+def test_as_contexts_reads_a_string_as_one_context_and_an_array_as_its_items(
+    value, contexts
+):
     assert access.as_contexts(value) == contexts
 
 
@@ -226,19 +228,6 @@ def test_as_contexts_reads_an_iterable_of_your_own_as_its_items(make):
     assert access.as_contexts(make()) == ["A", "B"]
 
 
-@pytest.mark.parametrize(
-    "result",
-    [pytest.param("AB", id="lazy-str"), pytest.param(5, id="lazy-int")],
-)
-def test_as_contexts_does_not_call_the_lazy_function(result):
-    calls = []
-    value = lazy(_counted(calls, result), type(result))()
-
-    (context,) = access.as_contexts(value)
-
-    assert context is value and calls == []
-
-
 def _five():
     return 5
 
@@ -246,15 +235,18 @@ def _five():
 @pytest.mark.parametrize(
     "make",
     [
-        pytest.param(lambda: lazystr("AB"), id="lazystr"),
+        pytest.param(lambda: lazystr("AB"), id="lazystr-AB"),
         pytest.param(lambda: lazystr(""), id="empty-lazystr"),
-        pytest.param(lambda: gettext_lazy("AB"), id="gettext_lazy"),
+        pytest.param(lambda: gettext_lazy("AB"), id="gettext_lazy-AB"),
+        pytest.param(lambda: SimpleLazyObject(lambda: "AB"), id="SimpleLazyObject"),
         pytest.param(lambda: 5, id="int"),
+        pytest.param(lambda: 1.5, id="float"),
+        pytest.param(lambda: True, id="bool"),
         pytest.param(lambda: lazy(_five, int)(), id="lazy-int"),
         pytest.param(lambda: object(), id="object"),
     ],
 )
-def test_as_contexts_reads_a_string_or_a_scalar_as_one_context(make):
+def test_as_contexts_reads_a_string_a_lazy_value_or_a_scalar_as_one_context(make):
     # Not its characters, each of which would be a str naming a context.
     value = make()
 
@@ -450,10 +442,127 @@ def test_contexts_of_one_hash_are_read_in_linear_time(user):
         )
 
 
-# Contexts named by a str
+# A context name is a str and nothing else: any other value (a lazy string, a
+# UserString, an object passing as a str, bytes, a number, ...) names no
+# context, so only a grant in every context ("*") reaches it. It is never
+# reserved, never read, and its type is logged once.
+
+#: Values that are not a str, by what each would stand for read as a name.
+NOT_A_STR_VALUES = [
+    pytest.param(lambda: lazystr("A"), id="lazystr-A"),
+    pytest.param(lambda: lazystr("__SOME_CONTEXT__"), id="lazystr-__SOME_CONTEXT__"),
+    pytest.param(lambda: lazystr("*"), id="lazystr-*"),
+    pytest.param(lambda: gettext_lazy("A"), id="gettext_lazy-A"),
+    pytest.param(lambda: gettext_lazy("__x"), id="gettext_lazy-__x"),
+    pytest.param(lambda: lazy(lambda: "A", str)(), id="lazy-str-A"),
+    pytest.param(lambda: lazy(_five, int)(), id="lazy-int-5"),
+    pytest.param(lambda: UserString("A"), id="UserString-A"),
+    pytest.param(
+        lambda: UserString("__SOME_CONTEXT__"), id="UserString-__SOME_CONTEXT__"
+    ),
+    pytest.param(lambda: UserString("*"), id="UserString-*"),
+    pytest.param(
+        lambda: ImpostorUserString("A"), id="UserString-A-whose-str-is-a-str-subclass"
+    ),
+    pytest.param(lambda: SimpleLazyObject(lambda: "A"), id="SimpleLazyObject-A"),
+    pytest.param(lambda: SimpleLazyObject(lambda: "__x"), id="SimpleLazyObject-__x"),
+    pytest.param(
+        lambda: SimpleLazyObject(lambda: ["A"]), id="SimpleLazyObject-of-a-list-of-A"
+    ),
+    pytest.param(lambda: Text("A"), id="sequence-hashing-and-comparing-as-A"),
+    pytest.param(
+        lambda: Text("__SOME_CONTEXT__"),
+        id="sequence-hashing-and-comparing-as-__SOME_CONTEXT__",
+    ),
+    pytest.param(lambda: b"A", id="bytes-A"),
+    pytest.param(lambda: memoryview(bytearray(b"A")), id="unhashable-memoryview-A"),
+    pytest.param(lambda: 5, id="int-5"),
+    pytest.param(lambda: 1.5, id="float-1.5"),
+    pytest.param(lambda: True, id="bool-True"),
+    pytest.param(lambda: object(), id="object"),
+]
+
+#: The names a test grants in: what the values above would stand for.
+NAMES = ("A", "5", "1.5", "True")
 
 
-def test_a_lazy_string_is_one_context_naming_none():
+def _five():
+    return 5
+
+
+def _counted(calls, value):
+    def read():
+        calls.append(value)
+        return value
+
+    return read
+
+
+def _granted(user, permissions, everywhere):
+    """`user` granted `permissions` in each of `NAMES`, and in every context
+    too when `everywhere`."""
+    from .helpers import assign, make_role
+
+    for name in NAMES:
+        grant(user, permissions, name)
+    if everywhere:
+        assign(user, make_role(permissions), "*")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+@pytest.mark.parametrize("make", NOT_A_STR_VALUES)
+def test_a_value_that_is_not_a_str_is_reached_only_by_any_context(
+    user, make, everywhere
+):
+    _granted(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, everywhere)
+    get = Permission("http.GET", EXAMPLE)
+    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
+
+    assert access.may_request(_request(user), POST, [make()]) is everywhere
+    assert access.may_act_on(_request(user), get, obj, [make()]) is everywhere
+    assert access.may_act_on(_request(user), get, obj, make()) is everywhere
+    assert access.may_act_in(_request(user), get, make(), obj) is everywhere
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+def test_none_among_contexts_is_reached_only_by_any_context(user, everywhere):
+    # (A bare None is no contexts: an object then is granted by no role.)
+    _granted(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, everywhere)
+    get = Permission("http.GET", EXAMPLE)
+    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
+
+    assert access.may_request(_request(user), POST, [None]) is everywhere
+    assert access.may_act_on(_request(user), get, obj, [None]) is everywhere
+    assert access.may_act_in(_request(user), get, None, obj) is everywhere
+    assert not access.may_act_on(_request(user), get, obj, None)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "context, name",
+    [
+        pytest.param(Ctx.A, "A", id="str-Enum-A"),
+        pytest.param(enum.StrEnum("Names", {"A": "A"}).A, "A", id="StrEnum-A"),
+        pytest.param(SafeString("A"), "A", id="SafeString-A"),
+        pytest.param(
+            Impostor("B"), "B", id="str-subclass-hashing-as-__SOME_CONTEXT__-B"
+        ),
+    ],
+)
+def test_a_str_subclass_is_named_by_its_characters(user, context, name):
+    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    get = Permission("http.GET", EXAMPLE)
+    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
+    named = access.context_name(context)
+
+    assert type(named) is str and named == name
+    assert access.may_request(_request(user), POST, [context]) is (name == "A")
+    assert access.may_act_on(_request(user), get, obj, [context]) is (name == "A")
+
+
+def test_a_lazy_string_is_one_context_that_names_no_context():
     value = lazystr("AB")
 
     for contexts in (
@@ -468,87 +577,27 @@ def test_a_lazy_string_is_one_context_naming_none():
         assert isinstance(access.context_name(context), access._Unnamed)
 
 
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "context, allowed",
-    [
-        # Not a str: no named context.
-        pytest.param(lazystr("A"), False, id="lazystr"),
-        pytest.param(UserString("A"), False, id="UserString"),
-        pytest.param(Text("A"), False, id="Text"),
-        pytest.param(b"A", False, id="bytes"),
-        # Unhashable: no 500.
-        pytest.param(memoryview(bytearray(b"A")), False, id="memoryview"),
-        pytest.param(Text("__SOME_CONTEXT__"), False, id="Text-some-context"),
-        # A str subclass is read as the exact str of its characters.
-        pytest.param(Ctx.A, True, id="str-Enum"),
-        pytest.param(enum.StrEnum("Names", {"A": "A"}).A, True, id="StrEnum"),
-        pytest.param(Impostor("B"), False, id="Impostor"),
-        pytest.param(ImpostorUserString("A"), False, id="UserString-of-a-subclass"),
-        pytest.param(lazy(lambda: "A", str)(), False, id="lazy-str"),
-        pytest.param(lazy(lambda: 5, int)(), False, id="lazy-int"),
-        pytest.param(SimpleLazyObject(lambda: "A"), False, id="SimpleLazyObject"),
-    ],
-)
-def test_only_a_string_names_a_context(user, context, allowed):
-    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
-    get = Permission("http.GET", EXAMPLE)
-    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
+@pytest.mark.parametrize("make", NOT_A_STR_VALUES)
+def test_a_value_that_is_not_a_str_is_not_reserved(make):
+    context = make()
 
-    assert access.may_request(_request(user), POST, [context]) is allowed
-    assert access.may_act_on(_request(user), get, obj, [context]) is allowed
-    assert access.may_act_on(_request(user), get, obj, context) is allowed
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "context",
-    [
-        pytest.param(Text("B"), id="Text"),
-        pytest.param(b"B", id="bytes"),
-        pytest.param(5, id="int"),
-        pytest.param(None, id="None"),
-        pytest.param(memoryview(bytearray(b"B")), id="memoryview"),
-        pytest.param(lazy(lambda: 5, int)(), id="lazy-int"),
-    ],
-)
-def test_a_context_that_is_not_a_string_is_granted_by_any_context(user, context):
-    from .helpers import assign, make_role
-
-    assign(user, make_role({"http.POST": [EXAMPLE]}), "*")
-
-    assert access.may_request(_request(user), POST, [context])
-
-
-@pytest.mark.parametrize(
-    "context, name",
-    [
-        pytest.param(Ctx.A, "A", id="str-Enum"),
-        pytest.param(enum.StrEnum("Names", {"A": "A"}).A, "A", id="StrEnum"),
-        pytest.param(Impostor("B"), "B", id="Impostor"),
-        pytest.param(SafeString("B"), "B", id="SafeString"),
-    ],
-)
-def test_a_context_is_named_by_the_exact_str_of_its_characters(context, name):
-    named = access.context_name(context)
-
-    assert type(named) is str and named == name
-
-
-@pytest.mark.django_db
-def test_a_lazy_value_that_is_not_a_str_names_no_context(user):
-    grant(user, {"http.POST": [EXAMPLE]}, "5")
-
-    assert not access.may_request(_request(user), POST, [lazy(lambda: 5, int)()])
-    assert access.may_request(_request(user), POST, ["5"])
+    assert not access.is_reserved_context(context)
+    assert access.usable_contexts([context, "A"]) == [context, "A"]
+    access.check_not_reserved(access._flattened([context]))
+    access.check_not_reserved(access._flattened([Contexts([context])]))
 
 
 @pytest.mark.parametrize(
     "context",
     [
-        pytest.param(Impostor("__x"), id="Impostor"),
-        pytest.param(SafeString("*"), id="SafeString"),
-        pytest.param(enum.StrEnum("Names", {"A": "__SOME_CONTEXT__"}).A, id="StrEnum"),
+        pytest.param(
+            Impostor("__x"), id="str-subclass-hashing-as-__SOME_CONTEXT__-__x"
+        ),
+        pytest.param(SafeString("*"), id="SafeString-*"),
+        pytest.param(
+            enum.StrEnum("Names", {"A": "__SOME_CONTEXT__"}).A,
+            id="StrEnum-__SOME_CONTEXT__",
+        ),
     ],
 )
 def test_a_reserved_str_subclass_is_reserved(context):
@@ -557,7 +606,7 @@ def test_a_reserved_str_subclass_is_reserved(context):
         access.check_not_reserved(access._flattened([context]))
 
 
-def test_an_impostor_str_is_not_reserved():
+def test_a_str_subclass_hashing_as_a_reserved_name_is_not_reserved():
     assert not access.is_reserved_context(Impostor("B"))
 
 
@@ -635,52 +684,40 @@ def test_bytes_are_not_a_reserved_context():
     assert not access.is_reserved_context(memoryview(b"*"))
 
 
-class Unpromising(Promise):
-    """A lazy object of your own that cannot tell its value."""
-
-    def __reduce__(self):
-        raise TypeError("cannot be pickled")
-
-    def __str__(self):
-        return "__SOME_CONTEXT__"
-
-
 class Unprintable(UserString):
-    """A UserString whose str cannot be read."""
+    """A UserString whose str raises when read."""
 
     def __str__(self):
         raise RuntimeError("no str")
 
 
 @pytest.mark.parametrize(
-    "context",
+    "wrap",
     [
-        pytest.param(Unpromising(), id="Promise"),
-        pytest.param(Unprintable("A"), id="UserString"),
+        pytest.param(lambda read: lazy(read, str)(), id="lazy-str"),
+        pytest.param(SimpleLazyObject, id="SimpleLazyObject"),
+        pytest.param(lambda read: Unprintable("A"), id="UserString-whose-str-raises"),
     ],
 )
-def test_a_value_that_is_not_a_str_is_not_read(context):
+def test_a_value_that_is_not_a_str_is_not_read(wrap):
+    # Neither its str nor its lazy function: naming it, or telling whether it
+    # is reserved, reads only its type.
+    calls = []
+    context = wrap(_counted(calls, "__SOME_CONTEXT__"))
+
     assert isinstance(access.context_name(context), access._Unnamed)
     assert not access.is_reserved_context(context)
+    assert calls == []
 
 
-# A context name is a str and nothing else: a value that is not one (a lazy
-# string, a UserString, an object passing as a str, bytes, a number) names no
-# context, so only a grant in every context ("*") reaches it, and is logged.
+def test_a_name_of_no_context_shows_only_its_type():
+    calls = []
+    named = access.context_name(lazy(_counted(calls, "s3cret"), str)())
 
-NOT_A_STR = [
-    pytest.param(lambda: lazystr("__SOME_CONTEXT__"), id="lazy-some-context"),
-    pytest.param(lambda: gettext_lazy("A"), id="gettext_lazy"),
-    pytest.param(lambda: lazy(lambda: "A", str)(), id="lazy-str"),
-    pytest.param(lambda: UserString("A"), id="UserString"),
-    pytest.param(lambda: UserString("__SOME_CONTEXT__"), id="UserString-some-context"),
-    pytest.param(lambda: ImpostorUserString("A"), id="UserString-of-a-subclass"),
-    pytest.param(lambda: SimpleLazyObject(lambda: "A"), id="SimpleLazyObject"),
-    pytest.param(lambda: SimpleLazyObject(lambda: "__x"), id="SimpleLazyObject-__x"),
-    pytest.param(lambda: lazystr("*"), id="lazy-any-context"),
-    pytest.param(lambda: gettext_lazy("__x"), id="lazy-prefixed"),
-    pytest.param(lambda: UserString("*"), id="UserString-any-context"),
-]
+    shown = repr(named)
+
+    assert "__proxy__" in shown and "s3cret" not in shown
+    assert calls == []
 
 
 def _warnings(caplog):
@@ -689,65 +726,6 @@ def _warnings(caplog):
         for r in caplog.records
         if r.name == "scoped_rbac.access" and r.levelno == logging.WARNING
     ]
-
-
-@pytest.mark.parametrize("make", NOT_A_STR)
-def test_a_value_that_is_not_a_str_names_no_context(make):
-    assert isinstance(access.context_name(make()), access._Unnamed)
-
-
-@pytest.mark.parametrize("make", NOT_A_STR)
-def test_a_value_that_is_not_a_str_is_not_reserved(make):
-    context = make()
-
-    assert not access.is_reserved_context(context)
-    assert access.usable_contexts([context, "A"]) == [context, "A"]
-    access.check_not_reserved(access._flattened([context]))
-    access.check_not_reserved(access._flattened([Contexts([context])]))
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
-@pytest.mark.parametrize("make", NOT_A_STR)
-def test_a_value_that_is_not_a_str_is_reached_only_by_any_context(
-    user, make, everywhere
-):
-    from .helpers import assign, make_role
-
-    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
-    if everywhere:
-        assign(user, make_role({"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}), "*")
-    get = Permission("http.GET", EXAMPLE)
-    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
-
-    assert access.may_request(_request(user), POST, [make()]) is everywhere
-    assert access.may_act_on(_request(user), get, obj, [make()]) is everywhere
-    assert access.may_act_in(_request(user), get, make(), obj) is everywhere
-
-
-def _counted(calls, value):
-    def read():
-        calls.append(value)
-        return value
-
-    return read
-
-
-@pytest.mark.parametrize(
-    "wrap",
-    [
-        pytest.param(lambda read: lazy(read, str)(), id="lazy"),
-        pytest.param(SimpleLazyObject, id="SimpleLazyObject"),
-    ],
-)
-def test_the_lazy_function_is_never_called(wrap):
-    calls = []
-    context = wrap(_counted(calls, "__SOME_CONTEXT__"))
-
-    access.context_name(context)
-    access.is_reserved_context(context)
-
-    assert calls == []
 
 
 def test_a_value_that_is_not_a_str_is_logged_once_without_its_value(caplog):
@@ -763,7 +741,7 @@ def test_a_value_that_is_not_a_str_is_logged_once_without_its_value(caplog):
     assert "s3cret" not in message and "s3cret" not in repr(record.args)
 
 
-@pytest.mark.parametrize("make", NOT_A_STR)
+@pytest.mark.parametrize("make", NOT_A_STR_VALUES)
 def test_each_value_that_is_not_a_str_is_logged_by_its_type(caplog, make):
     context = make()
 
@@ -779,7 +757,7 @@ def test_each_value_that_is_not_a_str_is_logged_by_its_type(caplog, make):
     [
         pytest.param("A", id="str"),
         pytest.param(enum.StrEnum("Names", {"A": "A"}).A, id="StrEnum"),
-        pytest.param(Impostor("A"), id="Impostor"),
+        pytest.param(Impostor("A"), id="str-subclass-hashing-as-__SOME_CONTEXT__"),
         pytest.param(None, id="None"),
     ],
 )
@@ -790,7 +768,7 @@ def test_a_str_or_none_is_not_logged(caplog, context):
     assert _warnings(caplog) == []
 
 
-@pytest.mark.parametrize("make", NOT_A_STR)
+@pytest.mark.parametrize("make", NOT_A_STR_VALUES)
 def test_whether_a_context_is_reserved_is_not_logged(caplog, make):
     with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
         access.is_reserved_context(make())
@@ -849,6 +827,7 @@ def test_another_type_is_logged_once_more(caplog):
 LAZY_KINDS = [
     pytest.param(lambda read: lazy(read, str)(), "__SOME_CONTEXT__", id="lazy-str"),
     pytest.param(lambda read: lazy(read, list)(), ["A"], id="lazy-list"),
+    pytest.param(lambda read: lazy(read, int)(), 5, id="lazy-int"),
     pytest.param(SimpleLazyObject, "__SOME_CONTEXT__", id="SimpleLazyObject-str"),
     pytest.param(SimpleLazyObject, ["A"], id="SimpleLazyObject-list"),
 ]
@@ -863,6 +842,8 @@ class _Saved:
 
 
 LAZY_READS = {
+    "context_name": lambda request, c: access.context_name(c),
+    "is_reserved_context": lambda request, c: access.is_reserved_context(c),
     "is_array": lambda request, c: is_array(c),
     "as_contexts": lambda request, c: access.as_contexts(c),
     "as_contexts-in-a-list": lambda request, c: access.as_contexts([c]),

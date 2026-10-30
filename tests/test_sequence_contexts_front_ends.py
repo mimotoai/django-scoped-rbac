@@ -15,6 +15,7 @@ from django.test import Client
 from django.urls import include, path
 from django.utils.functional import SimpleLazyObject, lazystr
 from django.utils.safestring import SafeString
+from django.utils.translation import gettext_lazy
 from ninja import NinjaAPI, Schema
 from rest_framework import serializers
 from scrudful.ninja import ScrudfulRouter
@@ -455,14 +456,38 @@ def test_contexts_that_cannot_be_read_to_the_end_are_refused(
 
 
 # A context returned that is not a str (a lazy string, a UserString, an object
-# passing as a str, a string-like value of your own) names no context: it is
-# not reserved (400), and only a grant in every context ("*") reaches it.
+# passing as a str, a string-like value of your own, bytes, a number) names no
+# context: it is not reserved (400), and only a grant in every context ("*")
+# reaches it.
 
-NOT_A_STR = [
-    pytest.param(lambda name: lazystr(name), id="lazystr"),
-    pytest.param(lambda name: UserString(name), id="UserString"),
-    pytest.param(lambda name: SimpleLazyObject(lambda: name), id="SimpleLazyObject"),
-    pytest.param(lambda name: Text(name), id="Text"),
+#: Contexts a contexts_from or contexts_for of your own may return that are
+#: not a str, by what each would stand for read as a name.
+NOT_A_STR_RETURNED = [
+    pytest.param(lambda: lazystr("A"), id="lazystr-A"),
+    pytest.param(lambda: lazystr("__SOME_CONTEXT__"), id="lazystr-__SOME_CONTEXT__"),
+    pytest.param(lambda: lazystr("*"), id="lazystr-*"),
+    pytest.param(lambda: gettext_lazy("A"), id="gettext_lazy-A"),
+    pytest.param(lambda: gettext_lazy("__x"), id="gettext_lazy-__x"),
+    pytest.param(lambda: UserString("A"), id="UserString-A"),
+    pytest.param(
+        lambda: UserString("__SOME_CONTEXT__"), id="UserString-__SOME_CONTEXT__"
+    ),
+    pytest.param(lambda: UserString("*"), id="UserString-*"),
+    pytest.param(lambda: SimpleLazyObject(lambda: "A"), id="SimpleLazyObject-A"),
+    pytest.param(
+        lambda: SimpleLazyObject(lambda: "__SOME_CONTEXT__"),
+        id="SimpleLazyObject-__SOME_CONTEXT__",
+    ),
+    pytest.param(lambda: Text("A"), id="sequence-hashing-and-comparing-as-A"),
+    pytest.param(
+        lambda: Text("__SOME_CONTEXT__"),
+        id="sequence-hashing-and-comparing-as-__SOME_CONTEXT__",
+    ),
+    pytest.param(lambda: b"A", id="bytes-A"),
+    pytest.param(lambda: 5, id="int-5"),
+    pytest.param(lambda: 1.5, id="float-1.5"),
+    pytest.param(lambda: True, id="bool-True"),
+    pytest.param(lambda: object(), id="object"),
 ]
 
 NOT_A_STR_FORMS = [
@@ -472,10 +497,15 @@ NOT_A_STR_FORMS = [
 ]
 
 
+#: The names a test grants in: what the values above would stand for.
+NAMES = ("A", "5", "1.5", "True")
+
+
 def granted(user, permissions, everywhere):
-    """`user` granted `permissions` in "A", and in every context too when
-    `everywhere`."""
-    grant(user, permissions, "A")
+    """`user` granted `permissions` in each of `NAMES`, and in every context
+    too when `everywhere`."""
+    for name in NAMES:
+        grant(user, permissions, name)
     if everywhere:
         assign(user, make_role(permissions), "*")
 
@@ -483,20 +513,14 @@ def granted(user, permissions, everywhere):
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
 @pytest.mark.parametrize("form", NOT_A_STR_FORMS)
-@pytest.mark.parametrize("make", NOT_A_STR)
-@pytest.mark.parametrize("name", ["__SOME_CONTEXT__", "*", "A"])
+@pytest.mark.parametrize("make", NOT_A_STR_RETURNED)
 def test_a_context_returned_that_is_not_a_str_names_no_context(
-    user, hook, front_end, everywhere, form, make, name
+    user, hook, front_end, everywhere, form, make
 ):
     granted(user, {"http.POST": [EXAMPLE]}, everywhere)
-    hook(lambda body: form(make(body["project"])))
+    hook(lambda body: form(make()))
 
-    response = send(
-        user,
-        "POST",
-        HOOKED[front_end],
-        {"rbac_context": "A", "name": "x", "project": name},
-    )
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
 
     assert response.status_code == (201 if everywhere else 403), response.content
     assert stored_examples() == ([("A", "x")] if everywhere else [])
@@ -593,16 +617,15 @@ def test_has_context_permission_gets_the_contexts_given(user):
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
-@pytest.mark.parametrize("make", NOT_A_STR)
-@pytest.mark.parametrize("name", ["__SOME_CONTEXT__", "A"])
+@pytest.mark.parametrize("make", NOT_A_STR_RETURNED)
 def test_an_objects_context_that_is_not_a_str_names_no_context(
-    user, objects_hook, front_end, everywhere, make, name
+    user, objects_hook, front_end, everywhere, make
 ):
     # In detail requests and lists (filtered per object) alike.
     granted(user, {"http.GET": [EXAMPLE, f"{EXAMPLE}/list"]}, everywhere)
     named = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
     ExampleAccessControlledModel.objects.create(name="y", rbac_context="A")
-    objects_hook(lambda o: [make(name)] if o.name == "x" else [o.rbac_context])
+    objects_hook(lambda o: [make()] if o.name == "x" else [o.rbac_context])
 
     detail = send(user, "GET", f"{OBJECTS_URL[front_end]}{named.pk}/")
     listed = send(user, "GET", OBJECTS_URL[front_end])
@@ -614,7 +637,7 @@ def test_an_objects_context_that_is_not_a_str_names_no_context(
 
 
 @pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
-@pytest.mark.parametrize("make", NOT_A_STR)
+@pytest.mark.parametrize("make", NOT_A_STR_RETURNED)
 def test_has_context_permission_gets_a_context_that_is_not_a_str_as_given(
     user, objects_hook, monkeypatch, everywhere, make
 ):
@@ -622,7 +645,7 @@ def test_has_context_permission_gets_a_context_that_is_not_a_str_as_given(
     # contexts_for gives; the default one finds no grant in "A" for them.
     granted(user, {"http.GET": [EXAMPLE]}, everywhere)
     obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
-    given = make("A")
+    given = make()
     objects_hook(lambda o: [given])
     received = []
     has_context_permission = ObjectsIsAuthorized.has_context_permission
@@ -743,3 +766,41 @@ def test_an_objects_simple_lazy_object_is_never_evaluated(
     names = [item["content"]["name"] for item in listed.json()["content"]]
     assert names == (["x"] if everywhere else [])
     assert calls == []
+
+
+# A JSON body's number or bool rbac_context names no context either, alike on
+# both front ends: a number is then written by a "*" grantee as its str; a bool,
+# an array of numbers, an object or null is then refused by validation (400).
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+@pytest.mark.parametrize(
+    "context, stored",
+    [
+        pytest.param(5, "5", id="int-5"),
+        pytest.param(1.5, "1.5", id="float-1.5"),
+        pytest.param(True, None, id="bool-true"),
+        pytest.param([5], None, id="array-of-int-5"),
+        pytest.param([1.5], None, id="array-of-float-1.5"),
+        pytest.param({}, None, id="object"),
+        pytest.param(None, None, id="null"),
+    ],
+)
+def test_a_json_rbac_context_that_is_not_a_string_names_no_context(
+    user, front_end, everywhere, context, stored, caplog
+):
+    granted(user, {"http.POST": [EXAMPLE]}, everywhere)
+
+    with caplog.at_level(logging.WARNING, logger="scoped_rbac.access"):
+        response = send(
+            user, "POST", HOOKED[front_end], {"rbac_context": context, "name": "x"}
+        )
+
+    if not everywhere:
+        expected = 403
+    else:
+        expected = 400 if stored is None else 201
+    assert response.status_code == expected, response.content
+    assert stored_examples() == ([(stored, "x")] if expected == 201 else [])
+    assert len(_logged(caplog)) <= 1
