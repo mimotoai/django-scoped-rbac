@@ -310,7 +310,11 @@ Conditions:
 - An operator function is called with the resource and its configuration. A result
   of ``None`` is ``UNDETERMINED``; otherwise a truthy result is ``ALLOWED`` and a
   falsy one ``DENIED``. An operator can return ``None`` when it cannot tell, e.g.
-  without a resource.
+  without a resource. It must not change the resource: for a write's
+  request-level check that is the request body the view then saves, and for an
+  object check the object itself. Changing it is a bug in the operator, and what
+  it changed is saved (read with ``resource.get("owner")``, never
+  ``resource.pop("owner")``).
 
 ``RootPolicy.evaluate(permission, context, resource)`` gives the decision,
 ``RootPolicy.should_allow`` is ``True`` only for ``ALLOWED``, and
@@ -418,7 +422,20 @@ write in ``""`` pass the check for a body that writes only other contexts. A bod
 that writes no context gets ``None`` (the contract of every ``contexts_from``):
 a POST is then checked in ``""``, a PUT in ``""`` (``rbac_load`` alone) or as
 keeping the object's context (with ``post_save_checked``), a PATCH not in a
-destination. An empty list is refused.
+destination. An empty list is refused. The contexts may be given in any sequence
+(a ``list``, a ``tuple``, a sequence of your own, ...: ``bodies.is_array``) but a
+string, which is one context: a ``str``, ``bytes``, ``bytearray``,
+``memoryview`` or ``UserString`` (subclasses included, such as a ``StrEnum``
+member), or a string-like sequence of your own (one whose first item is of its
+own type, one long and equal to its own first item). A context that is itself an
+array stands for each of its own; contexts nested in a cycle are refused (403).
+
+**A** ``contexts_from`` **reads the body the view then saves, and must not change
+it.** It gets the request body itself, not a copy (DRF's ``request.data``,
+ninja's parsed body), as operator functions do: ``body.pop("rbac_contexts")`` or
+``body.setdefault("rbac_context", "")`` in a ``contexts_from`` changes what is
+stored after the check, which is a bug in that ``contexts_from``; read the body
+(``body.get("rbac_contexts")``) and build the contexts in a value of its own.
 
 .. code-block:: python
 

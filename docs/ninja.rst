@@ -187,7 +187,10 @@ Queryset
    ``queryset``: a row it leaves out is a 404, identical to a missing one.
 
 ``contexts_from``, ``contexts_for``
-   ``contexts_from=`` takes the raw body and gives the contexts it writes, any one
+   ``contexts_from=`` takes the raw body (the very body the handler then saves:
+   read it, never change it, ``body.get`` not ``body.pop``; a change is a bug
+   in the ``contexts_from``, and is saved) and gives the contexts it writes, in
+   any sequence, a string being one context, any one
    of which allowed suffices (default ``access.body_contexts``: the column it
    writes, its ``rbac_context``, ``""`` when absent, a repeated one needing each
    of its values; not its ``rbac_contexts``: name a writable multi-context field

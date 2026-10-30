@@ -4,6 +4,47 @@ scoped_rbac Change Log
 
 .. current developments
 
+Unreleased
+====================
+
+**Changed:**
+
+* The contexts a body writes are read from any sequence, not only a ``list`` or
+  ``tuple`` (#55): ``access.body_contexts`` (a repeated ``rbac_context``),
+  ``contexts_body`` and ``contexts_of_each`` (a list body), the contexts a
+  ``contexts_from`` returns (``as_contexts``; a context that is a sequence stands
+  for each of its own), ``authorize_request``'s check of each value of a
+  repeated ``rbac_context``, and ninja's list bodies take any
+  ``collections.abc.Sequence`` but a string (``scoped_rbac.bodies.is_array``). A
+  string is one context: a ``str``, ``bytes``, ``bytearray``, ``memoryview`` or
+  ``collections.UserString`` (subclasses included), or a string-like sequence of
+  your own (one whose first item is of its own type, one long and equal to its
+  own first item). A read-only sequence of two contexts was read as one context
+  (the sequence itself), a 403 where a list was allowed; ``as_contexts`` read
+  ``bytes`` or a ``UserString`` as its characters. A condition is evaluated once
+  per distinct context a body names.
+
+**Fixed:**
+
+* A body whose contexts were nested deeply (an ``rbac_context`` of about 1000 or
+  more nested arrays, which ``json.loads`` reads) was a 500 from every write
+  endpoint of both front ends, for any user, the anonymous one included: the
+  contexts were read recursively. They are now read iteratively, each once
+  (``access._flattened``), so such a body is answered as any other (401 or 403,
+  or 400 for a reserved context nested in it), and the cost is linear in the
+  body (it was the depth times the number of contexts). Contexts nested in a
+  cycle (an array holding itself, from a ``contexts_from`` or a parser of your
+  own) are refused (403, logged at ERROR) rather than read without end.
+
+**Docs:**
+
+* A ``contexts_from`` and an operator function get the request body the view
+  then saves (or, for an object check, the object itself), not a copy: they must
+  read it and never change it (``body.get``, not ``body.pop``). A change is a bug
+  in that code, and is saved. Stated in the ``contexts_from`` contract
+  (``access.body_contexts``, the DRF and ninja pages) and the operator semantics
+  (``docs/policies.rst``).
+
 v0.11.1
 ====================
 
