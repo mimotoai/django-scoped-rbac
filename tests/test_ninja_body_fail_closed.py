@@ -312,6 +312,15 @@ def post_tags_form(request, payload: Form[TaggedIn]):
     )
 
 
+@router.put("/tags-form/{pk}/", response=ExampleOut)
+@scrudful(load=load)
+def put_tags_form(request, pk: str, payload: Form[TaggedIn], obj):
+    """A Form with a list field (tags), checked by rbac_load alone."""
+    obj.name = payload.name
+    obj.save()
+    return obj
+
+
 @router.post("/each-context/", response={201: list[ExampleOut]})
 def post_each_context(request, name: Form[str], rbac_context: Form[list[str]]):
     """One object per context given (a bulk create), checked before the save
@@ -1126,3 +1135,95 @@ def test_each_context_of_a_json_list_is_checked_as_its_object(user, contexts, st
 
     assert response.status_code == (201 if stored else 403), response.content
     assert _stored_contexts() == stored
+
+
+# A list Form field given once is the list of its one value, as ninja reads it
+# (#56): a condition on the list (tags != ['restricted']) reads that list.
+
+NOT_RESTRICTED_TAGS = {"condition": "tags != ['restricted']"}
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+@pytest.mark.parametrize(
+    "tags, status",
+    [
+        pytest.param(["restricted"], 403, id="restricted-once"),
+        pytest.param(["a"], 201, id="a-once"),
+        pytest.param(["restricted", "a"], 201, id="restricted-and-a"),
+    ],
+)
+def test_a_list_field_given_once_is_a_list_on_create(
+    user, settings, encoding, tags, status
+):
+    grant(user, {"http.POST": {EXAMPLE: NOT_RESTRICTED_TAGS}}, "A")
+    client = form_client(user, settings)
+    body, content_type = _form(
+        [("name", "x"), ("rbac_context", "A"), *[("tags", t) for t in tags]]
+    )[encoding]
+
+    response = client.post("/ninja/tags-form/", body, content_type=content_type)
+
+    assert response.status_code == status, response.content
+    assert _stored_contexts() == (["A"] if status == 201 else [])
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+@pytest.mark.parametrize(
+    "tags, status",
+    [
+        pytest.param(["restricted"], 403, id="restricted-once"),
+        pytest.param(["a"], 200, id="a-once"),
+    ],
+)
+def test_a_list_field_given_once_is_a_list_through_rbac_load(
+    user, settings, encoding, tags, status
+):
+    # The object check reads the stored object (named "a", without tags); the
+    # request's check reads the form (named "x").
+    either = {"condition": "name == 'a' || tags != ['restricted']"}
+    grant(user, {"http.PUT": {EXAMPLE: either}, "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    client = form_client(user, settings)
+    body, content_type = _form(
+        [("name", "x"), ("rbac_context", "A"), *[("tags", t) for t in tags]]
+    )[encoding]
+
+    response = client.generic(
+        "PUT", f"/ninja/tags-form/{item.pk}/", body, content_type=content_type
+    )
+
+    assert response.status_code == status, response.content
+    item.refresh_from_db()
+    assert item.name == ("x" if status == 200 else "a")
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+def test_a_list_rbac_context_given_once_is_checked_as_its_object(
+    user, settings, encoding
+):
+    grant(user, {"http.POST": {EXAMPLE: NOT_SECRET}}, "*")
+    client = form_client(user, settings)
+    body, content_type = _form([("name", "x"), ("rbac_context", "secret")])[encoding]
+
+    response = client.post("/ninja/each-context/", body, content_type=content_type)
+
+    assert response.status_code == 403, response.content
+    assert _stored_contexts() == []
+
+
+def test_a_form_read_before_its_parameters_gives_a_field_given_once_as_itself(rf):
+    # request_content called before ninja reads the Form parameters (which
+    # tell its list fields): a field given once is its value, as before.
+    from scoped_rbac.ninja import blocks
+
+    request = rf.post(
+        "/", "name=x&tags=a&tags=b&rbac_context=A", content_type=URLENCODED
+    )
+    request_once = rf.post("/", "name=x&tags=a", content_type=URLENCODED)
+
+    assert blocks.request_content(request) == {
+        "name": "x",
+        "tags": ["a", "b"],
+        "rbac_context": "A",
+    }
+    assert blocks.request_content(request_once) == {"name": "x", "tags": "a"}

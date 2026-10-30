@@ -317,13 +317,20 @@ def request_content(request) -> dict:
 _FORM_MEDIA_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 
+_FORM_LIST_FIELDS_ATTR = "_scoped_rbac_form_list_fields"
+
+
 def _form_fields(request) -> dict:
-    """``request.POST`` as a mapping: a field given once is its value, a field
-    given more than once the list of every value, so that each is authorized
-    (a list ``Form`` parameter reads all of them; a single-valued one is
-    refused such a field, :meth:`RbacBodyParser.parse_querydict`)."""
+    """``request.POST`` as a mapping, as the ``Form`` parameters read it, so
+    that each value is authorized: a list field (one ninja's ``Form``
+    parameters read as a list, known once they are read,
+    :meth:`RbacBodyParser.parse_querydict`) is the list of its values, even
+    given once; any other field given once is its value, and given more than
+    once (which a single-valued ``Form`` parameter refuses, or before the
+    parameters are read) the list of every value."""
+    list_fields = getattr(request, _FORM_LIST_FIELDS_ATTR, ())
     return {
-        name: values[0] if len(values) == 1 else values
+        name: values[0] if len(values) == 1 and name not in list_fields else values
         for name, values in request.POST.lists()
     }
 
@@ -1350,6 +1357,13 @@ class RbacBodyParser(Parser):
         before.
         """
         if data is _read_form(request):
+            # What _form_fields reads as lists, even given once (as ninja
+            # gives them to the handler), for the checks made after this.
+            setattr(
+                request,
+                _FORM_LIST_FIELDS_ATTR,
+                {*getattr(request, _FORM_LIST_FIELDS_ATTR, ()), *list_fields},
+            )
             repeated = [
                 name
                 for name, values in data.lists()
