@@ -36,31 +36,6 @@ def ra_patcher_in_a(user):
 
 
 @pytest.fixture
-def operators(monkeypatch):
-    """Register operator functions for one test: ``operators(name, function)``,
-    which takes effect at once (the settings are resolved again, as ``conf``
-    caches the operators once looked up); ``operators.seen`` is a list a
-    test's operators may record into. An ``override_settings(SCOPED_RBAC=...)``
-    in the test drops them (``conf._settings_changed`` resets the resolved
-    settings): register them inside it."""
-    from scoped_rbac import conf
-
-    registered = {}
-    sources = conf.scoped_rbac_settings().sources
-
-    def register(name, function):
-        registered[name] = function
-        monkeypatch.setattr(
-            conf,
-            "RESOLVED_SETTINGS",
-            conf.Settings([*sources, {"OPERATORS": dict(registered)}]),
-        )
-
-    register.seen = []
-    return register
-
-
-@pytest.fixture
 def read_replica():
     from .helpers import ReadReplicaRouter, installed_routers
 

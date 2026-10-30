@@ -1,5 +1,7 @@
 """Sequences of your own the #55 tests read contexts from."""
 
+import enum
+from collections import UserString
 from collections.abc import Sequence
 
 from scoped_rbac import access
@@ -113,3 +115,24 @@ class Text(Sequence):
 
     def __str__(self):
         return self.text
+
+
+class Ctx(str, enum.Enum):  # noqa: UP042 (a str and Enum, not a StrEnum)
+    A = "A"
+
+
+class Impostor(str):
+    """A str subclass that hashes and compares as another name."""
+
+    def __hash__(self):
+        return hash("__SOME_CONTEXT__")
+
+    def __eq__(self, other):
+        return True
+
+
+class ImpostorUserString(UserString):
+    """A UserString whose str is a str subclass."""
+
+    def __str__(self):
+        return Impostor(self.data)

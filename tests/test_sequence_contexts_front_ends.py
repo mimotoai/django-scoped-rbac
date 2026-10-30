@@ -13,17 +13,20 @@ from django.test import Client
 from django.urls import include, path
 from django.utils.functional import lazystr
 from ninja import NinjaAPI, Schema
+from rest_framework import serializers
 from scrudful.ninja import ScrudfulRouter
 
 import scoped_rbac.urls
 from scoped_rbac import access
 from scoped_rbac.ninja import crud_router, detail_iri, install_error_handlers
+from scoped_rbac.permissions import IsAuthorized
+from scoped_rbac.rest import AccessControlledModelViewSet
 from scoped_rbac.serializers import DetailIRIField
 
 from . import urls as test_urls
 from .deadline import deadline
 from .helpers import EXAMPLE, grant
-from .models import ExampleAccessControlledModel
+from .models import ExampleAccessControlledModel, ExampleFolder
 from .sequences import Contexts, Endless, Text, Unreadable
 from .worked_example import (
     SCHEMA,
@@ -56,8 +59,60 @@ class HookedViewSet(WorkedExampleViewSet):
     serializer_class = HookedSerializer
 
 
+# The same resource whose objects' contexts (contexts_for) a test sets.
+
+OBJECTS = {"contexts_for": lambda obj: [obj.rbac_context]}
+
+
+def hooked_contexts_for(obj):
+    return OBJECTS["contexts_for"](obj)
+
+
+class ObjectsIsAuthorized(IsAuthorized):
+    def contexts_for(self, obj):
+        return hooked_contexts_for(obj)
+
+
+class ObjectsSerializer(WorkedExampleSerializer):
+    url = DetailIRIField("seqobject-detail")
+
+
+class ObjectsViewSet(WorkedExampleViewSet):
+    serializer_class = ObjectsSerializer
+    permission_classes = [ObjectsIsAuthorized]
+
+
+# Folders whose contexts are their primary keys (ints), named "folder:<pk>"
+# in roles by an IsAuthorized of your own (its has_context_permission).
+
+FOLDER = "rbac.ExampleFolder"
+
+
+class FolderSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ExampleFolder
+        fields = ["id", "ctx"]
+
+
+class ByFolderPk(IsAuthorized):
+    def contexts_for(self, obj):
+        return [obj.pk]
+
+    def has_context_permission(self, request, view, obj, context):
+        return super().has_context_permission(request, view, obj, f"folder:{context}")
+
+
+class FolderViewSet(AccessControlledModelViewSet):
+    queryset = ExampleFolder.objects.order_by("pk")
+    serializer_class = FolderSerializer
+    permission_classes = [ByFolderPk]
+    resource_type_iri = FOLDER
+
+
 drf_router = scoped_rbac.urls.OpenRouter()
 drf_router.register(r"examples", HookedViewSet, basename="seqexample")
+drf_router.register(r"objects", ObjectsViewSet, basename="seqobject")
+drf_router.register(r"folders", FolderViewSet, basename="seqfolder")
 
 
 class HookedOut(Schema):
@@ -90,6 +145,33 @@ api.add_router(
         schema=SCHEMA,
     ),
 )
+
+
+class ObjectsOut(Schema):
+    url: str
+    rbac_context: str
+    name: str
+
+    @staticmethod
+    def resolve_url(obj, context):
+        return detail_iri(context["request"], "seq-object-detail", obj.pk)
+
+
+api.add_router(
+    "objects/",
+    crud_router(
+        model=ExampleAccessControlledModel,
+        iri=EXAMPLE,
+        schema_in=ExampleIn,
+        schema_out=ObjectsOut,
+        contexts_for=hooked_contexts_for,
+        queryset=ExampleAccessControlledModel.objects.order_by("pk"),
+        url_name="seq-object-detail",
+        etag_func=example_etag,
+        last_modified_func=example_modified,
+        schema=SCHEMA,
+    ),
+)
 install_error_handlers(api)
 
 urlpatterns = [
@@ -99,6 +181,7 @@ urlpatterns = [
 ]
 
 HOOKED = {"drf": "/seq/drf/examples/", "ninja": "/seq/ninja/examples/"}
+OBJECTS_URL = {"drf": "/seq/drf/objects/", "ninja": "/seq/ninja/objects/"}
 
 
 @pytest.fixture
@@ -403,3 +486,81 @@ def test_a_writable_memoryview_named_bare_is_refused(user, hook, front_end):
     response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
 
     assert response.status_code == 403, response.content
+
+
+# A contexts_from returning contexts that cannot be read is refused (403).
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_contexts_from_returning_unreadable_contexts_is_refused(
+    user, hook, front_end
+):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    hook(lambda body: Unreadable())
+
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
+
+    assert response.status_code == 403, response.content
+    assert stored_examples() == []
+
+
+# An object's contexts (contexts_for) are read as names too.
+
+
+@pytest.fixture
+def objects_hook(monkeypatch):
+    def set_hook(contexts_for):
+        monkeypatch.setitem(OBJECTS, "contexts_for", contexts_for)
+
+    return set_hook
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_an_objects_string_like_context_of_your_own_names_no_context(
+    user, objects_hook, front_end
+):
+    grant(user, {"http.GET": [EXAMPLE, f"{EXAMPLE}/list"]}, "A")
+    named = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+    ExampleAccessControlledModel.objects.create(name="y", rbac_context="A")
+    objects_hook(lambda o: [Text(o.rbac_context) if o.name == "x" else o.rbac_context])
+
+    detail = send(user, "GET", f"{OBJECTS_URL[front_end]}{named.pk}/")
+    listed = send(user, "GET", OBJECTS_URL[front_end])
+
+    assert detail.status_code == 404, detail.content
+    assert listed.status_code == 200, listed.content
+    assert [item["content"]["name"] for item in listed.json()["content"]] == ["y"]
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "reserved",
+    [
+        pytest.param(lambda: [[UserString("__x")]], id="nested-UserString"),
+        pytest.param(lambda: [lazystr("__SOME_CONTEXT__")], id="lazystr"),
+    ],
+)
+def test_a_reserved_context_an_object_ends_up_in_is_refused(
+    user, objects_hook, front_end, reserved
+):
+    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    objects_hook(lambda o: [o.rbac_context, *reserved()])
+
+    response = send(
+        user, "POST", OBJECTS_URL[front_end], {"rbac_context": "A", "name": "x"}
+    )
+
+    assert response.status_code == 400, response.content
+    assert response.json()["code"] == "reserved_rbac_context"
+    assert stored_examples() == []
+
+
+def test_has_context_permission_gets_the_contexts_given(user):
+    # An IsAuthorized of your own naming the contexts its contexts_for gives
+    # (ints) in its has_context_permission, as on master.
+    folder = ExampleFolder.objects.create(ctx="x")
+    grant(user, {"http.GET": [FOLDER]}, f"folder:{folder.pk}")
+
+    response = send(user, "GET", f"/seq/drf/folders/{folder.pk}/")
+
+    assert response.status_code == 200, response.content

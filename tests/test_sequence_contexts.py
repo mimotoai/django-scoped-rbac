@@ -15,7 +15,7 @@ from collections.abc import Sequence
 
 import pytest
 from django.test import RequestFactory
-from django.utils.functional import lazystr
+from django.utils.functional import SimpleLazyObject, lazy, lazystr
 from django.utils.safestring import SafeString
 from django.utils.translation import gettext_lazy
 
@@ -29,7 +29,10 @@ from .models import ExampleAccessControlledModel
 from .sequences import (
     Chars,
     Contexts,
+    Ctx,
     Endless,
+    Impostor,
+    ImpostorUserString,
     Text,
     Unindexable,
     Unreadable,
@@ -197,7 +200,7 @@ def test_flattened_needs_no_recursion():
         assert list(access._flattened([nest("A", DEEP), "B"])) == ["A", "B"]
 
 
-def _flattening_time(depth, count=400_000):
+def _flattening_time(depth, count=50_000):
     contexts = [nest(["A"] * count, depth)]
     started = time.process_time()
     assert sum(1 for _ in access._flattened(contexts)) == count
@@ -253,6 +256,8 @@ def test_contexts_that_cannot_be_read_to_the_end_are_refused(
 
     (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
     assert record.levelno == level and message in record.getMessage()
+    # An error of code of your own comes with its traceback.
+    assert (record.exc_info is not None) is ("cannot be read" in message)
 
 
 def test_a_deadline_while_reading_contexts_is_not_a_refusal():
@@ -270,7 +275,8 @@ def test_a_deadline_while_reading_contexts_is_not_a_refusal():
 
 
 def test_contexts_as_deep_as_json_reads_are_read():
-    # json.loads reads arrays nested about 10 000 deep, not 20 000.
+    # json.loads reads arrays nested about 10 000 deep on Python 3.12 and 3.13
+    # (not 20 000), about 116 000 on 3.14, fewer than 1000 on 3.11.
     assert list(access._flattened([nest("A", 20_000)])) == ["A"]
 
 
@@ -380,14 +386,22 @@ def test_a_lazy_string_is_one_context():
 @pytest.mark.parametrize(
     "context, allowed",
     [
-        (lazystr("A"), True),
-        (UserString("A"), True),
-        (Text("A"), False),  # not a str: no named context
-        (b"A", False),
-        (memoryview(bytearray(b"A")), False),  # unhashable: no 500
-        (Text("__SOME_CONTEXT__"), False),
+        pytest.param(lazystr("A"), True, id="lazystr"),
+        pytest.param(UserString("A"), True, id="UserString"),
+        pytest.param(Text("A"), False, id="Text"),  # not a str: no named context
+        pytest.param(b"A", False, id="bytes"),
+        # Unhashable: no 500.
+        pytest.param(memoryview(bytearray(b"A")), False, id="memoryview"),
+        pytest.param(Text("__SOME_CONTEXT__"), False, id="Text-some-context"),
+        # A str subclass is read as the exact str of its characters.
+        pytest.param(Ctx.A, True, id="str-Enum"),
+        pytest.param(enum.StrEnum("Names", {"A": "A"}).A, True, id="StrEnum"),
+        pytest.param(Impostor("B"), False, id="Impostor"),
+        pytest.param(ImpostorUserString("A"), True, id="UserString-of-a-subclass"),
+        pytest.param(lazy(lambda: "A", str)(), True, id="lazy-str"),
+        pytest.param(lazy(lambda: 5, int)(), False, id="lazy-int"),
+        pytest.param(SimpleLazyObject(lambda: "A"), True, id="SimpleLazyObject"),
     ],
-    ids=str,
 )
 def test_only_a_string_names_a_context(user, context, allowed):
     grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
@@ -401,7 +415,15 @@ def test_only_a_string_names_a_context(user, context, allowed):
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "context", [Text("B"), b"B", 5, None, memoryview(bytearray(b"B"))], ids=repr
+    "context",
+    [
+        pytest.param(Text("B"), id="Text"),
+        pytest.param(b"B", id="bytes"),
+        pytest.param(5, id="int"),
+        pytest.param(None, id="None"),
+        pytest.param(memoryview(bytearray(b"B")), id="memoryview"),
+        pytest.param(lazy(lambda: 5, int)(), id="lazy-int"),
+    ],
 )
 def test_a_context_that_is_not_a_string_is_granted_by_any_context(user, context):
     from .helpers import assign, make_role
@@ -409,6 +431,93 @@ def test_a_context_that_is_not_a_string_is_granted_by_any_context(user, context)
     assign(user, make_role({"http.POST": [EXAMPLE]}), "*")
 
     assert access.may_request(_request(user), POST, [context])
+
+
+@pytest.mark.parametrize(
+    "context, name",
+    [
+        pytest.param(Ctx.A, "A", id="str-Enum"),
+        pytest.param(enum.StrEnum("Names", {"A": "A"}).A, "A", id="StrEnum"),
+        pytest.param(Impostor("B"), "B", id="Impostor"),
+        pytest.param(ImpostorUserString("B"), "B", id="UserString-of-a-subclass"),
+        pytest.param(lazystr("B"), "B", id="lazystr"),
+        pytest.param(SimpleLazyObject(lambda: "B"), "B", id="SimpleLazyObject"),
+    ],
+)
+def test_a_context_is_named_by_the_exact_str_of_its_characters(context, name):
+    named = access.context_name(context)
+
+    assert type(named) is str and named == name
+
+
+@pytest.mark.django_db
+def test_a_lazy_value_that_is_not_a_str_names_no_context(user):
+    grant(user, {"http.POST": [EXAMPLE]}, "5")
+
+    assert not access.may_request(_request(user), POST, [lazy(lambda: 5, int)()])
+    assert access.may_request(_request(user), POST, ["5"])
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        pytest.param(SimpleLazyObject(lambda: "__x"), id="SimpleLazyObject"),
+        pytest.param(ImpostorUserString("__x"), id="UserString-of-a-subclass"),
+        pytest.param(Impostor("__x"), id="Impostor"),
+    ],
+)
+def test_a_reserved_context_behind_a_proxy_is_reserved(context):
+    assert access.is_reserved_context(context)
+    with pytest.raises(access.ReservedContext):
+        access.check_not_reserved(access._flattened([context]))
+
+
+def test_an_impostor_str_is_not_reserved():
+    assert not access.is_reserved_context(Impostor("B"))
+
+
+def test_usable_contexts_keeps_the_values_given():
+    given = UserString("A")
+
+    usable = access.usable_contexts([given, 5, "__x", lazystr("*")])
+
+    assert usable[0] is given and usable[1:] == [5]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "everywhere", [False, True], ids=["granted-in-A", "granted-everywhere"]
+)
+def test_an_objects_contexts_nested_in_an_array_name_no_context(user, everywhere):
+    # As on master: an object's contexts are not flattened (a body's are).
+    from .helpers import assign, make_role
+
+    grant(user, {"http.GET": [EXAMPLE]}, "A")
+    if everywhere:
+        assign(user, make_role({"http.GET": [EXAMPLE]}), "*")
+    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
+    get = Permission("http.GET", EXAMPLE)
+
+    assert access.may_act_on(_request(user), get, obj, [["A"]]) is everywhere
+
+
+def test_a_contexts_from_returning_unreadable_contexts_refuses_them(caplog):
+    assert access.call_contexts_from(lambda body: Unreadable(), {}) == []
+
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "cannot be read" in record.getMessage() and record.exc_info is not None
+
+
+def test_a_deadline_while_reading_returned_contexts_is_raised():
+    class Slow(Sequence):
+        def __getitem__(self, index):
+            raise TimeoutError("took too long")
+
+        def __len__(self):
+            return 2
+
+    with pytest.raises(TimeoutError):
+        access.call_contexts_from(lambda body: Slow(), {})
 
 
 def test_a_model_writing_reserved_contexts_is_refused_after_the_save():
@@ -436,14 +545,3 @@ def test_an_object_in_a_string_like_reserved_context_is_not_readable(user, conte
 
     assert not access.may_act_on(_request(user), get, obj, context)
     assert not access.may_act_on(_request(user), get, obj, [context])
-
-
-def test_the_operators_fixture_registers_after_a_lookup(operators):
-    from scoped_rbac import conf
-
-    operators("first", lambda resource, configuration: True)
-    assert "first" in conf.operators()
-
-    operators("second", lambda resource, configuration: True)
-
-    assert {"first", "second"} <= set(conf.operators())

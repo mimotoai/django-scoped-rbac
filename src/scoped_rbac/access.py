@@ -234,21 +234,54 @@ class _Unnamed:
 
 def context_name(context):
     """
-    `context` in the one shape the checks read: a ``str`` (subclasses
-    included) as it is; a ``collections.UserString`` or a lazy string
-    (``django.utils.functional.Promise``, e.g. ``gettext_lazy``) as the
-    ``str`` it stands for; any other value as a name of no context
-    (`_Unnamed`), which only a grant in every context (``"*"``) reaches, so
-    that no value can find a policy's context by hashing and comparing as its
-    name (``"__SOME_CONTEXT__"`` included) without being read as that name.
+    `context` in the one shape the checks read, the name a policy is looked
+    up by: the exact ``str`` of its characters for a ``str`` (a subclass,
+    such as a ``StrEnum`` member, as its value; one hashing or comparing as
+    another name as its own characters); for a ``collections.UserString``, a
+    lazy string (a ``django.utils.functional.Promise`` whose value is a
+    ``str``, e.g. ``gettext_lazy``) or an object passing as a ``str`` (a
+    ``SimpleLazyObject``), the exact ``str`` it stands for; any other value
+    (``bytes``, a number, a lazy number, a value of your own) a name of no
+    context (`_Unnamed`), which only a grant in every context (``"*"``)
+    reaches. So no value can find a policy's context by hashing and comparing
+    as its name (``"__SOME_CONTEXT__"`` included) without being read, and
+    checked, as that name.
     """
-    if isinstance(context, str):
+    if type(context) is str or isinstance(context, _Unnamed):
         return context
-    if isinstance(context, UserString | Promise):
-        return str(context)
-    if isinstance(context, _Unnamed):
-        return context
-    return _Unnamed(context)
+    name = _exact_str(context)
+    if name is None and isinstance(context, str | UserString | Promise):
+        try:
+            text = _promised(context) if isinstance(context, Promise) else str(context)
+        except Exception:  # a value that cannot be read: no name
+            text = None
+        name = _exact_str(text)
+    return _Unnamed(context) if name is None else name
+
+
+def _exact_str(value):
+    """The exact ``str`` of the characters of `value`, a ``str`` (subclasses
+    included), or ``None``: ``str.__str__`` reads the characters, not a
+    subclass's ``__str__``, ``__hash__`` or ``__eq__``, and refuses an object
+    only passing as a ``str``."""
+    if type(value) is str:
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        return str.__str__(value)
+    except TypeError:  # e.g. a SimpleLazyObject, passing as a str
+        return None
+
+
+def _promised(promise):
+    """The value the lazy object `promise` stands for (as pickling it
+    reads it: its function and arguments), or ``None`` when it cannot tell."""
+    try:
+        _unpickle, (function, args, kwargs, *_types) = promise.__reduce__()
+    except Exception:
+        return None
+    return function(*args, **kwargs)
 
 
 def is_reserved_context(context):
@@ -316,8 +349,10 @@ def _stored_column(instance: models.Model, db: str):
 
 
 def may_act_in(request, permission: Permission, context: str, resource=None) -> bool:
+    """Whether `permission` is allowed in `context` (read as
+    :func:`context_name` reads it) on `resource`."""
     return policy_for(request).should_allow(
-        permission, context, cel_resource(request, resource)
+        permission, context_name(context), cel_resource(request, resource)
     )
 
 
@@ -439,21 +474,36 @@ def as_contexts(value):
 def call_contexts_from(contexts_from, body, *, where: str | None = None):
     """``contexts_from(body)``, failing closed: one that raises on a body
     shape it does not expect (an ``AttributeError``, ``TypeError``,
-    ``KeyError`` or ``ValueError``, e.g. ``body.get`` on a list) names no
-    context that could be allowed (``[]``: the request is refused, 403), on
-    both front ends, rather than a 500. It is most likely a bug in the
-    ``contexts_from``: the error is logged at ERROR with its traceback, naming
-    `where` (the view or operation) and the ``contexts_from``."""
+    ``KeyError`` or ``ValueError``, e.g. ``body.get`` on a list), or returns
+    contexts that cannot be read (a sequence of your own raising when read),
+    names no context that could be allowed (``[]``: the request is refused,
+    403), on both front ends, rather than a 500. It is most likely a bug in
+    the ``contexts_from``: the error is logged at ERROR with its traceback,
+    naming `where` (the view or operation) and the ``contexts_from``. A
+    ``TimeoutError`` (e.g. a deadline) is raised."""
+    where = f" ({where})" if where else ""
     try:
-        return as_contexts(contexts_from(body))
+        contexts = contexts_from(body)
     except (AttributeError, TypeError, KeyError, ValueError):
         logger.exception(
             "contexts_from %r%s raised on a %s body; the request is refused "
             "(403). Fix it to take every body shape (see "
             "access.contexts_of_each).",
             contexts_from,
-            f" ({where})" if where else "",
+            where,
             type(body).__name__,
+        )
+        return []
+    try:
+        return as_contexts(contexts)
+    except TimeoutError:
+        raise
+    except Exception:
+        logger.exception(
+            "contexts_from %r%s returned contexts that cannot be read; the "
+            "request is refused (403).",
+            contexts_from,
+            where,
         )
         return []
 
@@ -585,13 +635,15 @@ def _refuse_contexts(why: str, level: int = logging.ERROR):
 
 
 def usable_contexts(contexts: Iterable[str]) -> list[str]:
-    """`contexts`, each as :func:`context_name` reads it, without the reserved
-    ones (:func:`is_reserved_context`): an object's context of
-    ``__SOME_CONTEXT__`` (where every grant is also held), ``"*"`` or ``__x``
-    grants nothing. Every object check and the per-object list path read an
-    object's contexts through it."""
-    names = map(context_name, as_contexts(contexts) or ())
-    return [c for c in names if not is_reserved_context(c)]
+    """`contexts` as given, without the reserved ones
+    (:func:`is_reserved_context`, which reads each as :func:`context_name`
+    does): an object's context of ``__SOME_CONTEXT__`` (where every grant is
+    also held), ``"*"`` or ``__x`` grants nothing. Every object check and the
+    per-object list path read an object's contexts through it; the policy is
+    then looked up by each one's :func:`context_name`. An object's contexts
+    are not flattened: an array among them names no context (only ``"*"``
+    reaches it), as before."""
+    return [c for c in as_contexts(contexts) or () if not is_reserved_context(c)]
 
 
 def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) -> bool:
@@ -915,7 +967,9 @@ def filter_authorized(
             if count > max_rows:
                 raise ConditionalListTooLarge()
             resource = cel_resource(request, obj)
-            if policy.should_allow(permission, obj.rbac_context, resource):
+            if policy.should_allow(
+                permission, context_name(obj.rbac_context), resource
+            ):
                 allowed_pks.append(obj.pk)
     if not scope.outright and not allowed_pks:
         return queryset.none()
@@ -942,7 +996,7 @@ def _filter_per_object(queryset, policy, permission, request, contexts_fors, sco
     """
 
     def allowed(obj, contexts, resource):
-        contexts = usable_contexts(contexts)
+        contexts = [context_name(c) for c in usable_contexts(contexts)]
         if not contexts:
             return False
         if scope.unrestricted or any(c in scope.outright for c in contexts):
