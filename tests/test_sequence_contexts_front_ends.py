@@ -226,7 +226,11 @@ def test_a_contexts_from_may_name_contexts_in_any_sequence(user, hook, front_end
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.parametrize(
-    "named, status", [(UserString("A"), 201), (UserString("AB"), 403)]
+    "named, status",
+    [
+        pytest.param(UserString("A"), 201, id="UserString-A"),
+        pytest.param(UserString("AB"), 403, id="UserString-AB"),
+    ],
 )
 def test_a_string_like_context_returned_is_one_context(
     user, hook, front_end, named, status
