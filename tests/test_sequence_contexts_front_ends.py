@@ -157,6 +157,18 @@ def test_a_string_like_context_returned_is_one_context(
 
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_nested_value_of_a_repeated_rbac_context_needs_its_grant(user, front_end):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+
+    response = send(
+        user, "POST", HOOKED[front_end], {"rbac_context": ["A", ["B"]], "name": "x"}
+    )
+
+    assert response.status_code == 403, response.content
+    assert stored_examples() == []
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.parametrize(
     "granted, status", [(("A",), 403), (("A", "B"), 400)], ids=["A", "A-and-B"]
 )
@@ -235,6 +247,8 @@ DEPTH = 3000
     [("A", 401, "not_authenticated"), ("__x", 400, "reserved_rbac_context")],
 )
 def test_a_deeply_nested_rbac_context_is_answered(front_end, context, status, code):
+    # "A" shows only that nothing crashes: the anonymous user gets a 401
+    # whatever contexts are read. "__x" (400) shows they are read at depth.
     with deadline(10):
         response = send(
             None,

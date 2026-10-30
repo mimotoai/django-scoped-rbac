@@ -109,6 +109,44 @@ def test_a_string_like_value_is_one_context(value):
         assert list(access._flattened([value])) == [value]
 
 
+class Loose(Contexts):
+    """A sequence whose == compares only the type (a sloppy __eq__)."""
+
+    def __eq__(self, other):
+        return isinstance(other, Loose)
+
+    __hash__ = None
+
+
+def test_a_first_item_longer_than_one_is_not_string_like():
+    assert is_array(Loose([Loose([Loose(["A"]), "B"])]))
+
+
+class SubChars(Contexts):
+    """A string-like subclass of Contexts."""
+
+    def __init__(self, text):
+        super().__init__(text)
+        self.text = text
+
+    def __getitem__(self, index):
+        return SubChars(self.text[index])
+
+    def __eq__(self, other):
+        return isinstance(other, SubChars) and other.text == self.text
+
+    def __hash__(self):
+        return hash(self.text)
+
+
+def test_a_first_item_of_a_subtype_does_not_make_an_array_string_like():
+    # "Of its own type" is the exact type.
+    value = Contexts([SubChars("A"), "B"])
+
+    assert is_array(value)
+    assert list(access._flattened([value])) == [SubChars("A"), "B"]
+
+
 def test_a_sequence_holding_one_of_its_own_type_is_an_array():
     nested = Contexts([Contexts(["A"])])
 
@@ -194,27 +232,31 @@ DEEP = 50_000
 
 
 def test_flattened_needs_no_recursion():
-    assert list(access._flattened([nest("A", DEEP), "B"])) == ["A", "B"]
+    # Quickly too: a list is an array without the string-like test (whose
+    # comparisons of nested lists cost the depth at every level).
+    with deadline(2):
+        assert list(access._flattened([nest("A", DEEP), "B"])) == ["A", "B"]
 
 
-def _flattening_time(depth, count=100_000):
+def _flattening_time(depth, count=400_000):
     contexts = [nest(["A"] * count, depth)]
-    started = time.perf_counter()
+    started = time.process_time()
     assert sum(1 for _ in access._flattened(contexts)) == count
-    return time.perf_counter() - started
+    return time.process_time() - started
 
 
 def test_flattened_is_linear():
     # Each value is read once, whatever its depth: a "yield from" chain
-    # through 900 levels cost each 900 steps, a hundred times one through 9.
+    # through 900 levels cost each 900 steps, 59 to 325 times as much as one
+    # through 9 (and as reading them once does).
     shallow = min(_flattening_time(9) for _ in range(3))
     deep = min(_flattening_time(900) for _ in range(3))
 
-    assert deep < 3 * shallow
+    assert deep < 12 * shallow
 
 
 def test_a_deeply_nested_reserved_context_is_refused():
-    with pytest.raises(access.ReservedContext):
+    with deadline(2), pytest.raises(access.ReservedContext):
         access.check_not_reserved(access._flattened([nest("__x", DEEP)]))
 
 
@@ -290,6 +332,17 @@ def _request(user):
 
 
 POST = Permission("http.POST", EXAMPLE)
+
+
+@pytest.mark.django_db
+def test_a_nested_value_of_the_column_needs_its_grant_too(user):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    column = ["A", ["B"]]
+
+    with pytest.raises(access.AccessDenied):
+        access.authorize_request(
+            _request(user), POST, column, {"rbac_context": column}, list_request=False
+        )
 
 
 @pytest.mark.django_db
