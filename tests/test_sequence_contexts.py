@@ -937,3 +937,63 @@ def test_a_lazy_value_is_one_context_that_names_no_context(user, wrap, value):
     assert not access.may_act_on(
         _request(user), Permission("http.GET", EXAMPLE), obj, context
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        pytest.param(lambda read: lazy(read, str)(), id="lazy-str"),
+        pytest.param(SimpleLazyObject, id="SimpleLazyObject"),
+    ],
+)
+def test_an_update_does_not_compare_an_rbac_context_that_is_not_a_str(user, wrap):
+    # An rbac_context that is not a column (here an attribute; e.g. a
+    # property): one that is not a str is taken as moved (checked), never
+    # compared, so never evaluated.
+    from types import SimpleNamespace
+
+    from .models import ExampleTaggedContextsModel
+
+    calls, rechecked = [], []
+    instance = ExampleTaggedContextsModel.objects.create()
+    instance.rbac_context = wrap(_counted(calls, "A"))
+    check = access.SaveCheck(
+        SimpleNamespace(user=user, method="PATCH"),
+        written_contexts=lambda obj: [],
+        recheck=lambda obj, column: rechecked.append(column),
+        persisted=lambda saved, db: saved,
+    )
+
+    check.update(instance, lambda: instance, db="default")
+
+    assert calls == []
+    assert rechecked == [instance.rbac_context]
+
+
+@pytest.mark.django_db
+def test_an_update_tells_a_moved_str_rbac_context_by_its_characters(user):
+    from types import SimpleNamespace
+
+    from .models import ExampleTaggedContextsModel
+
+    rechecked = []
+    instance = ExampleTaggedContextsModel.objects.create()
+    instance.rbac_context = "A"
+    check = access.SaveCheck(
+        SimpleNamespace(user=user, method="PATCH"),
+        written_contexts=lambda obj: [],
+        recheck=lambda obj, column: rechecked.append(column),
+        persisted=lambda saved, db: saved,
+    )
+
+    moved = Impostor("B")  # equal to anything, yet moved from "A"
+
+    def save():
+        instance.rbac_context = moved
+        return instance
+
+    check.update(instance, lambda: instance, db="default")
+    check.update(instance, save, db="default")
+
+    assert rechecked[0] is None and rechecked[1] is moved

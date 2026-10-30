@@ -1224,6 +1224,20 @@ def _refresh_from(instance: models.Model, fresh: models.Model) -> None:
     instance._state.db = fresh._state.db
 
 
+def _moved(before, after) -> bool:
+    """Whether an object's ``rbac_context`` moved from `before` to `after`:
+    told by their characters when both are a ``str``; any other value (one
+    that is not a column, e.g. a property, giving a lazy value) is taken as
+    moved, so it is checked (and names no context), never compared (which
+    could evaluate it)."""
+    if before is _NO_RBAC_CONTEXT:
+        return True
+    before_name, after_name = _exact_str(before), _exact_str(after)
+    if before_name is None or after_name is None:
+        return True
+    return before_name != after_name
+
+
 class SaveCheck:
     """
     The save/re-check sequence shared by the front ends: save in a transaction on
@@ -1325,8 +1339,8 @@ class SaveCheck:
                 raise PrimaryKeyChanged()
             persisted = self._persisted(saved, db)
             column_after = getattr(persisted, "rbac_context", _NO_RBAC_CONTEXT)
-            moved_column = column_after is not _NO_RBAC_CONTEXT and (
-                column_before is _NO_RBAC_CONTEXT or column_after != column_before
+            moved_column = column_after is not _NO_RBAC_CONTEXT and _moved(
+                column_before, column_after
             )
             self._check_reserved(persisted)
             self.recheck(persisted, column_after if moved_column else None)
