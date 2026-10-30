@@ -253,14 +253,15 @@ def test_a_string_like_context_returned_is_one_context(
 
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
-def test_a_nested_value_of_a_repeated_rbac_context_needs_its_grant(user, front_end):
-    grant(user, {"http.POST": [EXAMPLE]}, "A")
+def test_a_nested_value_of_a_repeated_rbac_context_is_refused(user, front_end):
+    grant(user, {"http.POST": [EXAMPLE]}, "A", "B")
 
     response = send(
         user, "POST", HOOKED[front_end], {"rbac_context": ["A", ["B"]], "name": "x"}
     )
 
-    assert response.status_code == 403, response.content
+    assert response.status_code == 400, response.content
+    assert response.json()["errors"].keys() == {"rbac_context"}
     assert stored_examples() == []
 
 
@@ -357,11 +358,12 @@ def _json_reads(depth):
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.parametrize(
     "context, status, code",
-    [("A", 401, "not_authenticated"), ("__x", 400, "reserved_rbac_context")],
+    [("A", 400, "invalid"), ("__x", 400, "reserved_rbac_context")],
 )
 def test_a_deeply_nested_rbac_context_is_answered(front_end, context, status, code):
-    # "A" shows only that nothing crashes: the anonymous user gets a 401
-    # whatever contexts are read. "__x" (400) shows they are read at depth.
+    # Nothing crashes: "A" in nested arrays is refused (an array names no
+    # context, 400 before any grant, for the anonymous user too); "__x"
+    # (reserved) shows the contexts are read at depth.
     # Where json.loads cannot read the body (Python 3.11), both front ends
     # refuse it as a parse_error first (as on master).
     if not _json_reads(DEPTH):
@@ -761,7 +763,8 @@ def test_a_mixed_json_rbac_context_logs_each_type_once(user, everywhere, caplog)
         response = send(
             user, "POST", HOOKED[front_end], {"rbac_context": context, "name": "x"}
         )
-        assert response.status_code == (400 if everywhere else 403), response.content
+        # 400: an object or array in the list names no context.
+        assert response.status_code == 400, response.content
 
     logged = _logged_on_both(caplog, request)
     for front_end in FRONT_ENDS:
@@ -1034,4 +1037,61 @@ def test_a_negated_condition_reads_each_value_of_a_list_rbac_context(
     )
 
     assert response.status_code == status, response.content
+    assert stored_examples() == []
+
+
+# An array or object in a list rbac_context names no context: refused (400,
+# naming the field) before any grant, alike on both front ends.
+
+NOT_A_CONTEXT_ERRORS = {
+    "rbac_context": [
+        {
+            "code": "invalid",
+            "message": "A context is a string, not an array or object.",
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "context",
+    [
+        pytest.param([["A"]], id="array-of-A"),
+        pytest.param([{"a": 1}], id="object"),
+        pytest.param(["A", ["B"]], id="A-and-array-of-B"),
+    ],
+)
+def test_an_array_or_object_in_a_list_rbac_context_is_refused(user, front_end, context):
+    grant(user, {"http.POST": [EXAMPLE]}, "*")
+
+    response = send(
+        user, "POST", HOOKED[front_end], {"rbac_context": context, "name": "x"}
+    )
+
+    assert response.status_code == 400, response.content
+    assert response.json()["errors"] == NOT_A_CONTEXT_ERRORS
+    assert stored_examples() == []
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "context",
+    [
+        pytest.param(["__SOME_CONTEXT__"], id="list-of-some-context"),
+        pytest.param("__SOME_CONTEXT__", id="some-context"),
+    ],
+)
+def test_a_reserved_rbac_context_left_out_by_contexts_from_is_refused(
+    user, hook, front_end, context
+):
+    grant(user, {"http.POST": [EXAMPLE]}, "Z")
+    hook(lambda body: ["Z"])
+
+    response = send(
+        user, "POST", HOOKED[front_end], {"rbac_context": context, "name": "x"}
+    )
+
+    assert response.status_code == 400, response.content
+    assert response.json()["code"] == "reserved_rbac_context"
     assert stored_examples() == []

@@ -49,6 +49,11 @@ def drf_error(exc, request=None):
     ``permission_denied`` decides it."""
     if isinstance(exc, (access.ReservedContext, access.PrimaryKeyChanged)):
         return ValidationError(exc.message, code=exc.code)
+    if isinstance(exc, access.InvalidContext):
+        # The code passing the message through, as the ninja front end gives it.
+        from .serializers import SCOPED_RBAC_INVALID
+
+        return ValidationError({exc.field: [exc.message]}, code=SCOPED_RBAC_INVALID)
     if isinstance(exc, access.ObjectNotFound):
         return NotFound(exc.message, code=exc.code)
     if isinstance(exc, access.AccessDenied):

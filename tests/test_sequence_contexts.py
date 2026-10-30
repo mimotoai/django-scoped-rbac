@@ -453,11 +453,13 @@ POST = Permission("http.POST", EXAMPLE)
 
 
 @pytest.mark.django_db
-def test_a_nested_value_of_the_column_needs_its_grant_too(user):
-    grant(user, {"http.POST": [EXAMPLE]}, "A")
+def test_a_nested_value_of_the_column_is_refused(user):
+    # An array in a list rbac_context names no context (InvalidContext, 400),
+    # whatever the grants.
+    grant(user, {"http.POST": [EXAMPLE]}, "A", "B")
     column = ["A", ["B"]]
 
-    with pytest.raises(access.AccessDenied):
+    with pytest.raises(access.InvalidContext):
         access.authorize_request(
             _request(user), POST, column, {"rbac_context": column}, list_request=False
         )
@@ -1328,3 +1330,168 @@ def test_a_context_named_elsewhere_reads_the_whole_body(user, condition, allowed
     else:
         with pytest.raises(access.AccessDenied):
             authorize()
+
+
+# A list rbac_context holds contexts, each a str: an array or object in it
+# names none, and is refused (400, naming the field) before any grant.
+
+NOT_A_CONTEXT = "A context is a string, not an array or object."
+
+
+def _authorize_column(user, column, contexts=None, written=True, list_request=False):
+    resource = {"rbac_context": column, "name": "x"}
+    if contexts is None:
+        contexts = access.body_contexts(resource)
+    access.authorize_request(
+        _request(user),
+        POST,
+        contexts,
+        resource,
+        list_request=list_request,
+        written=written,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param([["A"]], id="array-of-A"),
+        pytest.param([{"a": 1}], id="object"),
+        pytest.param(["A", ["B"]], id="A-and-array-of-B"),
+        pytest.param([("A",)], id="tuple"),
+        pytest.param([Contexts(["A"])], id="sequence-of-your-own"),
+        pytest.param([[]], id="empty-array"),
+    ],
+)
+def test_an_array_or_object_in_a_list_column_is_refused(user, column):
+    grant(user, {"http.POST": [EXAMPLE]}, "*")
+
+    with pytest.raises(access.AccessError) as refused:
+        _authorize_column(user, column)
+
+    assert refused.value.code == "invalid"
+    assert refused.value.message == NOT_A_CONTEXT
+    assert getattr(refused.value, "field", None) == "rbac_context"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param([5], id="int"),
+        pytest.param([None], id="null"),
+        pytest.param([True], id="bool"),
+        pytest.param([1.5], id="float"),
+    ],
+)
+def test_a_scalar_in_a_list_column_still_names_no_context(user, column, everywhere):
+    granted(user, {"http.POST": [EXAMPLE]}, everywhere)
+
+    if everywhere:
+        _authorize_column(user, column)
+    else:
+        with pytest.raises(access.AccessDenied):
+            _authorize_column(user, column)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param([["A"]] * 50_000, id="arrays-of-A"),
+        pytest.param([list(range(50_000))], id="one-array-of-numbers"),
+    ],
+)
+def test_arrays_in_a_large_column_are_refused_in_linear_time(user, column):
+    grant(user, {"http.POST": {EXAMPLE: NOT_SECRET}}, "A", "*")
+    resource = {f"k{i}": 0 for i in range(50_000)}
+    resource["rbac_context"] = column
+
+    with deadline(5, cpu=True), pytest.raises(access.AccessError) as refused:
+        access.authorize_request(
+            _request(user),
+            POST,
+            access.body_contexts(resource),
+            resource,
+            list_request=False,
+        )
+
+    assert refused.value.code == "invalid"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param([0.0, -0.0], id="zero-first"),
+        pytest.param([-0.0, 0.0], id="minus-zero-first"),
+    ],
+)
+def test_minus_zero_is_checked_apart_from_zero(user, column):
+    # CEL tells them apart: string(-0.0) is "-0".
+    grant(
+        user,
+        {"http.POST": {EXAMPLE: {"condition": "string(rbac_context) != '-0'"}}},
+        "*",
+    )
+
+    with pytest.raises(access.AccessDenied):
+        _authorize_column(user, column)
+
+
+class OwnStr(str):
+    """A str subclass, which CEL cannot read as given."""
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param(["A", OwnStr("A")], id="str-first"),
+        pytest.param([OwnStr("A"), "A"], id="str-subclass-first"),
+        pytest.param([OwnStr("A")], id="str-subclass-alone"),
+    ],
+)
+def test_a_str_subclass_in_a_list_column_is_read_as_its_characters(user, column):
+    grant(user, {"http.POST": {EXAMPLE: {"condition": "rbac_context == 'A'"}}}, "*")
+
+    _authorize_column(user, column)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "value", [pytest.param(None, id="null"), pytest.param(5, id="int")]
+)
+def test_a_context_that_is_not_a_str_is_checked_with_the_whole_body(user, value):
+    # Named by the contexts given (the very objects of the column): it is a
+    # value of no str name, so the check that one context allows the request
+    # reads the body as it is, its list rbac_context.
+    condition = f"rbac_context == {'null' if value is None else value}"
+    grant(user, {"http.POST": {EXAMPLE: {"condition": condition}}}, "*")
+
+    with pytest.raises(access.AccessDenied):
+        _authorize_column(user, [value], contexts=[value])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param(["__SOME_CONTEXT__"], id="list-of-some-context"),
+        pytest.param(["A", "__x"], id="A-and-prefixed"),
+        pytest.param(["*"], id="list-of-any-context"),
+        pytest.param("__SOME_CONTEXT__", id="some-context"),
+        pytest.param("\u200b__x", id="prefixed-after-an-invisible-character"),
+    ],
+)
+def test_a_reserved_column_is_refused_whatever_contexts_from_names(user, column):
+    # A contexts_from of your own naming "Z" only: the column it leaves out
+    # is refused all the same when it is reserved.
+    grant(user, {"http.POST": [EXAMPLE]}, "Z", "*")
+
+    with pytest.raises(access.ReservedContext):
+        _authorize_column(user, column, contexts=["Z"])
+    # A check of contexts not written (e.g. a list) refuses none.
+    _authorize_column(user, column, contexts=["Z"], written=False)

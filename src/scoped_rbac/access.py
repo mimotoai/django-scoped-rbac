@@ -62,6 +62,16 @@ class ReservedContext(AccessError):
     )
 
 
+class InvalidContext(AccessError):
+    """A body's list ``rbac_context`` holding an array or object: a context is a
+    string, and an array or object in the list names none. A 400 naming the
+    field, before any grant is evaluated."""
+
+    code = "invalid"
+    field = "rbac_context"
+    default_message = "A context is a string, not an array or object."
+
+
 class PrimaryKeyChanged(AccessError):
     code = "primary_key_changed"
     default_message = "The primary key cannot be changed by an update."
@@ -805,14 +815,20 @@ def authorize_request(
         check_not_reserved(names)
     column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
     if not bodies.is_array(column):
+        if written and is_reserved_context(column):
+            raise ReservedContext()
         if not _may_request_in(
             request, permission, names, resource, allow_undetermined=list_request
         ):
             raise AccessDenied()
         return
+    if any(bodies.is_array(value) or isinstance(value, Mapping) for value in column):
+        raise InvalidContext()
+    if written and any(is_reserved_context(value) for value in column):
+        raise ReservedContext()
     value_resources = _check_each_value(request, permission, column, resource)
-    if _read_from(contexts, column):
-        return  # Every value allows the request: one of them does.
+    if names and all(type(name) is str and name in value_resources for name in names):
+        return  # Each is a value of the column, every one of which allows it.
     effective_policy = policy_for(request)
 
     def whole():
@@ -841,12 +857,15 @@ def authorize_request(
 def _check_each_value(request, permission, column, resource) -> dict:
     """
     Raise `AccessDenied` unless `permission` is allowed in each value of
-    `column`, a body's list ``rbac_context``, checked as the object written
-    there: `resource` with that value as its ``rbac_context`` (built only if a
-    condition is evaluated). Each distinct value is checked once: a ``str``
-    by its characters, a number, bool or ``null`` by its type and value (any
-    other value each time). Return the resource of each ``str`` context the
-    column names, by name.
+    `column`, a body's list ``rbac_context`` of values that are not arrays or
+    objects, each checked as the object written there: `resource` with that
+    value as its ``rbac_context`` (a ``str`` as the exact ``str`` of its
+    characters; built only if a condition is evaluated). A value that is not
+    a ``str`` names no context (:func:`context_name`). Each distinct value is
+    checked once: a ``str`` by its characters; a number, bool or ``null`` by
+    its type and value (a float by its exact bits, so ``-0.0`` is not
+    ``0.0``); any other value (from Python code of your own) each time. Return
+    the resource of each ``str`` value, by its name.
     """
     if not column:
         raise AccessDenied()
@@ -855,31 +874,22 @@ def _check_each_value(request, permission, column, resource) -> dict:
     checked = set()
     for value in column:
         name = _exact_str(value)
-        if name is not None:
-            key = (str, name)
-            value_names = (name,)
-        else:
-            key = _scalar_key(value)
-            value_names = None
+        key = (str, name) if name is not None else _scalar_key(value)
         if key is not None:
             if key in checked:
                 continue
             checked.add(key)
-        if value_names is None:
-            value_names = list(_flattened([value]))
-        value_resource = _with_rbac_context(resource, value)
-        for value_name in value_names:
-            if type(value_name) is str:
-                resources.setdefault(value_name, value_resource)
-        if not any(
-            _decided(
-                effective_policy,
-                permission,
-                value_name,
-                value_resource,
-                allow_undetermined=False,
-            )
-            for value_name in value_names
+        if name is not None:
+            value_resource = resources[name] = _with_rbac_context(resource, name)
+        else:
+            name = context_name(value)
+            value_resource = _with_rbac_context(resource, value)
+        if not _decided(
+            effective_policy,
+            permission,
+            name,
+            value_resource,
+            allow_undetermined=False,
         ):
             raise AccessDenied()
     return resources
@@ -891,8 +901,12 @@ _SCALAR_KEYS = frozenset({int, float, bool, type(None)})
 
 def _scalar_key(value):
     """`value`'s key among the values checked, for a JSON scalar that is not
-    a string (by type, so ``True`` is not ``1``), else ``None``."""
+    a string (by type, so ``True`` is not ``1``; a float by its exact bits,
+    so ``-0.0``, which CEL tells from ``0.0``, is not ``0.0``), else
+    ``None``."""
     kind = type(value)
+    if kind is float:
+        return (float, value.hex())
     return (kind, value) if kind in _SCALAR_KEYS else None
 
 
@@ -907,16 +921,6 @@ def _with_rbac_context(resource, value):
         return made[0]
 
     return made_resource
-
-
-def _read_from(contexts, column) -> bool:
-    """Whether `contexts` are `column`'s own values, as the default
-    ``contexts_from`` gives them (each the very object)."""
-    return (
-        isinstance(contexts, list | tuple)
-        and len(contexts) == len(column)
-        and all(c is v for c, v in zip(contexts, column, strict=True))
-    )
 
 
 def _decided(effective_policy, permission, name, resource, *, allow_undetermined):
