@@ -19,9 +19,12 @@ Unreleased
   string is one context: a ``str``, ``bytes``, ``bytearray``, ``memoryview`` or
   ``collections.UserString`` (subclasses included), or a string-like sequence of
   your own (one whose first item is of its own type, one long and equal to its
-  own first item). A read-only sequence of two contexts was read as one context
+  own first item), or an iterable that iterates to the characters of a string
+  and equals it (a lazy string). A value that cannot be iterated (a number) is
+  one context. A read-only sequence of two contexts was read as one context
   (the sequence itself), a 403 where a list was allowed; ``as_contexts`` read
-  ``bytes``, a ``UserString`` or a lazy string as its characters.
+  ``bytes``, a ``UserString`` or a lazy string as its characters, and raised
+  ``TypeError`` for a number.
 
 * Every context is read by one name before it is checked
   (``access.context_name``, new), on the request side (``authorize_request``,
@@ -32,20 +35,23 @@ Unreleased
   - a ``str``, subclasses included, as the exact ``str`` of its characters (a
     ``(str, Enum)`` or ``StrEnum`` member as its value; a subclass hashing or
     comparing as another name as its own characters);
-  - a ``UserString``, a lazy string (``gettext_lazy``, ``lazystr``) or an object
-    passing as a ``str`` (``SimpleLazyObject``) as the exact ``str`` it stands
-    for, so ``UserString("__SOME_CONTEXT__")`` or ``lazystr("*")`` is refused as
-    reserved (400) and an object in one is granted by no role;
-  - any other value (``bytes``, a number, ``None``, a lazy number, a value of
-    your own that hashes and compares as a string) names no context, so only a
-    grant in every context (``"*"``) reaches it.
+  - a context that is not a ``str`` names no context, so only a grant in every
+    context (``"*"``) reaches it, and is never reserved: a lazy string
+    (``gettext_lazy``, ``lazystr``), a ``UserString``, an object passing as a
+    ``str`` (``SimpleLazyObject``), ``bytes``, a number, ``None``, a value of
+    your own that hashes and compares as a string. It is not read (no
+    ``str()``, no call of a lazy function), and is logged at WARNING, naming
+    its type (not its value; ``None`` is not logged): once per check, and once
+    per list filtered per object.
 
-  Such a value could find a policy's context by hashing as its name,
-  ``"__SOME_CONTEXT__"`` (where every grant is also held) included; an
-  unhashable one (a writable ``memoryview``) was a 500. ``usable_contexts``
-  still returns the contexts given (an ``IsAuthorized.has_context_permission``
-  of your own gets them as before); an object's contexts are still not
-  flattened (an array among them names no context).
+  On master a lazy string or a ``UserString`` was found by its hash and
+  equality, as the ``str`` it stands for; a value of your own hashing and
+  comparing as a name was too. Give ``str`` contexts from a ``contexts_for``
+  or ``contexts_from`` (``str()`` of a lazy string). An unhashable value (a
+  writable ``memoryview``) was a 500. ``usable_contexts`` still returns the
+  contexts given (an ``IsAuthorized.has_context_permission`` of your own gets
+  them as before); an object's contexts are still not flattened (an array
+  among them names no context).
 
 * A ``contexts_from`` returning contexts that cannot be read (a sequence of
   your own raising when read) is refused (403, logged at ERROR with its

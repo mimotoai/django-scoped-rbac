@@ -426,19 +426,28 @@ destination. An empty list is refused. The contexts may be given in any sequence
 (a ``list``, a ``tuple``, a sequence of your own, ...: ``bodies.is_array``) but a
 string, which is one context: a ``str``, ``bytes``, ``bytearray``,
 ``memoryview`` or ``UserString`` (subclasses included, such as a ``StrEnum``
-member), or a string-like sequence of your own (one whose first item is of its
-own type, one long and equal to its own first item). A context that is itself an
+member), a string-like sequence of your own (one whose first item is of its
+own type, one long and equal to its own first item), or an iterable that
+iterates to the characters of a string and equals it (a lazy string). A value
+that cannot be iterated (a number) is one context too. A context that is itself an
 array stands for each of its own; contexts nested in a cycle, nested deeper than
 100 000, or that raise when read are refused (403), as are contexts a
-``contexts_from`` returns that cannot be read. Each context is read as a name
-(``access.context_name``): a ``str``, subclasses included, as the exact ``str`` of
-its characters (a ``StrEnum`` member as its value); a ``UserString``, a lazy
-string (``gettext_lazy``) or a ``SimpleLazyObject`` as the exact ``str`` it stands
-for (a reserved one is refused, 400); any other value (``bytes``, a number, a lazy
-number, a value of your own, even one that hashes and compares as a string) names
-no context, so only a grant in every context (``"*"``) reaches it. An object's
-contexts (``contexts_for``) are read by the same names, but not flattened: an
-array among them names no context.
+``contexts_from`` returns that cannot be read.
+
+**A context name is a** ``str``. Each context is read as a name
+(``access.context_name``): a ``str``, subclasses included, is the exact ``str``
+of its characters (a ``StrEnum`` member as its value). Any other value names no
+context, so only a grant in every context (``"*"``) reaches it, and it is never
+reserved: a lazy string (``gettext_lazy``, ``lazystr``), a ``UserString``, an
+object passing as a ``str`` (``SimpleLazyObject``), ``bytes``, a number, a value
+of your own (even one that hashes and compares as a string). Such a value is not
+read (no ``str()``; a lazy one's function is not called) and is logged at
+WARNING, naming its type but not its value. Give ``str`` contexts: a
+``contexts_for`` or ``contexts_from`` holding a lazy string returns ``str()`` of
+it. An object's contexts (``contexts_for``) are read by the same names, but not
+flattened: an array among them names no context. An
+``IsAuthorized.has_context_permission`` of your own still gets each context as
+its ``contexts_for`` gives it.
 
 **A** ``contexts_from`` **reads the body the view then saves, and must not change
 it.** It gets the request body itself, not a copy (DRF's ``request.data``,
