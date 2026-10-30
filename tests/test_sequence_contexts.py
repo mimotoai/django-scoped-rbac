@@ -997,3 +997,58 @@ def test_an_update_tells_a_moved_str_rbac_context_by_its_characters(user):
     check.update(instance, save, db="default")
 
     assert rechecked[0] is None and rechecked[1] is moved
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("written", [True, False], ids=["written", "not-written"])
+def test_the_request_check_reads_the_contexts_once(user, written, monkeypatch):
+    # Not once to tell a reserved one and again to look each up.
+    grant(user, {"http.POST": [EXAMPLE]}, "Z")
+    flattened = access._flattened
+    read = []
+
+    def counted(contexts):
+        for context in flattened(contexts):
+            read.append(context)
+            yield context
+
+    monkeypatch.setattr(access, "_flattened", counted)
+
+    with pytest.raises(access.AccessDenied):
+        access.authorize_request(
+            _request(user), POST, [[0] * 100], {}, list_request=False, written=written
+        )
+
+    assert len(read) == 100
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("list_request", [False, True], ids=["one", "list"])
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-names", "everywhere"])
+def test_the_request_check_decides_names_of_no_context_once(
+    user, list_request, everywhere, monkeypatch
+):
+    # Each is reached by a grant in every context only, so one decides all.
+    from scoped_rbac.policy import RootPolicy
+
+    _granted(user, {"http.POST": [EXAMPLE]}, everywhere)
+    looked_up = []
+    for method in ("should_allow", "evaluate"):
+        original = getattr(RootPolicy, method)
+
+        def counted(self, permission, context, *args, original=original, **kwargs):
+            looked_up.append(context)
+            return original(self, permission, context, *args, **kwargs)
+
+        monkeypatch.setattr(RootPolicy, method, counted)
+    contexts = [0, b"A", UserString("A"), 1.5, "B"] * 20
+
+    allowed = access.may_request(
+        _request(user), POST, contexts, {}, allow_undetermined=list_request
+    )
+
+    assert allowed is everywhere
+    # (should_allow asks evaluate: count the values, not the calls.)
+    unnamed = {id(c) for c in looked_up if isinstance(c, access._Unnamed)}
+    assert len(unnamed) == 1
+    assert ("B" in looked_up) is not everywhere

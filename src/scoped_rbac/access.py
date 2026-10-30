@@ -255,11 +255,11 @@ def context_name(context):
     no value can find a policy's context by hashing and comparing as its
     name (``"__SOME_CONTEXT__"`` included) without being that name.
     """
-    if type(context) is _Unnamed:
+    kind = type(context)
+    if kind is str or kind is _Unnamed:
         return context
-    name = _exact_str(context)
-    if name is not None:
-        return name
+    if issubclass(kind, str):
+        return str.__str__(context)
     if context is not None:
         _log_unnamed(context)
     return _Unnamed(context)
@@ -603,8 +603,29 @@ def may_request(
     ``DENIED`` fails. It is for a gate with no resource (e.g. a GET list) whose
     every later check is per object and fails closed, so that a grant conditional
     on the objects' fields can reach those checks."""
+    return _may_request_in(
+        request,
+        permission,
+        _flattened(contexts),
+        resource,
+        allow_undetermined=allow_undetermined,
+    )
+
+
+def _may_request_in(
+    request, permission, names: Iterable, resource, *, allow_undetermined: bool
+) -> bool:
+    """:func:`may_request` in `names`, contexts already read
+    (:func:`_flattened`). Every name of no context (`_Unnamed`) is decided
+    alike (only a grant in every context reaches it): the first is
+    evaluated, the others skipped."""
     effective_policy = policy_for(request)
-    for context in _flattened(contexts):
+    unnamed_read = False
+    for context in names:
+        if type(context) is _Unnamed:
+            if unnamed_read:
+                continue
+            unnamed_read = True
         if allow_undetermined:
             decision = effective_policy.evaluate(permission, context, resource)
             if decision is not policy.Decision.DENIED:
@@ -765,11 +786,11 @@ def authorize_request(
     times, each seeing the body as it is then). The contexts are read
     (:func:`_flattened`) once, for both checks.
     """
-    contexts = list(_flattened(contexts))
+    names = list(_flattened(contexts))
     if written:
-        check_not_reserved(contexts)
-    if not may_request(
-        request, permission, contexts, resource, allow_undetermined=list_request
+        check_not_reserved(names)
+    if not _may_request_in(
+        request, permission, names, resource, allow_undetermined=list_request
     ):
         raise AccessDenied()
     column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
@@ -1181,7 +1202,7 @@ def written_contexts(
 def check_not_reserved(contexts: Iterable[str]) -> None:
     """Raise `ReservedContext` if any of `contexts` is reserved
     (:func:`is_reserved_context`)."""
-    if any(is_reserved_context(c) for c in contexts):
+    if any(type(c) is not _Unnamed and is_reserved_context(c) for c in contexts):
         raise ReservedContext()
 
 

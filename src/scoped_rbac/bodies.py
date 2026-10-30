@@ -116,6 +116,10 @@ def _same(a: Any, b: Any) -> bool:
 # Arrays of values
 
 
+#: A JSON body's values that are not arrays, told without the (slower)
+#: ``Sequence`` check: a body's contexts may be many of them.
+_JSON_SCALARS = frozenset({str, dict, int, float, bool, type(None)})
+
 #: The sequences that are one value, not an array of values.
 _SCALAR_SEQUENCES = (str, bytes, bytearray, memoryview, UserString)
 
@@ -137,7 +141,7 @@ def is_array(value) -> bool:
     kind = type(value)
     if kind is list or kind is tuple:
         return True
-    if kind is str or kind is dict:
+    if kind in _JSON_SCALARS:
         return False
     if not issubclass(kind, Sequence) or issubclass(kind, _SCALAR_SEQUENCES):
         return False
