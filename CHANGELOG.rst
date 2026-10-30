@@ -120,9 +120,10 @@ Unreleased
   refuses such a body first, a 400 ``parse_error``) was a 500 from every write
   endpoint of both front ends, for any user, the anonymous one included: the
   contexts were read recursively. They are now read iteratively, each once
-  (``access._flattened``), so such a body is answered as any other (401 or 403,
-  or 400 for a reserved context nested in it), and the cost is linear in the
-  body (it was the depth times the number of contexts). Contexts nested in a
+  (``access._flattened``), so such a body is answered as any other (a 400: a
+  reserved context nested in it is refused, and an array in a list
+  ``rbac_context`` names no context), and the cost is linear in the body (it
+  was the depth times the number of contexts). Contexts nested in a
   cycle or that raise when read (only a ``contexts_from`` or a parser of your own
   makes them; logged at ERROR), or nested deeper than 100 000 (deeper than
   ``json.loads`` reads before Python 3.14, whose reads about 116 000; logged at
