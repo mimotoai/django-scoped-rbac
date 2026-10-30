@@ -26,69 +26,16 @@ from scoped_rbac.policy import Permission
 from .deadline import deadline
 from .helpers import EXAMPLE, grant
 from .models import ExampleAccessControlledModel
-
-
-class Contexts(Sequence):
-    """A read-only sequence that is neither a ``list`` nor a ``tuple``."""
-
-    def __init__(self, items):
-        self._items = list(items)
-
-    def __getitem__(self, index):
-        return self._items[index]
-
-    def __len__(self):
-        return len(self._items)
-
-
-class Chars(Sequence):
-    """A string-like sequence: each item is a one-item Chars equal to its own
-    first item (as each character of a ``str`` is a ``str``)."""
-
-    def __init__(self, text):
-        self.text = text
-
-    def __getitem__(self, index):
-        return Chars(self.text[index])
-
-    def __len__(self):
-        return len(self.text)
-
-    def __eq__(self, other):
-        return isinstance(other, Chars) and other.text == self.text
-
-    def __hash__(self):
-        return hash(self.text)
-
-
-class Unindexable(Sequence):
-    """A sequence of your own that cannot be indexed."""
-
-    def __getitem__(self, index):
-        raise RuntimeError("not by index")
-
-    def __len__(self):
-        return 1
-
-    def __iter__(self):
-        return iter(["A"])
-
-
-def raw(contexts):
-    """`contexts` as given: a context that is not a string is read as naming
-    no context (access.context_name); this is the value it stands for."""
-    return [
-        context.value if isinstance(context, access._Unnamed) else context
-        for context in contexts
-    ]
-
-
-def nest(value, depth):
-    """`value` in `depth` nested lists."""
-    for _ in range(depth):
-        value = [value]
-    return value
-
+from .sequences import (
+    Chars,
+    Contexts,
+    Endless,
+    Text,
+    Unindexable,
+    Unreadable,
+    nest,
+    raw,
+)
 
 STRING_LIKE = [
     pytest.param(enum.StrEnum("Names", ["A"]).A, id="StrEnum"),
@@ -287,29 +234,6 @@ def test_contexts_nested_in_a_cycle_are_refused(caplog):
         assert "cycle" in record.getMessage()
 
 
-class Endless(Sequence):
-    """A sequence of your own whose one item is a new Endless on each read:
-    nested without end, though no array holds itself."""
-
-    def __getitem__(self, index):
-        if index == 0:
-            return Endless()
-        raise IndexError(index)
-
-    def __len__(self):
-        return 1
-
-
-class Unreadable(Sequence):
-    """A sequence of your own that raises when read."""
-
-    def __getitem__(self, index):
-        raise RuntimeError("cannot be read")
-
-    def __len__(self):
-        return 2
-
-
 @pytest.mark.parametrize(
     "contexts, level, message",
     [
@@ -433,31 +357,6 @@ RESERVED_LIKE = [
     pytest.param(lazystr("*"), id="lazy-any-context"),
     pytest.param(gettext_lazy("__x"), id="lazy-prefixed"),
 ]
-
-
-class Text(Sequence):
-    """A string-like value of your own that hashes and compares as its str
-    (so it would find a policy's context of that name)."""
-
-    def __init__(self, text):
-        self.text = text
-
-    def __getitem__(self, index):
-        return Text(self.text[index])
-
-    def __len__(self):
-        return len(self.text)
-
-    def __eq__(self, other):
-        if isinstance(other, str | Text):
-            return str(other) == self.text
-        return NotImplemented
-
-    def __hash__(self):
-        return hash(self.text)
-
-    def __str__(self):
-        return self.text
 
 
 @pytest.mark.parametrize("context", RESERVED_LIKE)

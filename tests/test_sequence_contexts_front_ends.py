@@ -24,7 +24,7 @@ from . import urls as test_urls
 from .deadline import deadline
 from .helpers import EXAMPLE, grant
 from .models import ExampleAccessControlledModel
-from .test_sequence_contexts import Contexts, Text
+from .sequences import Contexts, Endless, Text, Unreadable
 from .worked_example import (
     SCHEMA,
     ExampleIn,
@@ -350,8 +350,6 @@ def test_a_bytes_context_is_granted_nowhere(user, hook, front_end):
 def test_contexts_that_cannot_be_read_to_the_end_are_refused(
     user, hook, front_end, named
 ):
-    from .test_sequence_contexts import Endless, Unreadable
-
     grant(user, {"http.POST": [EXAMPLE]}, "A")
     made = {"endless": Endless, "unreadable": Unreadable}[named]
     hook(lambda body: ["B", made()])
