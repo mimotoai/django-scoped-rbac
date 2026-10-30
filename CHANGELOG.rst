@@ -19,8 +19,10 @@ Unreleased
   string is one context: a ``str``, ``bytes``, ``bytearray``, ``memoryview`` or
   ``collections.UserString`` (subclasses included), or a string-like sequence of
   your own (one whose first item is of its own type, one long and equal to its
-  own first item), or a lazy string (a ``django.utils.functional.Promise``,
-  not evaluated). A value that cannot be iterated (a number) is one context. A read-only sequence of two contexts was read as one context
+  own first item), or a lazy value (a ``django.utils.functional.Promise`` or
+  ``LazyObject``, such as a ``SimpleLazyObject``, even one standing for a
+  list), which is never evaluated: an array is told by its type. A value that
+  cannot be iterated (a number) is one context. A read-only sequence of two contexts was read as one context
   (the sequence itself), a 403 where a list was allowed; ``as_contexts`` read
   ``bytes``, a ``UserString`` or a lazy string as its characters, and raised
   ``TypeError`` for a number.

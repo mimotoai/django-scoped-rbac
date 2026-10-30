@@ -688,3 +688,58 @@ def test_requests_log_a_type_once_on_both_front_ends(
 
     assert statuses == {"detail": {404}, "write": {403}, "list": {200}}[request_kind]
     assert len(_logged(caplog)) == 1
+
+
+# A SimpleLazyObject is one context, never evaluated (not even to tell whether
+# it is an array), that names no context.
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
+@pytest.mark.parametrize("value", ["A", ["A"]], ids=["of-A", "of-a-list-of-A"])
+@pytest.mark.parametrize("given", ["bare", "in-a-list"])
+def test_a_simple_lazy_object_returned_is_never_evaluated(
+    user, hook, front_end, everywhere, value, given
+):
+    granted(user, {"http.POST": [EXAMPLE]}, everywhere)
+    calls = []
+
+    def read():
+        calls.append(value)
+        return value
+
+    def contexts_from(body):
+        context = SimpleLazyObject(read)
+        return context if given == "bare" else [context]
+
+    hook(contexts_from)
+
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
+
+    assert response.status_code == (201 if everywhere else 403), response.content
+    assert calls == []
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("everywhere", [False, True], ids=["in-A", "everywhere"])
+@pytest.mark.parametrize("value", ["A", ["A"]], ids=["of-A", "of-a-list-of-A"])
+def test_an_objects_simple_lazy_object_is_never_evaluated(
+    user, objects_hook, front_end, everywhere, value
+):
+    granted(user, {"http.GET": [EXAMPLE, f"{EXAMPLE}/list"]}, everywhere)
+    obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+    calls = []
+
+    def read():
+        calls.append(value)
+        return value
+
+    objects_hook(lambda o: [SimpleLazyObject(read)])
+
+    detail = send(user, "GET", f"{OBJECTS_URL[front_end]}{obj.pk}/")
+    listed = send(user, "GET", OBJECTS_URL[front_end])
+
+    assert detail.status_code == (200 if everywhere else 404), detail.content
+    names = [item["content"]["name"] for item in listed.json()["content"]]
+    assert names == (["x"] if everywhere else [])
+    assert calls == []

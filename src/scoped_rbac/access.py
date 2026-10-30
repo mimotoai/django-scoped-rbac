@@ -14,7 +14,7 @@ from typing import Any
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models, transaction
 from django.db.models import Q, QuerySet
-from django.utils.functional import Promise
+from django.utils.functional import LazyObject, Promise
 
 from . import bodies, policy
 from .conf import (
@@ -481,16 +481,21 @@ def as_contexts(value):
     written); an array (:func:`scoped_rbac.bodies.is_array`) or any other
     iterable (a set, a generator, a ``QuerySet``, an iterable of your own) is
     a list of its items; a string is one context, not its characters: a
-    sequence that is not an array (a ``str``, ``bytes``, ``UserString``, ...)
-    or a lazy value (a ``django.utils.functional.Promise``, e.g.
-    ``gettext_lazy``, which is not evaluated); so is any value that cannot
-    be iterated (a number, an object). A context that is not a ``str`` then
-    names no context (:func:`context_name`)."""
+    sequence that is not an array (a ``str``, ``bytes``, ``UserString``,
+    ...); so is a lazy value, never evaluated (a
+    ``django.utils.functional.Promise``, e.g. ``gettext_lazy``, or a
+    ``LazyObject``, e.g. a ``SimpleLazyObject``, even one standing for a
+    list), and any value that cannot be iterated (a number, an object). It is
+    told by `value`'s type. A context that is not a ``str`` then names no
+    context (:func:`context_name`)."""
     if value is None:
         return None
+    kind = type(value)
+    if issubclass(kind, Promise | LazyObject):
+        return [value]
     if bodies.is_array(value):
         return list(value)
-    if isinstance(value, Sequence | Promise):
+    if issubclass(kind, Sequence):
         return [value]
     try:
         items = iter(value)

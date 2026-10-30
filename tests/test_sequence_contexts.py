@@ -841,3 +841,69 @@ def test_another_type_is_logged_once_more(caplog):
             access.context_name(context)
 
     assert [r.args[-1] for r in _warnings(caplog)] == ["UserString", "int", "bytes"]
+
+
+# A lazy value (a Promise, a SimpleLazyObject) is one context, never evaluated:
+# not to name it, nor to tell whether it is an array.
+
+LAZY_KINDS = [
+    pytest.param(lambda read: lazy(read, str)(), "__SOME_CONTEXT__", id="lazy-str"),
+    pytest.param(lambda read: lazy(read, list)(), ["A"], id="lazy-list"),
+    pytest.param(SimpleLazyObject, "__SOME_CONTEXT__", id="SimpleLazyObject-str"),
+    pytest.param(SimpleLazyObject, ["A"], id="SimpleLazyObject-list"),
+]
+
+
+class _Saved:
+    """A saved object whose contexts a test sets."""
+
+    def __init__(self, context):
+        self.rbac_context = context
+        self.rbac_contexts = [context]
+
+
+LAZY_READS = {
+    "is_array": lambda request, c: is_array(c),
+    "as_contexts": lambda request, c: access.as_contexts(c),
+    "as_contexts-in-a-list": lambda request, c: access.as_contexts([c]),
+    "_flattened": lambda request, c: list(access._flattened([c, [c]])),
+    "usable_contexts": lambda request, c: access.usable_contexts(c),
+    "usable_contexts-in-a-list": lambda request, c: access.usable_contexts([c]),
+    "written_contexts": lambda request, c: access.written_contexts(_Saved(c)),
+    "may_request": lambda request, c: access.may_request(request, POST, [c]),
+    "may_act_on": lambda request, c: access.may_act_on(
+        request,
+        Permission("http.GET", EXAMPLE),
+        ExampleAccessControlledModel(name="x", rbac_context="A"),
+        [c],
+    ),
+}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("read", LAZY_READS)
+@pytest.mark.parametrize("wrap, value", LAZY_KINDS)
+def test_a_lazy_value_is_never_evaluated(user, wrap, value, read):
+    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    calls = []
+
+    LAZY_READS[read](_request(user), wrap(_counted(calls, value)))
+
+    assert calls == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("wrap, value", LAZY_KINDS)
+def test_a_lazy_value_is_one_context_that_names_no_context(user, wrap, value):
+    # Even one standing for a list: not read as an array.
+    grant(user, {"http.POST": [EXAMPLE], "http.GET": [EXAMPLE]}, "A")
+    context = wrap(lambda: value)
+    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
+
+    assert not is_array(context)
+    (given,) = access.as_contexts(context)
+    assert given is context
+    assert not access.may_request(_request(user), POST, [context])
+    assert not access.may_act_on(
+        _request(user), Permission("http.GET", EXAMPLE), obj, context
+    )

@@ -129,14 +129,17 @@ def is_array(value) -> bool:
     (subclasses included, e.g. a ``StrEnum`` member or a ``SafeString``), or
     any other string-like sequence, one whose first item is of its own type,
     one long and equal to its own first item (as each character of a ``str``
-    is a ``str``). An empty sequence of your own is an (empty) array.
+    is a ``str``). An empty sequence of your own is an (empty) array. It is
+    told by `value`'s type: an object only passing as a sequence (a
+    ``SimpleLazyObject``, whose ``__class__`` would evaluate it) is one
+    value, not evaluated.
     """
     kind = type(value)
     if kind is list or kind is tuple:
         return True
     if kind is str or kind is dict:
         return False
-    if not isinstance(value, Sequence) or isinstance(value, _SCALAR_SEQUENCES):
+    if not issubclass(kind, Sequence) or issubclass(kind, _SCALAR_SEQUENCES):
         return False
     return not _is_string_like(value)
 
