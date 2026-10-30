@@ -1,0 +1,248 @@
+"""
+#55 on both front ends: a ``contexts_from`` may name contexts in any sequence
+(a string-like value being one context); a body whose contexts are nested
+deeply is answered as any other (401, or 400 for a reserved context), not a
+500; contexts in a cycle are refused; DRF and ninja answer alike.
+"""
+
+import json
+from collections import UserString
+
+import pytest
+from django.test import Client
+from django.urls import include, path
+from ninja import NinjaAPI, Schema
+from scrudful.ninja import ScrudfulRouter
+
+import scoped_rbac.urls
+from scoped_rbac import access
+from scoped_rbac.ninja import crud_router, detail_iri, install_error_handlers
+from scoped_rbac.serializers import DetailIRIField
+
+from . import urls as test_urls
+from .deadline import deadline
+from .helpers import EXAMPLE, grant
+from .models import ExampleAccessControlledModel
+from .test_sequence_contexts import Contexts, nest
+from .worked_example import (
+    SCHEMA,
+    ExampleIn,
+    WorkedExampleSerializer,
+    WorkedExampleViewSet,
+    example_etag,
+    example_modified,
+)
+
+pytestmark = [pytest.mark.urls(__name__), pytest.mark.django_db]
+
+FRONT_ENDS = ["drf", "ninja"]
+
+# A resource served by both front ends whose contexts_from a test sets.
+
+HOOK = {"contexts_from": access.body_contexts}
+
+
+def hooked_contexts_from(body):
+    return HOOK["contexts_from"](body)
+
+
+class HookedSerializer(WorkedExampleSerializer):
+    url = DetailIRIField("seqexample-detail")
+    contexts_from = staticmethod(hooked_contexts_from)
+
+
+class HookedViewSet(WorkedExampleViewSet):
+    serializer_class = HookedSerializer
+
+
+drf_router = scoped_rbac.urls.OpenRouter()
+drf_router.register(r"examples", HookedViewSet, basename="seqexample")
+
+
+class HookedOut(Schema):
+    url: str
+    rbac_context: str
+    name: str
+
+    @staticmethod
+    def resolve_url(obj, context):
+        return detail_iri(context["request"], "seq-example-detail", obj.pk)
+
+
+api = NinjaAPI(
+    urls_namespace="test-sequence-contexts",
+    default_router=ScrudfulRouter(),
+    docs_url=None,
+)
+api.add_router(
+    "examples/",
+    crud_router(
+        model=ExampleAccessControlledModel,
+        iri=EXAMPLE,
+        schema_in=ExampleIn,
+        schema_out=HookedOut,
+        contexts_from=hooked_contexts_from,
+        queryset=ExampleAccessControlledModel.objects.order_by("pk"),
+        url_name="seq-example-detail",
+        etag_func=example_etag,
+        last_modified_func=example_modified,
+        schema=SCHEMA,
+    ),
+)
+install_error_handlers(api)
+
+urlpatterns = [
+    *test_urls.urlpatterns,
+    path("seq/drf/", include(drf_router.urls)),
+    path("seq/ninja/", api.urls),
+]
+
+HOOKED = {"drf": "/seq/drf/examples/", "ninja": "/seq/ninja/examples/"}
+
+
+@pytest.fixture
+def hook(monkeypatch):
+    def set_hook(contexts_from):
+        monkeypatch.setitem(HOOK, "contexts_from", contexts_from)
+
+    return set_hook
+
+
+def send(user, method, url, body=None, **headers):
+    client = Client()
+    if user is not None:
+        client.force_login(user)
+    kwargs = {"headers": headers}
+    if body is not None:
+        kwargs["data"] = json.dumps(body)
+        kwargs["content_type"] = "application/json"
+    return client.generic(method, url, **kwargs)
+
+
+def stored_examples():
+    return sorted(
+        (e.rbac_context, e.name) for e in ExampleAccessControlledModel.objects.all()
+    )
+
+
+# Contexts in any sequence.
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_contexts_from_may_name_contexts_in_any_sequence(user, hook, front_end):
+    # Any one of the contexts named suffices: "A".
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    hook(lambda body: Contexts(["B", Contexts(["A"])]))
+
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
+
+    assert response.status_code == 201, response.content
+    assert stored_examples() == [("A", "x")]
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "named, status", [(UserString("A"), 201), (UserString("AB"), 403)]
+)
+def test_a_string_like_context_returned_is_one_context(
+    user, hook, front_end, named, status
+):
+    # "AB" is one context (not "A" and "B"): not granted.
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    hook(lambda body: named)
+
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
+
+    assert response.status_code == status, response.content
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "granted, status", [(("A",), 403), (("A", "B"), 400)], ids=["A", "A-and-B"]
+)
+def test_a_repeated_rbac_context_needs_each_of_its_values(
+    user, front_end, granted, status
+):
+    # With both, the check passes; the list is then not a valid column (400).
+    grant(user, {"http.POST": [EXAMPLE]}, *granted)
+
+    response = send(
+        user, "POST", HOOKED[front_end], {"rbac_context": ["A", "B"], "name": "x"}
+    )
+
+    assert response.status_code == status, response.content
+    assert stored_examples() == []
+
+
+def test_both_front_ends_give_a_list_body_to_contexts_from(user, hook):
+    # A PUT's list body reaches contexts_from as the list (ninja's rbac_load
+    # reads it through _contexts_content), on both front ends alike.
+    grant(user, {m: [EXAMPLE] for m in ("http.GET", "http.PUT")}, "A")
+    seen = {}
+    each = access.contexts_of_each(access.body_contexts)
+    obj = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    statuses = {}
+    for front_end in FRONT_ENDS:
+        hook(
+            lambda body, f=front_end: seen.setdefault(f, []).append(body) or each(body)
+        )
+        response = send(
+            user,
+            "PUT",
+            f"{HOOKED[front_end]}{obj.pk}/",
+            [{"rbac_context": "A", "name": "x"}],
+            **{"If-Match": "*"},
+        )
+        statuses[front_end] = response.status_code
+
+    assert statuses == {"drf": 400, "ninja": 400}
+    for front_end in FRONT_ENDS:
+        assert seen[front_end]
+        assert all(
+            body == [{"rbac_context": "A", "name": "x"}] for body in seen[front_end]
+        )
+
+
+# Contexts in a cycle are refused; contexts nested deeply are answered.
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_contexts_in_a_cycle_are_refused(user, hook, front_end):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+
+    def cyclic(body):
+        contexts = ["A"]
+        contexts.append(contexts)
+        return contexts
+
+    hook(cyclic)
+
+    with deadline(5):
+        response = send(
+            user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"}
+        )
+
+    assert response.status_code == 403, response.content
+    assert stored_examples() == []
+
+
+DEPTH = 3000
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "context, status, code",
+    [("A", 401, "not_authenticated"), ("__x", 400, "reserved_rbac_context")],
+)
+def test_a_deeply_nested_rbac_context_is_answered(front_end, context, status, code):
+    with deadline(10):
+        response = send(
+            None,
+            "POST",
+            HOOKED[front_end],
+            {"rbac_context": nest(context, DEPTH), "name": "x"},
+        )
+
+    assert response.status_code == status, response.content
+    assert response.json()["code"] == code
+    assert stored_examples() == []
