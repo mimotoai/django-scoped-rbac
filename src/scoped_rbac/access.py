@@ -790,15 +790,25 @@ def authorize_request(
     the object written there: `resource` with that value as its
     ``rbac_context``, which its conditions read (a negated one, ``rbac_context
     != 'x'``, is true of the list ``["x"]``, not of ``"x"``; a positive one,
-    ``rbac_context == 'x'``, of ``"x"``, not of ``["x"]``). Each of
-    `contexts` that is a value of the list is read so too; one a
-    ``contexts_from`` names from elsewhere is checked with `resource` as it
-    is. When `contexts` are the list's own values (the default), every value
-    allowing the request, one does. Each distinct value is checked once, and
-    `resource` is copied only for a value whose check evaluates a condition.
+    ``rbac_context == 'x'``, of ``"x"``, not of ``["x"]``). A ``str`` value
+    is read as the exact ``str`` of its characters; a number, bool or
+    ``null`` names no context (only ``"*"`` reaches it); an array or object
+    in the list is refused (`InvalidContext`, 400, naming the field) before
+    any grant, as a context is a string. Each of `contexts` that is a
+    ``str`` value of the list is read with that value too; any other (one a
+    ``contexts_from`` names from elsewhere, or one that is not a ``str``) is
+    checked with `resource` as it is. When every one of `contexts` is a
+    ``str`` value of the list (as by default), every value allowing the
+    request, one does. Each distinct value is checked once: a ``str`` by its
+    characters, a number, bool or ``null`` by its type and value (a float by
+    its exact bits), any other value (from Python code of your own) each
+    time; and `resource` is copied only for a value whose check evaluates a
+    condition.
 
     `contexts` that are `written` (the default: the contexts a body writes, or
-    any a caller names) are refused first if one is reserved (``__``-prefixed,
+    any a caller names), and then the body's ``rbac_context`` (a ``str``, or
+    each value of a list, whatever ``contexts_from`` names), are refused first
+    if one is reserved (``__``-prefixed,
     ``__SOME_CONTEXT__`` included, under which every grant is also held, or
     ``"*"``), whatever the user's grants and whatever `resource` is
     (`ReservedContext`, 400), as the post-save check refuses an object saved

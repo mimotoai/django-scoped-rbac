@@ -81,12 +81,35 @@ Unreleased
     with that value as its ``rbac_context`` (it was checked against the whole
     list), in the check of every value as in the check that one of the
     contexts allows the request: ``rbac_context == 'A'`` allows ``["A"]``,
-    ``rbac_context != 'secret'`` refuses ``["public", "secret"]``. A context
-    a ``contexts_from`` names from elsewhere is checked with the body as it
-    is. Each distinct value is checked once, and the body is copied only for
-    a value whose check evaluates a condition (linear time without
-    conditions). ``{"rbac_context": ["secret"]}`` is now a 403 on both front
-    ends, where the check passed and the field then refused the list (400).
+    ``rbac_context != 'secret'`` refuses ``["public", "secret"]``. A ``str``
+    value is read as the exact ``str`` of its characters. A context a
+    ``contexts_from`` names from elsewhere, or one that is not a ``str``, is
+    checked with the body as it is. Each distinct value is checked once (a
+    ``str`` by its characters; a number, bool or ``null`` by its type and
+    value, a float by its exact bits so that ``-0.0`` is not ``0.0``; any
+    other value each time), and the body is copied only for a value whose
+    check evaluates a condition (linear time without conditions).
+    ``{"rbac_context": ["secret"]}`` is now a 403 on both front ends, where
+    the check passed and the field then refused the list (400).
+
+    **A condition reading** ``rbac_context`` **as a list no longer sees it.**
+    It now reads one value at a time: ``size(rbac_context) <= 2`` or ``'A' in
+    rbac_context`` reads a string, not the list, so a cap on the size of a
+    bulk write written that way no longer holds. Cap it elsewhere (e.g. the
+    serializer or schema).
+  - Both front ends: a list ``rbac_context`` holding an array or object (a
+    nested value: ``[["A"]]``, ``[{"a": 1}]``, ``["A", ["B"]]``) is refused,
+    a 400 validation problem naming ``rbac_context`` (``invalid``, "A context
+    is a string, not an array or object."), before any grant
+    (``access.InvalidContext``): a context is a string. Such values were
+    flattened and each checked, at a cost quadratic in the body with a
+    conditional grant. A number, bool or ``null`` in the list still names no
+    context.
+  - Both front ends: when written, a reserved ``rbac_context`` (a ``str``,
+    or a value of a list) is refused (400 ``reserved_rbac_context``)
+    whatever a ``contexts_from`` of your own names. One that left the column
+    out let ``["__SOME_CONTEXT__"]`` through the request-level check (as on
+    master), where every grant is also held.
 
   An operation without ``Form`` parameters that reads ``request.POST`` itself
   must read every value with ``getlist``, or use ``save_checked``

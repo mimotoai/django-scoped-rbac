@@ -376,9 +376,17 @@ A PUT or POST is checked twice, on both front ends:
    the contexts allows the request (so ``rbac_context != 'secret'`` refuses
    ``["public", "secret"]``, and ``rbac_context in ['A', 'B']`` allows ``["A",
    "B"]``); a context a ``contexts_from`` names from elsewhere is checked with
-   the body as it is. A body's ``rbac_contexts`` is not among them. A body naming a reserved context
-   (``__``-prefixed, ``__SOME_CONTEXT__`` included, or ``"*"``) is refused first, a
-   400 ``reserved_rbac_context``, whatever the user's grants. A PATCH is checked in
+   the body as it is. Each value of the list is a string: an array or object in
+   it (``[["A"]]``, ``[{"a": 1}]``) names no context and is refused first, a 400
+   validation problem naming ``rbac_context`` (``invalid``), whatever the user's
+   grants; a number, bool or ``null`` in it names no context (only ``"*"``
+   reaches it). A condition reads one value at a time, never the list: a cap on
+   the size of a bulk write (``size(rbac_context) <= 2``) does not hold in a
+   condition. A body's ``rbac_contexts`` is not among them. A body naming a
+   reserved context (``__``-prefixed, ``__SOME_CONTEXT__`` included, or ``"*"``)
+   is refused first, a 400 ``reserved_rbac_context``, whatever the user's grants:
+   among its contexts, or as its ``rbac_context`` (a string, or a value of a
+   list), whatever a ``contexts_from`` names. A PATCH is checked in
    the contexts it writes too (only if it writes one: without it the object keeps
    its own), by ``rbac_load`` after the object check, as DRF's post-save check
    does. ``rbac_load`` takes ``post_save_checked``, and its ``item_check`` reads it
