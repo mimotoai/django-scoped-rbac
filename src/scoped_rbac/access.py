@@ -630,14 +630,19 @@ def _may_request_in(
     """:func:`may_request` in `names`, contexts already read
     (:func:`_flattened`). Every name of no context (`_Unnamed`) is decided
     alike (only a grant in every context reaches it): the first is
-    evaluated, the others skipped."""
+    evaluated, the others skipped; each ``str`` name is evaluated once."""
     effective_policy = policy_for(request)
     unnamed_read = False
+    read = set()
     for context in names:
         if type(context) is _Unnamed:
             if unnamed_read:
                 continue
             unnamed_read = True
+        elif context in read:
+            continue
+        else:
+            read.add(context)
         if allow_undetermined:
             decision = effective_policy.evaluate(permission, context, resource)
             if decision is not policy.Decision.DENIED:
@@ -805,16 +810,22 @@ def authorize_request(
     time; and `resource` is copied only for a value whose check evaluates a
     condition.
 
-    `contexts` that are `written` (the default: the contexts a body writes, or
-    any a caller names), and then the body's ``rbac_context`` (a ``str``, or
-    each value of a list, whatever ``contexts_from`` names), are refused first
-    if one is reserved (``__``-prefixed,
-    ``__SOME_CONTEXT__`` included, under which every grant is also held, or
-    ``"*"``), whatever the user's grants and whatever `resource` is
-    (`ReservedContext`, 400), as the post-save check refuses an object saved
-    in one. Only the library's own ``SOME_CONTEXT``, standing for "any
-    context" where nothing is written (a list, a GET, a PATCH or PUT writing
-    no context: ``written=False``), is not.
+    Before any grant is evaluated, in this order (each a 400):
+
+    1. `contexts` that are `written` (the default: the contexts a body
+       writes, or any a caller names) are refused if one is reserved
+       (``__``-prefixed, ``__SOME_CONTEXT__`` included, under which every
+       grant is also held, or ``"*"``: `ReservedContext`), whatever the
+       user's grants, as the post-save check refuses an object saved in one.
+       Only the library's own ``SOME_CONTEXT``, standing for "any context"
+       where nothing is written (a list, a GET, a PATCH or PUT writing no
+       context: ``written=False``), is not;
+    2. a list ``rbac_context`` in `resource` holding an array or object
+       (`InvalidContext`);
+    3. a reserved ``rbac_context`` in `resource` (a ``str``, or a value of a
+       list: `ReservedContext`), whatever ``contexts_from`` names (``None``
+       included, ``written=False``): a body's column is what a write writes.
+       Only a write has a body as `resource` here (a read's is ``None``).
 
     Every call evaluates the check (a write's hooks may make it two or three
     times, each seeing the body as it is then). The contexts are read
@@ -824,17 +835,23 @@ def authorize_request(
     if written:
         check_not_reserved(names)
     column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
+    # The body's column is what a write writes, whatever contexts_from names
+    # (None included: written=False, the body as the resource); a read has no
+    # body here (its resource is None).
     if not bodies.is_array(column):
-        if written and is_reserved_context(column):
+        if is_reserved_context(column):
             raise ReservedContext()
         if not _may_request_in(
             request, permission, names, resource, allow_undetermined=list_request
         ):
             raise AccessDenied()
         return
-    if any(bodies.is_array(value) or isinstance(value, Mapping) for value in column):
+    # By type: isinstance would read a lazy object's __class__, evaluating it.
+    if any(
+        bodies.is_array(value) or issubclass(type(value), Mapping) for value in column
+    ):
         raise InvalidContext()
-    if written and any(is_reserved_context(value) for value in column):
+    if any(is_reserved_context(value) for value in column):
         raise ReservedContext()
     value_resources = _check_each_value(request, permission, column, resource)
     if names and all(type(name) is str and name in value_resources for name in names):
@@ -845,6 +862,7 @@ def authorize_request(
         return resource
 
     unnamed_read = False
+    read = set()
     for name in names:
         if type(name) is _Unnamed:
             if unnamed_read:
@@ -852,6 +870,9 @@ def authorize_request(
             unnamed_read = True
             name_resource = whole
         else:
+            if name in read:
+                continue
+            read.add(name)
             name_resource = value_resources.get(name, whole)
         if _decided(
             effective_policy,

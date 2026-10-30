@@ -145,11 +145,11 @@ _ACCESS_ERROR_STATUSES = {
 
 def from_access_error(exc: access.AccessError) -> tuple[int, dict]:
     """The status and problem details of an :class:`~scoped_rbac.access.AccessError`:
-    a validation problem naming its field for one that has one
-    (:class:`~scoped_rbac.access.InvalidContext`)."""
-    field = getattr(exc, "field", None)
-    if field is not None:
-        return 400, validation_problem({field: [(exc.code, exc.message)]})
+    for :class:`~scoped_rbac.access.InvalidContext`, a validation problem naming
+    its field (by class: an error of your own with a ``field`` answers as its
+    class does)."""
+    if isinstance(exc, access.InvalidContext):
+        return 400, validation_problem({exc.field: [(exc.code, exc.message)]})
     status = 403
     for cls in type(exc).__mro__:
         if cls in _ACCESS_ERROR_STATUSES:

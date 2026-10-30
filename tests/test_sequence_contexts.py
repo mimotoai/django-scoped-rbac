@@ -915,7 +915,17 @@ class _Saved:
         self.rbac_contexts = [context]
 
 
+def _authorize_lazy_in_column(request, context):
+    try:
+        access.authorize_request(
+            request, POST, ["A"], {"rbac_context": ["A", context]}, list_request=False
+        )
+    except access.AccessError:
+        pass
+
+
 LAZY_READS = {
+    "authorize_request-column": _authorize_lazy_in_column,
     "context_name": lambda request, c: access.context_name(c),
     "is_reserved_context": lambda request, c: access.is_reserved_context(c),
     "is_array": lambda request, c: is_array(c),
@@ -1493,5 +1503,70 @@ def test_a_reserved_column_is_refused_whatever_contexts_from_names(user, column)
 
     with pytest.raises(access.ReservedContext):
         _authorize_column(user, column, contexts=["Z"])
-    # A check of contexts not written (e.g. a list) refuses none.
-    _authorize_column(user, column, contexts=["Z"], written=False)
+    # A write whose contexts_from says it writes none (written=False, the body
+    # as the resource) is refused too: the body's column is what it writes.
+    with pytest.raises(access.ReservedContext):
+        _authorize_column(user, column, contexts=[""], written=False)
+
+
+@pytest.mark.django_db
+def test_a_lazy_value_in_the_column_that_raises_is_not_evaluated(user):
+    # (Evaluated, it would raise: a 500.)
+    def raising():
+        raise RuntimeError("the lazy function is called")
+
+    grant(user, {"http.POST": [EXAMPLE]}, "*")
+    resource = {"rbac_context": ["A", SimpleLazyObject(raising)]}
+
+    access.authorize_request(_request(user), POST, ["A"], resource, list_request=False)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "column",
+    [
+        pytest.param("__SOME_CONTEXT__", id="some-context"),
+        pytest.param(["__x"], id="list-of-prefixed"),
+    ],
+)
+def test_a_reserved_column_of_a_write_writing_no_context_is_refused(user, column):
+    # A contexts_from returning None: the POST is checked in "" with the body
+    # (access.request_contexts), and the body's reserved column refused.
+    grant(user, {"http.POST": [EXAMPLE]}, "", "*")
+    body = {"name": "x", "rbac_context": column}
+    contexts, resource, written = access.request_contexts(
+        "POST", body, None, put_keeps_context=False
+    )
+
+    assert not written
+    with pytest.raises(access.ReservedContext):
+        access.authorize_request(
+            _request(user),
+            POST,
+            contexts,
+            resource,
+            list_request=False,
+            written=written,
+        )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "column", [pytest.param("B", id="column-B"), pytest.param(["B"], id="list-of-B")]
+)
+def test_a_context_named_again_and_again_is_checked_once(user, column):
+    # A contexts_from naming "A" again and again, and a condition reading 5000
+    # projects (CEL's comprehension budget is 10 000): evaluated once per
+    # name, it would cost about 12 s of CPU; once per distinct name, a few ms.
+    grant(
+        user,
+        {"http.POST": {EXAMPLE: {"condition": "projects.exists(p, p == 'zzz')"}}},
+        "A",
+    )
+    grant(user, {"http.POST": [EXAMPLE]}, "B")
+    resource = {"rbac_context": column, "projects": ["A"] * 5000}
+
+    with deadline(4, cpu=True), pytest.raises(access.AccessDenied):
+        access.authorize_request(
+            _request(user), POST, ["A"] * 20_000, resource, list_request=False
+        )

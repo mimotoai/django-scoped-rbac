@@ -1095,3 +1095,40 @@ def test_a_reserved_rbac_context_left_out_by_contexts_from_is_refused(
     assert response.status_code == 400, response.content
     assert response.json()["code"] == "reserved_rbac_context"
     assert stored_examples() == []
+
+
+# An AccessError subclass of your own with a field attribute answers as its
+# class does: only InvalidContext is a validation problem.
+
+
+class FieldDenied(access.AccessDenied):
+    field = "owner"
+
+
+class FieldNotFound(access.ObjectNotFound):
+    field = "owner"
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "error, status, code",
+    [
+        pytest.param(FieldDenied, 403, "permission_denied", id="denied"),
+        pytest.param(FieldNotFound, 404, "not_found", id="not-found"),
+    ],
+)
+def test_an_access_error_with_a_field_answers_as_its_class(
+    user, hook, front_end, error, status, code
+):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+
+    def contexts_from(body):
+        raise error()
+
+    hook(contexts_from)
+
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
+
+    assert response.status_code == status, response.content
+    assert response.json()["code"] == code
+    assert "errors" not in response.json()

@@ -377,6 +377,14 @@ def query_only(request, q: Query[str]):
     return {"q": q}
 
 
+@router.post("/writes-no-context/", response={201: ExampleOut})
+def post_writing_no_context(request, payload: ExampleIn):
+    """A write whose contexts_from says it writes no context, checked by
+    authorize_write alone (in "", with the body)."""
+    authorize_write(request, EXAMPLE, None, request_content(request))
+    return Status(201, ExampleAccessControlledModel.objects.create(**payload.dict()))
+
+
 @router.get("/query/")
 def read_query(request, tag: str, tags: Query[list[str]] = None):
     """A query parameter (single-valued) and a list one."""
@@ -1368,3 +1376,19 @@ def test_a_positive_condition_passes_a_json_list_it_allows(user, contexts, store
 
     assert response.status_code == (201 if stored else 403), response.content
     assert _stored_contexts() == stored
+
+
+def test_a_reserved_column_of_a_write_writing_no_context_is_refused(user):
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    client = Client()
+    client.force_login(user)
+
+    response = client.post(
+        "/ninja/writes-no-context/",
+        json.dumps({"name": "x", "rbac_context": "__SOME_CONTEXT__"}),
+        content_type="application/json",
+    )
+
+    assert response.status_code == 400, response.content
+    assert json.loads(response.content)["code"] == "reserved_rbac_context"
+    assert not ExampleAccessControlledModel.objects.exists()
