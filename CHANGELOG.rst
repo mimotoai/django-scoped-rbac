@@ -23,19 +23,33 @@ Unreleased
   (the sequence itself), a 403 where a list was allowed; ``as_contexts`` read
   ``bytes``, a ``UserString`` or a lazy string as its characters.
 
-* Every context is read in one shape before it is checked
-  (``access.context_name``), on the request side (``authorize_request``,
+* Every context is read by one name before it is checked
+  (``access.context_name``, new), on the request side (``authorize_request``,
   ``may_request``, ``check_not_reserved``), the object side (``usable_contexts``,
-  ``may_act_on``) and after the save (``written_contexts``, which now also reads
-  nested arrays): a ``str`` (subclasses included) as it is; a ``UserString`` or a
-  lazy string (``gettext_lazy``, ``lazystr``) as the ``str`` it stands for, so
-  ``UserString("__SOME_CONTEXT__")`` or ``lazystr("*")`` is refused as reserved
-  (400) and an object in one is granted by no role; any other value (``bytes``,
-  a number, ``None``, a value of your own that hashes and compares as a string)
-  names no context, so only a grant in every context (``"*"``) reaches it. Such
-  a value could find a policy's context by hashing as its name,
+  ``may_act_in``, ``may_act_on``, the per-object list filter) and after the save
+  (``written_contexts``, which now also reads nested arrays):
+
+  - a ``str``, subclasses included, as the exact ``str`` of its characters (a
+    ``(str, Enum)`` or ``StrEnum`` member as its value; a subclass hashing or
+    comparing as another name as its own characters);
+  - a ``UserString``, a lazy string (``gettext_lazy``, ``lazystr``) or an object
+    passing as a ``str`` (``SimpleLazyObject``) as the exact ``str`` it stands
+    for, so ``UserString("__SOME_CONTEXT__")`` or ``lazystr("*")`` is refused as
+    reserved (400) and an object in one is granted by no role;
+  - any other value (``bytes``, a number, ``None``, a lazy number, a value of
+    your own that hashes and compares as a string) names no context, so only a
+    grant in every context (``"*"``) reaches it.
+
+  Such a value could find a policy's context by hashing as its name,
   ``"__SOME_CONTEXT__"`` (where every grant is also held) included; an
-  unhashable one (a writable ``memoryview``) was a 500.
+  unhashable one (a writable ``memoryview``) was a 500. ``usable_contexts``
+  still returns the contexts given (an ``IsAuthorized.has_context_permission``
+  of your own gets them as before); an object's contexts are still not
+  flattened (an array among them names no context).
+
+* A ``contexts_from`` returning contexts that cannot be read (a sequence of
+  your own raising when read) is refused (403, logged at ERROR with its
+  traceback), as one raising on a body shape is, rather than a 500.
 
 **Fixed:**
 
