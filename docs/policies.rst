@@ -429,9 +429,12 @@ string, which is one context: a ``str``, ``bytes``, ``bytearray``,
 member), or a string-like sequence of your own (one whose first item is of its
 own type, one long and equal to its own first item). A context that is itself an
 array stands for each of its own; contexts nested in a cycle, nested deeper than
-100 000, or that raise when read are refused (403). A ``UserString`` is checked as
-the ``str`` it holds: a reserved one is refused (400). A ``bytes`` context is not
-reserved, and no policy holds one: it is granted nowhere (403).
+100 000, or that raise when read are refused (403). Each context is read as a
+name (``access.context_name``): a ``str`` as it is, a ``UserString`` or a lazy
+string (``gettext_lazy``) as the ``str`` it stands for (a reserved one is
+refused, 400); any other value (``bytes``, a number, a value of your own, even one
+that hashes and compares as a string) names no context, so only a grant in every
+context (``"*"``) reaches it.
 
 **A** ``contexts_from`` **reads the body the view then saves, and must not change
 it.** It gets the request body itself, not a copy (DRF's ``request.data``,

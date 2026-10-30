@@ -21,26 +21,37 @@ Unreleased
   your own (one whose first item is of its own type, one long and equal to its
   own first item). A read-only sequence of two contexts was read as one context
   (the sequence itself), a 403 where a list was allowed; ``as_contexts`` read
-  ``bytes`` or a ``UserString`` as its characters. A ``UserString`` context is
-  read as the ``str`` it holds where reserved contexts are refused (it reaches
-  the same grants): ``UserString("__SOME_CONTEXT__")`` or ``UserString("*")`` is
-  a 400 ``reserved_rbac_context``, and an object in one is granted by no role.
-  A ``bytes`` context (or a number) is not reserved: no policy holds it, so it is
-  granted nowhere (403).
+  ``bytes``, a ``UserString`` or a lazy string as its characters.
+
+* Every context is read in one shape before it is checked
+  (``access.context_name``), on the request side (``authorize_request``,
+  ``may_request``, ``check_not_reserved``), the object side (``usable_contexts``,
+  ``may_act_on``) and after the save (``written_contexts``, which now also reads
+  nested arrays): a ``str`` (subclasses included) as it is; a ``UserString`` or a
+  lazy string (``gettext_lazy``, ``lazystr``) as the ``str`` it stands for, so
+  ``UserString("__SOME_CONTEXT__")`` or ``lazystr("*")`` is refused as reserved
+  (400) and an object in one is granted by no role; any other value (``bytes``,
+  a number, ``None``, a value of your own that hashes and compares as a string)
+  names no context, so only a grant in every context (``"*"``) reaches it. Such
+  a value could find a policy's context by hashing as its name,
+  ``"__SOME_CONTEXT__"`` (where every grant is also held) included; an
+  unhashable one (a writable ``memoryview``) was a 500.
 
 **Fixed:**
 
 * A body whose contexts were nested deeply (an ``rbac_context`` of about 1000 or
-  more nested arrays, which ``json.loads`` reads) was a 500 from every write
+  more nested arrays, which ``json.loads`` reads on Python 3.12 and later; 3.11's
+  refuses such a body first, a 400 ``parse_error``) was a 500 from every write
   endpoint of both front ends, for any user, the anonymous one included: the
   contexts were read recursively. They are now read iteratively, each once
   (``access._flattened``), so such a body is answered as any other (401 or 403,
   or 400 for a reserved context nested in it), and the cost is linear in the
   body (it was the depth times the number of contexts). Contexts nested in a
-  cycle (an array holding itself, from a ``contexts_from`` or a parser of your
-  own), nested deeper than 100 000 (far deeper than ``json.loads`` reads), or
-  that raise when read are refused (403, logged at ERROR), rather than read
-  without end or answered with a 500.
+  cycle or that raise when read (only a ``contexts_from`` or a parser of your own
+  makes them; logged at ERROR), or nested deeper than 100 000 (deeper than
+  ``json.loads`` reads before Python 3.14, whose reads about 116 000; logged at
+  WARNING) are refused (403), rather than read without end or answered with a
+  500.
 
 **Docs:**
 
