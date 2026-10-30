@@ -428,7 +428,10 @@ string, which is one context: a ``str``, ``bytes``, ``bytearray``,
 ``memoryview`` or ``UserString`` (subclasses included, such as a ``StrEnum``
 member), or a string-like sequence of your own (one whose first item is of its
 own type, one long and equal to its own first item). A context that is itself an
-array stands for each of its own; contexts nested in a cycle are refused (403).
+array stands for each of its own; contexts nested in a cycle, nested deeper than
+100 000, or that raise when read are refused (403). A ``UserString`` is checked as
+the ``str`` it holds: a reserved one is refused (400). A ``bytes`` context is not
+reserved, and no policy holds one: it is granted nowhere (403).
 
 **A** ``contexts_from`` **reads the body the view then saves, and must not change
 it.** It gets the request body itself, not a copy (DRF's ``request.data``,
@@ -439,14 +442,14 @@ stored after the check, which is a bug in that ``contexts_from``; read the body
 
 .. code-block:: python
 
-   from scoped_rbac import access
+   from scoped_rbac import access, bodies
 
    @access.contexts_of_each  # a list body: the union of its objects'
    def contexts_from(body):
        if "rbac_context" not in body and "rbac_contexts" not in body:
            return None  # the body writes no context
        contexts = body.get("rbac_contexts", [])
-       contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+       contexts = list(contexts) if bodies.is_array(contexts) else [contexts]
        if "rbac_context" in body:  # only if the model has this column
            contexts.insert(0, body["rbac_context"])
        return contexts

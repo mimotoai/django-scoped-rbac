@@ -21,8 +21,12 @@ Unreleased
   your own (one whose first item is of its own type, one long and equal to its
   own first item). A read-only sequence of two contexts was read as one context
   (the sequence itself), a 403 where a list was allowed; ``as_contexts`` read
-  ``bytes`` or a ``UserString`` as its characters. A condition is evaluated once
-  per distinct context a body names.
+  ``bytes`` or a ``UserString`` as its characters. A ``UserString`` context is
+  read as the ``str`` it holds where reserved contexts are refused (it reaches
+  the same grants): ``UserString("__SOME_CONTEXT__")`` or ``UserString("*")`` is
+  a 400 ``reserved_rbac_context``, and an object in one is granted by no role.
+  A ``bytes`` context (or a number) is not reserved: no policy holds it, so it is
+  granted nowhere (403).
 
 **Fixed:**
 
@@ -34,7 +38,9 @@ Unreleased
   or 400 for a reserved context nested in it), and the cost is linear in the
   body (it was the depth times the number of contexts). Contexts nested in a
   cycle (an array holding itself, from a ``contexts_from`` or a parser of your
-  own) are refused (403, logged at ERROR) rather than read without end.
+  own), nested deeper than 100 000 (far deeper than ``json.loads`` reads), or
+  that raise when read are refused (403, logged at ERROR), rather than read
+  without end or answered with a 500.
 
 **Docs:**
 
