@@ -1344,9 +1344,12 @@ class RbacBodyParser(Parser):
         while every value is authorized (the list of them, which a negated
         condition, ``name != 'x'``, passes). A list field (a ``list[str]``
         ``Form`` parameter) reads every value, each of which is authorized.
-        Query parameters and files are read as by ninja.
+        Query parameters and files are read as by ninja. The form is the one
+        already read (by the ``Form`` parameter calling this): a query
+        parameter's call reads none, so that a body read after it is read as
+        before.
         """
-        if data is request.POST:
+        if data is _read_form(request):
             repeated = [
                 name
                 for name, values in data.lists()
@@ -1370,6 +1373,16 @@ class RbacBodyParser(Parser):
             # on_exception answers this error instead.
             setattr(exc, _BODY_ERROR_ATTR, True)
             raise
+
+
+def _read_form(request):
+    """The request's form if it has been read (``request.POST`` as a
+    ``WSGIRequest`` or ``ASGIRequest`` keeps it, or a plain ``HttpRequest``'s
+    own), else ``None``: never read here, as reading it would read the body
+    a later parameter reads (a 500 for a JSON body parameter, a multipart
+    body parsed and spooled where only a query parameter is read)."""
+    attributes = vars(request)
+    return attributes.get("_post", attributes.get("POST"))
 
 
 #: The message of a form field given more than once that one value is read of.

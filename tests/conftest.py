@@ -29,6 +29,22 @@ def no_context_type_logged_yet():
 
 
 @pytest.fixture
+def multipart_parses(monkeypatch):
+    """The multipart bodies Django parses (request.POST and request.FILES)."""
+    from django.http import multipartparser
+
+    parsed = []
+    parse = multipartparser.MultiPartParser.parse
+
+    def counted(self):
+        parsed.append(self)
+        return parse(self)
+
+    monkeypatch.setattr(multipartparser.MultiPartParser, "parse", counted)
+    return parsed
+
+
+@pytest.fixture
 def user(django_user_model):
     """A user without grants; tests grant what they need."""
     return django_user_model.objects.create(username="context-a-admin")

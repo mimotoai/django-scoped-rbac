@@ -312,6 +312,18 @@ def post_tags_form(request, payload: Form[TaggedIn]):
     )
 
 
+@router.post("/query-body/")
+def query_and_body(request, q: Query[str], payload: ExampleIn):
+    """A query parameter, read before a JSON body parameter."""
+    return {"q": q, "name": payload.name}
+
+
+@router.post("/query-only/")
+def query_only(request, q: Query[str]):
+    """A write reading a query parameter only (and no body)."""
+    return {"q": q}
+
+
 @router.get("/query/")
 def read_query(request, tag: str, tags: Query[list[str]] = None):
     """A query parameter (single-valued) and a list one."""
@@ -980,3 +992,44 @@ def test_a_repeated_form_field_is_answered_by_each_error_style(
         assert json.loads(response.content) == {
             "detail": [{"type": "repeated", "loc": ["form", "name"], "msg": message}]
         }
+
+
+# Reading a query parameter reads no form (#56's refusal looks only at a form
+# already read): a body read after it is read as before.
+
+
+def _multipart(fields):
+    return encode_multipart(BOUNDARY, fields), MULTIPART
+
+
+def test_a_query_parameter_before_a_body_parameter_reads_no_form(multipart_parses):
+    body, content_type = _multipart({"payload": json.dumps({"name": "x"})})
+
+    response = Client(raise_request_exception=False).post(
+        "/ninja/query-body/?q=1", body, content_type=content_type
+    )
+
+    # The body is read as JSON (as DRF reads only JSON): 415, as before.
+    assert response.status_code == 415, response.content
+    assert json.loads(response.content)["code"] == "unsupported_media_type"
+    assert multipart_parses == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"--not-a-multipart-body", id="malformed"),
+        pytest.param(
+            _multipart({"file": io.BytesIO(b"x" * (4 * 1024 * 1024))})[0],
+            id="with-a-large-file",
+        ),
+    ],
+)
+def test_a_query_only_write_reads_no_form(body, multipart_parses):
+    response = Client(raise_request_exception=False).post(
+        "/ninja/query-only/?q=1", body, content_type=MULTIPART
+    )
+
+    assert response.status_code == 200, response.content
+    assert response.json() == {"q": "1"}
+    assert multipart_parses == []
