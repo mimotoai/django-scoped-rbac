@@ -320,8 +320,8 @@ _FORM_MEDIA_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 def _form_fields(request) -> dict:
     """``request.POST`` as a mapping: a field given once is its value, a field
     given more than once the list of every value, so that each is authorized
-    (a single-valued ``Form`` parameter reads one of them, a list parameter all
-    of them)."""
+    (a list ``Form`` parameter reads all of them; a single-valued one is
+    refused such a field, :meth:`RbacBodyParser.parse_querydict`)."""
     return {
         name: values[0] if len(values) == 1 else values
         for name, values in request.POST.lists()
@@ -1329,9 +1329,32 @@ class RbacBodyParser(Parser):
     than JSON; 400 ``parse_error`` for a body DRF cannot read. A JSON body
     parameter of a multipart form (a part ninja parses as JSON) is a 415, as
     DRF's front end, which reads only JSON, answers a multipart body. Form and
-    file parameters are read as by ninja's ``Parser``.
-    :func:`install_error_handlers` makes it the API's parser.
+    file parameters are read as by ninja's ``Parser``, but for a form field
+    given more than once that a single-valued parameter reads
+    (:meth:`parse_querydict`). :func:`install_error_handlers` makes it the
+    API's parser.
     """
+
+    def parse_querydict(self, data, list_fields, request):
+        """
+        ninja's reading of `data` (a query string, form fields or files),
+        but a form field (``request.POST``) given more than once that is not
+        one of `list_fields` is refused, a 400 validation error naming each
+        such field (#56). ninja would read one of its values (the last),
+        while every value is authorized (the list of them, which a negated
+        condition, ``name != 'x'``, passes). A list field (a ``list[str]``
+        ``Form`` parameter) reads every value, each of which is authorized.
+        Query parameters and files are read as by ninja.
+        """
+        if data is request.POST:
+            repeated = [
+                name
+                for name, values in data.lists()
+                if len(values) > 1 and name not in list_fields
+            ]
+            if repeated:
+                raise _repeated_form_fields(repeated)
+        return super().parse_querydict(data, list_fields, request)
 
     def parse_body(self, request):
         try:
@@ -1347,6 +1370,26 @@ class RbacBodyParser(Parser):
             # on_exception answers this error instead.
             setattr(exc, _BODY_ERROR_ATTR, True)
             raise
+
+
+#: The message of a form field given more than once that one value is read of.
+_REPEATED_FIELD_MESSAGE = (
+    "A single value is expected; the field was given more than once."
+)
+
+
+def _repeated_form_fields(names) -> ninja_errors.ValidationError:
+    """The 400 validation error of form fields given more than once, `names`."""
+    error = ninja_errors.ValidationError(
+        [
+            {"type": "repeated", "loc": ("form", name), "msg": _REPEATED_FIELD_MESSAGE}
+            for name in names
+        ]
+    )
+    error.scoped_rbac_errors = [
+        (name, "invalid", _REPEATED_FIELD_MESSAGE) for name in names
+    ]
+    return error
 
 
 def _install_parser(api: NinjaAPI) -> None:

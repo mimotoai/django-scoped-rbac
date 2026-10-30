@@ -250,15 +250,20 @@ read, with the parser ``install_error_handlers`` sets:
 * a form (``application/x-www-form-urlencoded``, ``multipart/form-data``) is
   authorized by ``request.POST``, the fields ninja's ``Form`` parameters read,
   whatever its ``Content-Length`` (under ASGI Django builds ``request.POST`` from
-  the whole body). A field given more than once is the list of every value, and
-  every value is authorized: a repeated ``rbac_context`` (which a single-valued
-  ``Form`` parameter reads one value of) needs each of its values, an
-  ``rbac_contexts`` list counts only through a ``contexts_from`` that names it
-  (any one of its contexts then; ``save_checked`` checks where the object lands),
-  and a condition reads the field as
-  that list (so ``name == 'x'`` is false for ``name=x&name=x``). A single-valued
-  field is thus checked against a superset of what it reads (it may be denied
-  more, never allowed more). A JSON body parameter in a multipart form is a 415.
+  the whole body). A field given more than once that a single-valued ``Form``
+  parameter reads is refused, a 400 validation error naming the field, before
+  anything is checked or written (ninja would read one of its values, the last,
+  while a condition would read them all: a negated one, ``name != 'x'``, passes
+  the list of ``name=x&name=x``). The 400 comes before the object is looked up,
+  alike for any client and any object, existing or not. A list field (a
+  ``list[str]`` ``Form`` parameter) may be given more than once: it is the list
+  of every value, every value is authorized, and a condition reads that list.
+  An ``rbac_contexts`` list counts only through a ``contexts_from`` that names it
+  (any one of its contexts then; ``save_checked`` checks where the object
+  lands). A handler that reads ``request.POST`` itself, without a ``Form``
+  parameter, is not covered: it must read a field with ``getlist`` (and so
+  authorize what it writes) or use ``save_checked``. A JSON body parameter in a
+  multipart form is a 415.
 
 Use ``save_checked`` too: it re-checks what was written (the object in any one of
 its contexts, and after an update in its new ``rbac_context``), as

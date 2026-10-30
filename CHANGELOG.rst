@@ -62,6 +62,17 @@ Unreleased
 
 **Fixed:**
 
+* ninja: a form field given more than once that a single-valued ``Form``
+  parameter reads is refused, a 400 validation error naming the field
+  (``RbacBodyParser.parse_querydict``), before anything is checked or written
+  (#56). ninja read one of its values (the last), while every value was
+  authorized as a list, which a negated condition (``rbac_context !=
+  'secret'``, ``name != 'restricted'``) passes: the forbidden value was
+  written. A list field (``list[str]``) may still be repeated, each value
+  authorized; query parameters and files are read as before. A handler that
+  reads ``request.POST`` itself must read with ``getlist`` or use
+  ``save_checked`` (``docs/ninja.rst``).
+
 * A body whose contexts were nested deeply (an ``rbac_context`` of about 1000 or
   more nested arrays, which ``json.loads`` reads on Python 3.12 and later; 3.11's
   refuses such a body first, a 400 ``parse_error``) was a 500 from every write

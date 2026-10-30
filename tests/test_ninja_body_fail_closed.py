@@ -14,8 +14,9 @@ import json
 import pytest
 from django.http import HttpResponse
 from django.test import Client
+from django.test.client import BOUNDARY, encode_multipart
 from django.urls import path
-from ninja import File, Form, NinjaAPI, Schema, Status, UploadedFile
+from ninja import File, Form, NinjaAPI, Query, Schema, Status, UploadedFile
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from scrudful.ninja import ScrudfulRouter, scrudful
@@ -292,6 +293,31 @@ def upload_form(request, file: File[UploadedFile], payload: Form[ExampleIn]):
     return {"name": payload.name, "size": file.size}
 
 
+class TaggedIn(Schema):
+    name: str
+    rbac_context: str
+    tags: list[str] = []
+
+
+@router.post("/tags-form/", response={201: ExampleOut})
+def post_tags_form(request, payload: Form[TaggedIn]):
+    """A Form with a list field (tags), checked before the save only."""
+    body = request_content(request)
+    authorize_write(request, EXAMPLE, default_contexts_from(body), body)
+    return Status(
+        201,
+        ExampleAccessControlledModel.objects.create(
+            name=payload.name, rbac_context=payload.rbac_context
+        ),
+    )
+
+
+@router.get("/query/")
+def read_query(request, tag: str, tags: Query[list[str]] = None):
+    """A query parameter (single-valued) and a list one."""
+    return {"tag": tag, "tags": tags}
+
+
 @router.get("/retry-after/")
 def retry_after(request):
     response = HttpResponse(status=429)
@@ -486,20 +512,20 @@ URLENCODED = "application/x-www-form-urlencoded"
     "body",
     ["rbac_context=&rbac_context=B&name=x", "rbac_context=B&rbac_context=&name=x"],
 )
-def test_a_repeated_form_field_is_checked_with_every_value(
+def test_a_repeated_single_valued_form_field_is_refused(
     user, item, route, body, settings
 ):
-    # A single-valued Form field reads one of the values (the last): every
-    # value is authorized, so a forbidden one is refused whichever is read.
+    # A single-valued Form field would read one of the values (the last):
+    # the field is refused (400) before anything is checked or written (#56).
     client = form_client(user, settings)
     response = client.generic(
         "PUT", f"/ninja/{route}/{item.pk}/", body, content_type=URLENCODED
     )
-    assert_refused(response, item, 403, "permission_denied")
+    assert_refused(response, item, 400, "invalid")
 
     grant(user, {"http.POST": [EXAMPLE]}, "")
     created = client.post(f"/ninja/{route}/", body, content_type=URLENCODED)
-    assert created.status_code == 403, created.content
+    assert created.status_code == 400, created.content
     assert not ExampleAccessControlledModel.objects.filter(name="x").exists()
 
 
@@ -532,11 +558,13 @@ def test_contexts_a_form_names_are_checked_where_the_object_lands(
 
 @pytest.mark.parametrize(
     "body, status",
-    [("name=x&rbac_context=", 201), ("name=x&name=x&rbac_context=", 403)],
+    [("name=x&rbac_context=", 201), ("name=x&name=x&rbac_context=", 400)],
 )
-def test_a_condition_sees_a_repeated_field_as_its_list(user, body, status, settings):
-    # The resource a condition reads has the list of a repeated field's values:
-    # ``name == 'x'`` is false for ["x", "x"] (and so denies).
+def test_a_condition_never_sees_a_repeated_single_valued_field(
+    user, body, status, settings
+):
+    # ``name == 'x'`` reads "x"; "x" given twice is refused (400) before any
+    # condition (a list field's values are all read: see the tags tests).
     grant(user, {"http.POST": {EXAMPLE: {"condition": "name == 'x'"}}}, "")
     client = form_client(user, settings)
 
@@ -740,3 +768,215 @@ def test_a_put_omitting_rbac_context_is_checked_in_the_default_on_rbac_load(
     assert response.status_code == 403, response.content
     item.refresh_from_db()
     assert (item.rbac_context, item.name) == ("A", "a")
+
+
+# A field given more than once that a single-valued Form parameter reads is
+# refused (400) before anything is checked or written (#56): ninja reads one of
+# its values (the last), so a negated condition (!=), true of the list of all
+# of them, would let the forbidden one through. A declared list field may be
+# repeated: each of its values is authorized.
+
+NOT_SECRET = {"condition": "rbac_context != 'secret'"}
+NOT_RESTRICTED = {"condition": "name != 'restricted'"}
+
+
+def _form(fields):
+    """`fields`, a list of (name, value) pairs, as each encoding sends them."""
+    multipart = {}
+    for name, value in fields:
+        multipart.setdefault(name, []).append(value)
+    return {
+        "urlencoded": ("&".join(f"{n}={v}" for n, v in fields), URLENCODED),
+        "multipart": (encode_multipart(BOUNDARY, multipart), MULTIPART),
+    }
+
+
+ENCODINGS = ["urlencoded", "multipart"]
+MULTIPART = f"multipart/form-data; boundary={BOUNDARY}"
+
+
+def assert_repeated_refused(response, *names):
+    assert response.status_code == 400, response.content
+    problem = json.loads(response.content)
+    assert problem["code"] == "invalid"
+    assert sorted(problem["errors"]) == sorted(names)
+    for name in names:
+        assert problem["errors"][name] == [
+            {
+                "code": "invalid",
+                "message": "A single value is expected; the field was given more "
+                "than once.",
+            }
+        ]
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+@pytest.mark.parametrize("route", ["form", "form-async"])
+def test_a_repeated_field_that_a_negated_condition_forbids_is_refused(
+    user, settings, route, encoding
+):
+    grant(user, {"http.POST": {EXAMPLE: NOT_SECRET}}, "*")
+    client = form_client(user, settings)
+    body, content_type = _form(
+        [("name", "x"), ("rbac_context", "secret"), ("rbac_context", "secret")]
+    )[encoding]
+
+    response = client.post(f"/ninja/{route}/", body, content_type=content_type)
+
+    assert_repeated_refused(response, "rbac_context")
+    assert not ExampleAccessControlledModel.objects.exists()
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+@pytest.mark.parametrize("route", ["form", "form-async"])
+def test_a_repeated_name_that_a_negated_condition_forbids_is_refused(
+    user, settings, route, encoding
+):
+    grant(user, {"http.PUT": {EXAMPLE: NOT_RESTRICTED}, "http.GET": [EXAMPLE]}, "A")
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    client = form_client(user, settings)
+    body, content_type = _form(
+        [("name", "restricted"), ("name", "restricted"), ("rbac_context", "A")]
+    )[encoding]
+
+    response = client.generic(
+        "PUT", f"/ninja/{route}/{item.pk}/", body, content_type=content_type
+    )
+
+    assert_repeated_refused(response, "name")
+    item.refresh_from_db()
+    assert (item.rbac_context, item.name) == ("A", "a")
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+@pytest.mark.parametrize(
+    "fields, status",
+    [
+        pytest.param([("name", "x"), ("rbac_context", "public")], 201, id="allowed"),
+        pytest.param([("name", "x"), ("rbac_context", "secret")], 403, id="forbidden"),
+    ],
+)
+def test_a_field_given_once_is_checked_as_before(
+    user, settings, encoding, fields, status
+):
+    grant(user, {"http.POST": {EXAMPLE: NOT_SECRET}}, "*")
+    client = form_client(user, settings)
+    body, content_type = _form(fields)[encoding]
+
+    response = client.post("/ninja/form/", body, content_type=content_type)
+
+    assert response.status_code == status, response.content
+    stored = list(ExampleAccessControlledModel.objects.values_list("rbac_context"))
+    assert stored == ([("public",)] if status == 201 else [])
+
+
+NO_SECRET_TAG = {"condition": "!('secret' in tags)"}
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+@pytest.mark.parametrize(
+    "tags, status",
+    [
+        pytest.param(["a", "b"], 201, id="a-and-b"),
+        pytest.param(["a", "secret"], 403, id="a-and-secret"),
+        pytest.param(["secret", "a"], 403, id="secret-and-a"),
+    ],
+)
+def test_a_repeated_list_field_is_read_and_checked_with_every_value(
+    user, settings, encoding, tags, status
+):
+    # tags is a list parameter: repeating it is no error, and a condition
+    # sees every value given.
+    grant(user, {"http.POST": {EXAMPLE: NO_SECRET_TAG}}, "A")
+    client = form_client(user, settings)
+    body, content_type = _form(
+        [("name", "x"), ("rbac_context", "A"), *[("tags", t) for t in tags]]
+    )[encoding]
+
+    response = client.post("/ninja/tags-form/", body, content_type=content_type)
+
+    assert response.status_code == status, response.content
+    created = ExampleAccessControlledModel.objects.filter(name="x")
+    assert [row.rbac_context for row in created] == (["A"] if status == 201 else [])
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+def test_several_repeated_fields_are_each_named(user, settings, encoding):
+    grant(user, {"http.POST": [EXAMPLE]}, "*")
+    client = form_client(user, settings)
+    body, content_type = _form(
+        [("name", "x"), ("name", "y"), ("rbac_context", "A"), ("rbac_context", "A")]
+    )[encoding]
+
+    response = client.post("/ninja/form/", body, content_type=content_type)
+
+    assert_repeated_refused(response, "name", "rbac_context")
+    assert not ExampleAccessControlledModel.objects.exists()
+
+
+@pytest.mark.parametrize("who", ["anonymous", "ungranted"])
+@pytest.mark.parametrize("exists", [True, False], ids=["existing", "missing"])
+def test_a_repeated_field_is_refused_alike_whoever_and_whatever_object(
+    user, settings, who, exists
+):
+    # Read before any check or lookup: the same 400 for an object that exists
+    # (hidden or not) and one that does not, so it tells nothing of either.
+    item = ExampleAccessControlledModel.objects.create(name="a", rbac_context="A")
+    pk = item.pk if exists else item.pk + 1000
+    client = form_client(user, settings)
+    if who == "anonymous":
+        client.logout()
+
+    response = client.generic(
+        "PUT",
+        f"/ninja/form/{pk}/",
+        "name=x&name=x&rbac_context=A",
+        content_type=URLENCODED,
+    )
+
+    assert_repeated_refused(response, "name")
+    item.refresh_from_db()
+    assert item.name == "a"
+
+
+def test_a_repeated_query_parameter_is_read_as_by_ninja():
+    response = Client().get("/ninja/query/?tag=a&tag=b&tags=c&tags=d")
+
+    assert response.status_code == 200, response.content
+    assert response.json() == {"tag": "b", "tags": ["c", "d"]}
+
+
+@pytest.mark.parametrize("uniform", [True, False])
+def test_a_repeated_form_field_is_answered_by_each_error_style(
+    rf, monkeypatch, uniform
+):
+    # Our 400 problem, or (UNIFORM_ERRORS off) ninja's own 422.
+    from scoped_rbac import conf
+    from scoped_rbac.ninja.blocks import RbacBodyParser
+
+    handled = api
+    if not uniform:
+        monkeypatch.setattr(
+            conf,
+            "RESOLVED_SETTINGS",
+            conf.Settings([{"UNIFORM_ERRORS": {"ninja": False}}]),
+        )
+        handled = NinjaAPI(urls_namespace="test-ninja-repeated-native")
+        install_error_handlers(handled)
+    request = rf.post("/", "name=x&name=y", content_type=URLENCODED)
+
+    with pytest.raises(Exception) as raised:
+        RbacBodyParser().parse_querydict(request.POST, [], request)
+    response = handled.on_exception(request, raised.value)
+
+    message = "A single value is expected; the field was given more than once."
+    if uniform:
+        assert response.status_code == 400, response.content
+        assert json.loads(response.content)["errors"] == {
+            "name": [{"code": "invalid", "message": message}]
+        }
+    else:
+        assert response.status_code == 422, response.content
+        assert json.loads(response.content) == {
+            "detail": [{"type": "repeated", "loc": ["form", "name"], "msg": message}]
+        }

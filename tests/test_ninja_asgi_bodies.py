@@ -175,9 +175,11 @@ REPEATED = b"rbac_context=&rbac_context=B&name=x"
 @pytest.mark.parametrize(
     "content_length", [None, 0, "length"], ids=["missing", "zero", "length"]
 )
-def test_a_repeated_form_field_is_checked_with_every_value(
+def test_a_repeated_single_valued_form_field_is_refused(
     user, item, route, method, content_length
 ):
+    # Whatever the Content-Length, the form ninja reads is the one refused:
+    # a field one value is read of, given twice, is a 400 (#56).
     grant(user, {"http.POST": [EXAMPLE]}, "")
     length = len(REPEATED) if content_length == "length" else content_length
     path = f"/ninja/{route}/{item.pk}/" if method == "PUT" else f"/ninja/{route}/"
@@ -191,7 +193,8 @@ def test_a_repeated_form_field_is_checked_with_every_value(
         method=method,
     )
 
-    assert response.status_code == 403, response.content
+    assert response.status_code == 400, response.content
+    assert json.loads(response.content)["errors"].keys() == {"rbac_context"}
     assert not ExampleAccessControlledModel.objects.filter(rbac_context="B").exists()
 
 
