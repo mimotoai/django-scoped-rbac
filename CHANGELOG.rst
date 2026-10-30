@@ -62,16 +62,29 @@ Unreleased
 
 **Fixed:**
 
-* ninja: a form field given more than once that a single-valued ``Form``
-  parameter reads is refused, a 400 validation error naming the field
-  (``RbacBodyParser.parse_querydict``), before anything is checked or written
-  (#56). ninja read one of its values (the last), while every value was
-  authorized as a list, which a negated condition (``rbac_context !=
-  'secret'``, ``name != 'restricted'``) passes: the forbidden value was
-  written. A list field (``list[str]``) may still be repeated, each value
-  authorized; query parameters and files are read as before. A handler that
-  reads ``request.POST`` itself must read with ``getlist`` or use
-  ``save_checked`` (``docs/ninja.rst``).
+* A negated condition (``rbac_context != 'secret'``, ``name != 'restricted'``)
+  could be passed by a list where the value written was the forbidden one
+  (#56):
+
+  - ninja: in an operation with ``Form`` parameters, a form field given more
+    than once that is not a list ``Form`` field is refused, a 400 validation
+    error naming the field (``RbacBodyParser.parse_querydict``), before
+    anything is checked or written; a field the handler reads itself with
+    ``getlist`` included (declare it as a list ``Form`` field). ninja read one
+    of its values (the last), while every value was authorized as a list.
+    Query parameters and files are read as before.
+  - ninja: a list ``Form`` field given once is authorized as the list of its
+    one value, as ninja gives it to the handler (it was its value: ``tags !=
+    ['restricted']`` passed ``tags=restricted``).
+  - Both front ends: each value of a list ``rbac_context`` (a JSON array, a
+    list ``Form`` field) is checked as the object written there, the body
+    with that value as its ``rbac_context`` (it was checked against the whole
+    list). ``{"rbac_context": ["secret"]}`` is now a 403 on both front ends,
+    where the check passed and the field then refused the list (400).
+
+  An operation without ``Form`` parameters that reads ``request.POST`` itself
+  must read every value with ``getlist``, or use ``save_checked``
+  (``docs/ninja.rst``).
 
 * A body whose contexts were nested deeply (an ``rbac_context`` of about 1000 or
   more nested arrays, which ``json.loads`` reads on Python 3.12 and later; 3.11's

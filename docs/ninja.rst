@@ -250,20 +250,27 @@ read, with the parser ``install_error_handlers`` sets:
 * a form (``application/x-www-form-urlencoded``, ``multipart/form-data``) is
   authorized by ``request.POST``, the fields ninja's ``Form`` parameters read,
   whatever its ``Content-Length`` (under ASGI Django builds ``request.POST`` from
-  the whole body). A field given more than once that a single-valued ``Form``
-  parameter reads is refused, a 400 validation error naming the field, before
-  anything is checked or written (ninja would read one of its values, the last,
-  while a condition would read them all: a negated one, ``name != 'x'``, passes
-  the list of ``name=x&name=x``). The 400 comes before the object is looked up,
-  alike for any client and any object, existing or not. A list field (a
-  ``list[str]`` ``Form`` parameter) may be given more than once: it is the list
-  of every value, every value is authorized, and a condition reads that list.
-  An ``rbac_contexts`` list counts only through a ``contexts_from`` that names it
-  (any one of its contexts then; ``save_checked`` checks where the object
-  lands). A handler that reads ``request.POST`` itself, without a ``Form``
-  parameter, is not covered: it must read a field with ``getlist`` (and so
-  authorize what it writes) or use ``save_checked``. A JSON body parameter in a
-  multipart form is a 415.
+  the whole body). In an operation with ``Form`` parameters, a form field given
+  more than once that is not a list ``Form`` field (a ``list[str]`` ``Form``
+  parameter, or such a field of a ``Form`` schema) is refused, a 400 validation
+  error naming the field, before anything is checked or written: ninja would
+  read one of its values (the last), while a condition would read them all (a
+  negated one, ``name != 'x'``, passes the list of ``name=x&name=x``). That
+  holds for every field of the form, a field the handler reads itself with
+  ``request.POST.getlist`` included: declare it as a list ``Form`` field. The
+  400 comes before ``rbac_load`` looks the object up, alike for any client and
+  any object, existing or not. A list ``Form`` field is the list of its values,
+  even given once (as ninja gives it to the handler); every value is
+  authorized, and a condition reads that list. A list ``rbac_context`` (e.g. a
+  bulk create writing an object in each) needs each of its values, each checked
+  as the object written there: a condition reads that value as its
+  ``rbac_context``. An ``rbac_contexts`` list counts only through a
+  ``contexts_from`` that names it (any one of its contexts then;
+  ``save_checked`` checks where the object lands). An operation without
+  ``Form`` parameters that reads ``request.POST`` itself is not covered: it
+  must read every value of a field with ``getlist`` (and so authorize what it
+  writes), or use ``save_checked``. A JSON body parameter in a multipart form
+  is a 415.
 
 Use ``save_checked`` too: it re-checks what was written (the object in any one of
 its contexts, and after an update in its new ``rbac_context``), as

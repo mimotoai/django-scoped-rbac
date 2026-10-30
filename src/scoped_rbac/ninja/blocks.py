@@ -283,10 +283,12 @@ def request_content(request) -> dict:
       or a body already read as one (``request.POST``, which makes
       ``request.body`` unavailable): the form's fields, ``request.POST``, as
       ninja's ``Form`` parameters read them, whatever its ``Content-Length``;
-      a field given more than once is the list of every value (a ``Form``
-      parameter reads one of them, or a list parameter all of them), so that
-      each is authorized (:func:`default_contexts_from` checks every context of
-      a list; a condition reads the list);
+      a list ``Form`` field is the list of its values, even given once, and a
+      field given more than once the list of every value (refused, once the
+      ``Form`` parameters are read, unless it is a list field:
+      :meth:`RbacBodyParser.parse_querydict`), so that each is authorized
+      (:func:`default_contexts_from` checks every context of a list, each as
+      the object written there; a condition reads the list);
     - ``{}`` for any other empty body, or one whose ``Content-Length`` is 0 or
       missing (e.g. chunked), whatever it holds, as DRF reads no body then (and
       as :class:`RbacBodyParser` gives a typed body parameter);
