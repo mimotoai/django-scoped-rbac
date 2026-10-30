@@ -20,7 +20,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from scrudful.ninja import ScrudfulRouter, scrudful
 
-from scoped_rbac import access
+from scoped_rbac import access, bodies
 from scoped_rbac.ninja import (
     authorize_write,
     default_contexts_from,
@@ -209,7 +209,7 @@ def multi_contexts(body):
     if "rbac_context" not in body and "rbac_contexts" not in body:
         return None  # writes no context
     contexts = body.get("rbac_contexts", [])
-    contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+    contexts = list(contexts) if bodies.is_array(contexts) else [contexts]
     if "rbac_context" in body:
         contexts.insert(0, body["rbac_context"])
     return contexts
@@ -238,7 +238,7 @@ def documented_contexts_from(body):
     if "rbac_context" not in body and "rbac_contexts" not in body:
         return None  # writes no context
     contexts = body.get("rbac_contexts", [])
-    contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+    contexts = list(contexts) if bodies.is_array(contexts) else [contexts]
     if "rbac_context" in body:
         contexts.insert(0, body["rbac_context"])
     return contexts

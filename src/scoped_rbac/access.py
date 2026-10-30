@@ -7,6 +7,7 @@ framework, so the DRF classes and other front ends can share it.
 import functools
 import logging
 import unicodedata
+from collections import UserString
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -220,9 +221,14 @@ def is_reserved_context(context):
     True if `context` is in the reserved namespace: after NFKC normalisation,
     removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
     filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
-    with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). Non-string contexts
-    are never reserved.
+    with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). A
+    ``collections.UserString`` is read as the ``str`` it holds (it reaches
+    the same grants: it hashes and compares as it does). Other contexts that
+    are not strings (``bytes``, numbers) are never reserved: no policy holds
+    them, so they are granted nowhere (403).
     """
+    if isinstance(context, UserString):
+        context = context.data
     if not isinstance(context, str):
         return False
     normalized = unicodedata.normalize("NFKC", context)
@@ -463,15 +469,14 @@ def may_request(
     context that is an array (:func:`scoped_rbac.bodies.is_array`: a list, a
     tuple or any other sequence but a string, e.g. a repeated form field's
     values, from a ``contexts_from`` of your own) stands for each of its
-    contexts, any one of which suffices too. Each distinct context is
-    evaluated once.
+    contexts, any one of which suffices too.
 
     With `allow_undetermined`, an ``UNDETERMINED`` decision also passes: only
     ``DENIED`` fails. It is for a gate with no resource (e.g. a GET list) whose
     every later check is per object and fails closed, so that a grant conditional
     on the objects' fields can reach those checks."""
     effective_policy = policy_for(request)
-    for context in _distinct(_flattened(contexts)):
+    for context in _flattened(contexts):
         if allow_undetermined:
             decision = effective_policy.evaluate(permission, context, resource)
             if decision is not policy.Decision.DENIED:
@@ -481,48 +486,60 @@ def may_request(
     return False
 
 
+#: The deepest arrays of contexts are read to (``json.loads`` reads a body
+#: nested about 10 000 deep, not 20 000): deeper, they are refused, as a cycle
+#: is.
+_MAX_CONTEXTS_DEPTH = 100_000
+
+_END = object()
+
+
 def _flattened(contexts):
     """
     Each context of `contexts`, each of whose arrays
     (:func:`scoped_rbac.bodies.is_array`) stands for each of its own: read
     with a stack of iterators, so contexts nested to any depth are read once
-    each (no recursion; linear). An array that holds itself, at any depth
-    (contexts in a cycle, which only a ``contexts_from`` or a parser of your
-    own can make), names no context that could be allowed: refused
-    (`AccessDenied`, logged at ERROR), rather than read without end.
+    each (no recursion; linear). Contexts that cannot be read to their end,
+    which only a ``contexts_from`` or a parser of your own can give, name no
+    context that could be allowed: refused (`AccessDenied`, logged at ERROR),
+    rather than read without end or answered with a 500. That is an array
+    holding itself at any depth (a cycle), arrays nested deeper than
+    ``_MAX_CONTEXTS_DEPTH`` (e.g. a sequence making a new, deeper one each
+    time it is read), and an array that raises when it is read.
     """
     pending = [(iter(contexts), contexts)]
     # The arrays being read, by id; each is kept alive on `pending`.
     reading = {id(contexts)}
     while pending:
-        for context in pending[-1][0]:
-            if bodies.is_array(context):
-                if id(context) in reading:
-                    logger.error(
-                        "Contexts nested in a cycle (an array holding itself); "
-                        "the request is refused (403)."
-                    )
-                    raise AccessDenied()
-                reading.add(id(context))
-                pending.append((iter(context), context))
-                break
-            yield context
-        else:
-            reading.discard(id(pending.pop()[1]))
-
-
-def _distinct(contexts):
-    """`contexts` without repeats, so that a condition is evaluated once per
-    distinct context; one that cannot be hashed is kept each time."""
-    seen = set()
-    for context in contexts:
         try:
-            if context in seen:
-                continue
-            seen.add(context)
-        except TypeError:
-            pass
-        yield context
+            context = next(pending[-1][0], _END)
+            nested = context is not _END and bodies.is_array(context)
+            if nested:
+                if id(context) in reading:
+                    _refuse_contexts("nested in a cycle (an array holding itself)")
+                if len(pending) > _MAX_CONTEXTS_DEPTH:
+                    _refuse_contexts(f"nested over {_MAX_CONTEXTS_DEPTH} deep")
+                items = iter(context)
+        except AccessDenied:
+            raise
+        except Exception:
+            logger.exception(
+                "Contexts that cannot be read (an array raised when read); the "
+                "request is refused (403)."
+            )
+            raise AccessDenied() from None
+        if context is _END:
+            reading.discard(id(pending.pop()[1]))
+        elif nested:
+            reading.add(id(context))
+            pending.append((items, context))
+        else:
+            yield context
+
+
+def _refuse_contexts(why: str):
+    logger.error("Contexts %s; the request is refused (403).", why)
+    raise AccessDenied()
 
 
 def usable_contexts(contexts: Iterable[str]) -> list[str]:
@@ -618,10 +635,7 @@ def authorize_request(
     column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
     if bodies.is_array(column) and not (
         column
-        and all(
-            may_request(request, permission, [value], resource)
-            for value in _distinct(column)
-        )
+        and all(may_request(request, permission, [value], resource) for value in column)
     ):
         raise AccessDenied()
 

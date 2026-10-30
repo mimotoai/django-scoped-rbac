@@ -246,3 +246,81 @@ def test_a_deeply_nested_rbac_context_is_answered(front_end, context, status, co
     assert response.status_code == status, response.content
     assert response.json()["code"] == code
     assert stored_examples() == []
+
+
+# A body of contexts sharing one hash is answered in linear time.
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_contexts_of_one_hash_are_answered_in_linear_time(front_end):
+    colliding = [1 + k * (2**61 - 1) for k in range(1, 32_001)]
+
+    with deadline(10):
+        response = send(
+            None, "POST", HOOKED[front_end], {"rbac_context": colliding, "name": "x"}
+        )
+
+    assert response.status_code == 401, response.content
+
+
+# A reserved context named by a string-like value is refused (400).
+
+RESERVED_FORMS = [
+    pytest.param(lambda name: UserString(name), id="bare"),
+    pytest.param(lambda name: [UserString(name)], id="in-a-list"),
+    pytest.param(lambda name: Contexts([Contexts([UserString(name)])]), id="nested"),
+]
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("form", RESERVED_FORMS)
+@pytest.mark.parametrize("name", ["__SOME_CONTEXT__", "*"])
+def test_a_string_like_reserved_context_is_refused(user, hook, front_end, form, name):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    hook(lambda body: form(body["project"]))
+
+    response = send(
+        user,
+        "POST",
+        HOOKED[front_end],
+        {"rbac_context": "A", "name": "x", "project": name},
+    )
+
+    assert response.status_code == 400, response.content
+    assert response.json()["code"] == "reserved_rbac_context"
+    assert stored_examples() == []
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_bytes_context_is_granted_nowhere(user, hook, front_end):
+    # Not reserved (no policy holds a bytes context): refused as ungranted.
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    hook(lambda body: [b"__x"])
+
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
+
+    assert response.status_code == 403, response.content
+
+
+# Contexts that cannot be read to the end are refused (403), not read without
+# end or answered with a 500.
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("named", ["endless", "unreadable"])
+def test_contexts_that_cannot_be_read_to_the_end_are_refused(
+    user, hook, front_end, named
+):
+    from .test_sequence_contexts import Endless, Unreadable
+
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    made = {"endless": Endless, "unreadable": Unreadable}[named]
+    hook(lambda body: ["B", made()])
+
+    with deadline(10):
+        response = send(
+            user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"}
+        )
+
+    assert response.status_code == 403, response.content
+    assert stored_examples() == []

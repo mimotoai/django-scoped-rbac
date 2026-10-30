@@ -233,6 +233,47 @@ def test_contexts_nested_in_a_cycle_are_refused(caplog):
         assert "cycle" in record.getMessage()
 
 
+class Endless(Sequence):
+    """A sequence of your own whose one item is a new Endless on each read:
+    nested without end, though no array holds itself."""
+
+    def __getitem__(self, index):
+        if index == 0:
+            return Endless()
+        raise IndexError(index)
+
+    def __len__(self):
+        return 1
+
+
+class Unreadable(Sequence):
+    """A sequence of your own that raises when read."""
+
+    def __getitem__(self, index):
+        raise RuntimeError("cannot be read")
+
+    def __len__(self):
+        return 2
+
+
+@pytest.mark.parametrize(
+    "contexts",
+    [[Endless()], ["A", Unreadable()], [Contexts(["A", Unreadable()])]],
+    ids=["endless", "unreadable", "nested-unreadable"],
+)
+def test_contexts_that_cannot_be_read_to_the_end_are_refused(contexts, caplog):
+    with deadline(10), pytest.raises(access.AccessDenied):
+        list(access._flattened(contexts))
+
+    (record,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert "contexts" in record.getMessage().lower()
+
+
+def test_contexts_as_deep_as_json_reads_are_read():
+    # json.loads reads arrays nested about 10 000 deep, not 20 000.
+    assert list(access._flattened([nest("A", 20_000)])) == ["A"]
+
+
 def test_contexts_repeated_but_not_in_a_cycle_are_read():
     shared = ["A"]
 
@@ -278,27 +319,59 @@ def test_a_context_in_a_cycle_is_refused_by_the_check(user):
 
 
 @pytest.mark.django_db
-def test_a_condition_is_evaluated_once_per_distinct_context(user, operators):
-    def undetermined(resource, configuration):
-        operators.seen.append(resource)
-        return None
+def test_contexts_of_one_hash_are_read_in_linear_time(user):
+    # Ints sharing one hash (as a JSON body can hold): each is a context of
+    # its own, read once; a set of them would cost the square of their number.
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+    colliding = [1 + k * (2**61 - 1) for k in range(1, 32_001)]
 
-    operators("undetermined", undetermined)
-    condition = {"condition": {"operator": "undetermined"}}
-    grant(user, {"http.POST": {EXAMPLE: condition}}, "A")
-    body = {"rbac_context": "A"}
-
-    assert not access.may_request(_request(user), POST, ["A"] * 50, body)
-    assert len(operators.seen) == 1
-    with pytest.raises(access.AccessDenied):
+    with deadline(10), pytest.raises(access.AccessDenied):
         access.authorize_request(
             _request(user),
             POST,
-            ["A"],
-            {"rbac_context": ["A"] * 50},
+            colliding,
+            {"rbac_context": colliding},
             list_request=False,
         )
-    assert len(operators.seen) == 2
+
+
+# Reserved contexts named by a string-like value
+
+
+RESERVED_LIKE = [
+    pytest.param(UserString("__SOME_CONTEXT__"), id="some-context"),
+    pytest.param(UserString("*"), id="any-context"),
+    pytest.param(UserString("__x"), id="prefixed"),
+]
+
+
+@pytest.mark.parametrize("context", RESERVED_LIKE)
+def test_a_string_like_reserved_context_is_reserved(context):
+    assert access.is_reserved_context(context)
+    assert access.usable_contexts([context, "A"]) == ["A"]
+    with pytest.raises(access.ReservedContext):
+        access.check_not_reserved(access._flattened([context]))
+    with pytest.raises(access.ReservedContext):
+        access.check_not_reserved(access._flattened([Contexts([context])]))
+
+
+def test_bytes_are_not_a_reserved_context():
+    # They match no context of a policy (whose contexts are strings).
+    assert not access.is_reserved_context(b"__x")
+    assert not access.is_reserved_context(memoryview(b"*"))
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("context", RESERVED_LIKE)
+def test_an_object_in_a_string_like_reserved_context_is_not_readable(user, context):
+    from .models import ExampleAccessControlledModel
+
+    grant(user, {"http.GET": [EXAMPLE]}, "A")
+    obj = ExampleAccessControlledModel(name="x", rbac_context="A")
+    get = Permission("http.GET", EXAMPLE)
+
+    assert not access.may_act_on(_request(user), get, obj, context)
+    assert not access.may_act_on(_request(user), get, obj, [context])
 
 
 def test_the_operators_fixture_registers_after_a_lookup(operators):
