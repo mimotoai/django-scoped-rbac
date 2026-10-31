@@ -310,7 +310,11 @@ Conditions:
 - An operator function is called with the resource and its configuration. A result
   of ``None`` is ``UNDETERMINED``; otherwise a truthy result is ``ALLOWED`` and a
   falsy one ``DENIED``. An operator can return ``None`` when it cannot tell, e.g.
-  without a resource.
+  without a resource. It must not change the resource: for a write's
+  request-level check that is the request body the view then saves, and for an
+  object check the object itself. Changing it is a bug in the operator, and what
+  it changed is saved (read with ``resource.get("owner")``, never
+  ``resource.pop("owner")``).
 
 ``RootPolicy.evaluate(permission, context, resource)`` gives the decision,
 ``RootPolicy.should_allow`` is ``True`` only for ``ALLOWED``, and
@@ -364,13 +368,42 @@ A PUT or POST is checked twice, on both front ends:
    update, ``crud_router``'s ``exclude_unset`` with ``save_checked``) and is
    checked as a PATCH: in ``SOME_CONTEXT``, then on the object's current contexts
    (``access.request_contexts``); through ninja's ``rbac_load`` alone it is
-   checked in ``""``, the default its handler may write. A repeated (list)
-   ``rbac_context``,
-   such as a form field given more than once, needs **each** of its values (the
-   object has one ``rbac_context``, which may be any of them). A body's
-   ``rbac_contexts`` is not among them. A body naming a reserved context
-   (``__``-prefixed, ``__SOME_CONTEXT__`` included, or ``"*"``) is refused first, a
-   400 ``reserved_rbac_context``, whatever the user's grants. A PATCH is checked in
+   checked in ``""``, the default its handler may write. A list
+   ``rbac_context`` (a JSON array, or a list ``Form`` field in ninja, e.g. a bulk
+   create writing an object in each) needs **each** of its values, each checked
+   as the object written there: a condition reads that value as its
+   ``rbac_context``, in the check of every value as in the check that one of
+   the contexts allows the request (so ``rbac_context != 'secret'`` refuses
+   ``["public", "secret"]``, and ``rbac_context in ['A', 'B']`` allows ``["A",
+   "B"]``); a context a ``contexts_from`` names from elsewhere is checked with
+   the body as it is. Each value of the list is a string: a number, bool or
+   ``null`` in it names no context (only ``"*"`` reaches it). In a value's own
+   check a condition reads that value, never the list: a cap on the size of a
+   bulk write (``size(rbac_context) <= 2``) does not hold in a condition. Only
+   in the check that one of the contexts allows the request does a context read
+   the body as it is: one a ``contexts_from`` names from elsewhere, or one that
+   is not a string (a number, bool or ``null`` of the list, which then fails
+   closed). A body's ``rbac_contexts`` is not among them.
+
+   At the request level, before any grant is evaluated (whatever the user's
+   grants), a body is refused, in this order (after a 403 for contexts that
+   cannot be read: in a cycle, or an array raising when read, which only code
+   of your own makes): one naming a reserved context (``__``-prefixed,
+   ``__SOME_CONTEXT__`` included, or ``"*"``) among the contexts it writes, those
+   its ``contexts_from`` returns (400 ``reserved_rbac_context``); then one whose
+   list ``rbac_context`` holds an array or object (``[["A"]]``, ``[{"a": 1}]``:
+   it names no context; a 400 validation problem naming ``rbac_context``,
+   ``invalid``); then one whose ``rbac_context`` is reserved, a string or a value
+   of a list (400 ``reserved_rbac_context``), whatever its ``contexts_from``
+   names, ``None`` included. That last refusal reads the literal ``rbac_context``
+   key of a JSON object body: of a PUT or POST, and of a PATCH through ninja's
+   ``rbac_load`` (after the object check, where a PATCH's destination is
+   checked). Anywhere else (a PUT that keeps the object's context, DRF's PATCH,
+   a list body of a bulk create, a field of your own aliased onto the column) a
+   reserved context is caught by the check after the save (DRF's viewsets,
+   ``crud_router``, ``save_checked``): nothing is stored, and the answer depends
+   on the grants (a 403 or 404 first for a user who may not write the object
+   there). A PATCH is checked in
    the contexts it writes too (only if it writes one: without it the object keeps
    its own), by ``rbac_load`` after the object check, as DRF's post-save check
    does. ``rbac_load`` takes ``post_save_checked``, and its ``item_check`` reads it
@@ -418,18 +451,53 @@ write in ``""`` pass the check for a body that writes only other contexts. A bod
 that writes no context gets ``None`` (the contract of every ``contexts_from``):
 a POST is then checked in ``""``, a PUT in ``""`` (``rbac_load`` alone) or as
 keeping the object's context (with ``post_save_checked``), a PATCH not in a
-destination. An empty list is refused.
+destination. An empty list is refused. The contexts may be given in any sequence
+(a ``list``, a ``tuple``, a sequence of your own, ...: ``bodies.is_array``) but a
+string, which is one context: a ``str``, ``bytes``, ``bytearray``,
+``memoryview`` or ``UserString`` (subclasses included, such as a ``StrEnum``
+member), a string-like sequence of your own (one whose first item is of its
+own type, one long and equal to its own first item), or a lazy value (a
+``django.utils.functional.Promise`` or ``LazyObject``, such as a
+``SimpleLazyObject``, even one standing for a list), which is never evaluated:
+an array is told by its type. A value that cannot be iterated (a number) is one
+context too. A context that is itself an
+array stands for each of its own; contexts nested in a cycle, nested deeper than
+100 000, or that raise when read are refused (403), as are contexts a
+``contexts_from`` returns that cannot be read.
+
+**A context name is a** ``str``. Each context is read as a name
+(``access.context_name``): a ``str``, subclasses included, is the exact ``str``
+of its characters (a ``StrEnum`` member as its value). Any other value names no
+context, so only a grant in every context (``"*"``) reaches it, and it is never
+reserved: a lazy string (``gettext_lazy``, ``lazystr``), a ``UserString``, an
+object passing as a ``str`` (``SimpleLazyObject``), ``bytes``, a number, a value
+of your own (even one that hashes and compares as a string). Such a value is not
+read (no ``str()``; a lazy one's function is not called). The first value of
+each type is logged at WARNING, once per process (a type told by its module and
+name), naming its type but not its value, so the log stays bounded whatever a
+request sends. Give ``str`` contexts: a ``contexts_for`` or ``contexts_from``
+holding a lazy string returns ``str()`` of it. An object's contexts (``contexts_for``) are read by the same names, but not
+flattened: an array among them names no context. An
+``IsAuthorized.has_context_permission`` of your own still gets each context as
+its ``contexts_for`` gives it.
+
+**A** ``contexts_from`` **reads the body the view then saves, and must not change
+it.** It gets the request body itself, not a copy (DRF's ``request.data``,
+ninja's parsed body), as operator functions do: ``body.pop("rbac_contexts")`` or
+``body.setdefault("rbac_context", "")`` in a ``contexts_from`` changes what is
+stored after the check, which is a bug in that ``contexts_from``; read the body
+(``body.get("rbac_contexts")``) and build the contexts in a value of its own.
 
 .. code-block:: python
 
-   from scoped_rbac import access
+   from scoped_rbac import access, bodies
 
    @access.contexts_of_each  # a list body: the union of its objects'
    def contexts_from(body):
        if "rbac_context" not in body and "rbac_contexts" not in body:
            return None  # the body writes no context
        contexts = body.get("rbac_contexts", [])
-       contexts = list(contexts) if isinstance(contexts, list) else [contexts]
+       contexts = list(contexts) if bodies.is_array(contexts) else [contexts]
        if "rbac_context" in body:  # only if the model has this column
            contexts.insert(0, body["rbac_context"])
        return contexts

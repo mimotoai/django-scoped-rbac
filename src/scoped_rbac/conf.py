@@ -94,7 +94,8 @@ def operators():
     qualified name of an Operator instance or a function that returns an Operator
     instance. An operator is called as ``operator(resource, configuration)`` and
     returns a truthy value to allow, a falsy one to deny or ``None`` when it cannot
-    tell. It must not depend on the order of the configuration's keys: conditions
+    tell. It must not change `resource`: for a write it is the request body the
+    view then saves (``resource.get(...)``, never ``resource.pop(...)``). It must not depend on the order of the configuration's keys: conditions
     whose configurations differ only in key order are the same condition. For
     example:
 

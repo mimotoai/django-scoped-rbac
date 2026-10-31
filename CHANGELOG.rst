@@ -4,6 +4,163 @@ scoped_rbac Change Log
 
 .. current developments
 
+Unreleased
+====================
+
+**Changed:**
+
+* The contexts a body writes are read from any sequence, not only a ``list`` or
+  ``tuple`` (#55): ``access.body_contexts`` (a repeated ``rbac_context``),
+  ``contexts_body`` and ``contexts_of_each`` (a list body), the contexts a
+  ``contexts_from`` returns (``as_contexts``; a context that is a sequence stands
+  for each of its own), ``authorize_request``'s check of each value of a
+  repeated ``rbac_context``, and ninja's list bodies take any
+  ``collections.abc.Sequence`` but a string (``scoped_rbac.bodies.is_array``). A
+  string is one context: a ``str``, ``bytes``, ``bytearray``, ``memoryview`` or
+  ``collections.UserString`` (subclasses included), or a string-like sequence of
+  your own (one whose first item is of its own type, one long and equal to its
+  own first item), or a lazy value (a ``django.utils.functional.Promise`` or
+  ``LazyObject``, such as a ``SimpleLazyObject``, even one standing for a
+  list), which is never evaluated: an array is told by its type. A value that
+  cannot be iterated (a number) is one context. A read-only sequence of two
+  contexts was read as one context (the sequence itself), a 403 where a list
+  was allowed; ``as_contexts`` read ``bytes`` as its integers
+  (``list(b"A") == [65]``), a ``UserString`` or a lazy string as its
+  characters, and raised ``TypeError`` for a number.
+
+* Every context is read by one name before it is checked
+  (``access.context_name``, new), on the request side (``authorize_request``,
+  ``may_request``, ``check_not_reserved``), the object side (``usable_contexts``,
+  ``may_act_in``, ``may_act_on``, the per-object list filter) and after the save
+  (``written_contexts``, which now also reads nested arrays):
+
+  - a ``str``, subclasses included, as the exact ``str`` of its characters (a
+    ``(str, Enum)`` or ``StrEnum`` member as its value; a subclass hashing or
+    comparing as another name as its own characters);
+  - a context that is not a ``str`` names no context, so only a grant in every
+    context (``"*"``) reaches it, and is never reserved: a lazy string
+    (``gettext_lazy``, ``lazystr``), a ``UserString``, an object passing as a
+    ``str`` (``SimpleLazyObject``), ``bytes``, a number, ``None``, a value of
+    your own that hashes and compares as a string. It is not read (no
+    ``str()``, no call of a lazy function). The first value of each type is
+    logged at WARNING, once per process (a type told by its module and name),
+    naming its type (not its value; ``None`` is not logged), so the log stays
+    bounded whatever a request sends.
+
+  On master a lazy string or a ``UserString`` was found by its hash and
+  equality, as the ``str`` it stands for; a value of your own hashing and
+  comparing as a name was too. Give ``str`` contexts from a ``contexts_for``
+  or ``contexts_from`` (``str()`` of a lazy string). An unhashable value (a
+  writable ``memoryview``) was a 500. ``usable_contexts`` still returns the
+  contexts given (an ``IsAuthorized.has_context_permission`` of your own gets
+  them as before); an object's contexts are still not flattened (an array
+  among them names no context).
+
+* A ``contexts_from`` returning contexts that cannot be read (a sequence of
+  your own raising when read) is refused (403, logged at ERROR with its
+  traceback), as one raising on a body shape is, rather than a 500.
+
+**Fixed:**
+
+* A negated condition (``rbac_context != 'secret'``, ``name != 'restricted'``)
+  could be passed by a list where the value written was the forbidden one
+  (#56):
+
+  - ninja: in an operation with ``Form`` parameters, a form field given more
+    than once that is not a list ``Form`` field is refused, a 400 validation
+    error naming the field (``RbacBodyParser.parse_querydict``), before
+    anything is checked or written; a field the handler reads itself with
+    ``getlist`` included (declare it as a list ``Form`` field). ninja read one
+    of its values (the last), while every value was authorized as a list.
+    Query parameters and files are read as before.
+  - ninja: a list ``Form`` field given once is authorized as the list of its
+    one value, as ninja gives it to the handler (it was its value: ``tags !=
+    ['restricted']`` passed ``tags=restricted``).
+  - Both front ends: each value of a list ``rbac_context`` (a JSON array, a
+    list ``Form`` field) is checked as the object written there, the body
+    with that value as its ``rbac_context`` (it was checked against the whole
+    list), in the check of every value as in the check that one of the
+    contexts allows the request: ``rbac_context == 'A'`` allows ``["A"]``,
+    ``rbac_context != 'secret'`` refuses ``["public", "secret"]``. A ``str``
+    value is read as the exact ``str`` of its characters. A context a
+    ``contexts_from`` names from elsewhere, or one that is not a ``str``, is
+    checked with the body as it is. Each distinct value is checked once (a
+    ``str`` by its characters; a number, bool or ``null`` by its type and
+    value, a float by its exact bits so that ``-0.0`` is not ``0.0``; any
+    other value each time), and the body is copied only for a value whose
+    check evaluates a condition (linear time without conditions).
+    ``{"rbac_context": ["secret"]}`` is now a 403 on both front ends, where
+    the check passed and the field then refused the list (400).
+
+    **A condition reading** ``rbac_context`` **as a list no longer sees it**
+    in a value's own check: it reads that value, ``size(rbac_context) <= 2``
+    or ``'A' in rbac_context`` a string, not the list, so a cap on the size of
+    a bulk write written that way no longer holds. Only in the check that one
+    of the contexts allows the request does a context read the body as it is:
+    one a ``contexts_from`` names from elsewhere, or one that is not a
+    ``str`` (a number, bool or ``null`` of the list, which then fails
+    closed). Cap it elsewhere (e.g. the serializer or schema).
+  - Both front ends: a list ``rbac_context`` holding an array or object (a
+    nested value: ``[["A"]]``, ``[{"a": 1}]``, ``["A", ["B"]]``) is refused,
+    a 400 validation problem naming ``rbac_context`` (``invalid``, "A context
+    is a string, not an array or object."), before any grant
+    (``access.InvalidContext``): a context is a string. Such values were
+    flattened and each checked, at a cost quadratic in the body with a
+    conditional grant. A number, bool or ``null`` in the list still names no
+    context.
+  - Both front ends: at the request level, a reserved ``rbac_context`` (a
+    ``str``, or a value of a list) in a JSON object body of a PUT or POST,
+    and of a PATCH through ninja's ``rbac_load``, is refused (400
+    ``reserved_rbac_context``) whatever a ``contexts_from`` of your own
+    names, ``None`` included. One that left the column out let
+    ``["__SOME_CONTEXT__"]`` through the request-level check (as on master),
+    where every grant is also held; one returning ``None`` let
+    ``authorize_write``, or a PATCH through ``rbac_load`` alone, store an
+    object there. Elsewhere (a PUT keeping the object's context, DRF's
+    PATCH, a list body, a field aliased onto the column) the check after the
+    save catches it (DRF's viewsets, ``crud_router``, ``save_checked``),
+    whose answer depends on the grants. The request-level refusals come
+    before any grant, in order (after a 403 for contexts that cannot be
+    read, in a cycle or raising, which only code of your own makes): a
+    reserved context among those written (those ``contexts_from``
+    returns), then an array or object in a list ``rbac_context``
+    (``InvalidContext``), then a reserved ``rbac_context`` of the body.
+  - DRF: an ``AccessError`` subclass of ``ReservedContext``,
+    ``PrimaryKeyChanged`` or ``InvalidContext`` with a code or message of its
+    own keeps them, as on ninja (with uniform errors on); it was a 400
+    ``invalid`` with a generic message, or its code was ``invalid``.
+  - Both front ends: each ``str`` context is evaluated once in the check that
+    one of the contexts allows the request (a ``contexts_from`` naming one
+    context again and again cost that many evaluations, as on master).
+
+  An operation without ``Form`` parameters that reads ``request.POST`` itself
+  must read every value with ``getlist``, or use ``save_checked``
+  (``docs/ninja.rst``).
+
+* A body whose contexts were nested deeply (an ``rbac_context`` of about 1000 or
+  more nested arrays, which ``json.loads`` reads on Python 3.12 and later; 3.11's
+  refuses such a body first, a 400 ``parse_error``) was a 500 from every write
+  endpoint of both front ends, for any user, the anonymous one included: the
+  contexts were read recursively. They are now read iteratively, each once
+  (``access._flattened``), so such a body is answered as any other (a 400: a
+  reserved context nested in it is refused, and an array in a list
+  ``rbac_context`` names no context), and the cost is linear in the body (it
+  was the depth times the number of contexts). Contexts nested in a
+  cycle or that raise when read (only a ``contexts_from`` or a parser of your own
+  makes them; logged at ERROR), or nested deeper than 100 000 (deeper than
+  ``json.loads`` reads before Python 3.14, whose reads about 116 000; logged at
+  WARNING) are refused (403), rather than read without end or answered with a
+  500.
+
+**Docs:**
+
+* A ``contexts_from`` and an operator function get the request body the view
+  then saves (or, for an object check, the object itself), not a copy: they must
+  read it and never change it (``body.get``, not ``body.pop``). A change is a bug
+  in that code, and is saved. Stated in the ``contexts_from`` contract
+  (``access.body_contexts``, the DRF and ninja pages) and the operator semantics
+  (``docs/policies.rst``).
+
 v0.11.1
 ====================
 

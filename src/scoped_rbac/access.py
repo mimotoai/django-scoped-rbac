@@ -13,8 +13,9 @@ from typing import Any
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models, transaction
 from django.db.models import Q, QuerySet
+from django.utils.functional import LazyObject, Promise
 
-from . import policy
+from . import bodies, policy
 from .conf import (
     conditional_list_max_rows,
     policy_for_authenticated,
@@ -59,6 +60,16 @@ class ReservedContext(AccessError):
         f"{SOME_CONTEXT!r}) and the context {_ANY_CONTEXT!r} are reserved and "
         "cannot be assigned to an object."
     )
+
+
+class InvalidContext(AccessError):
+    """A body's list ``rbac_context`` holding an array or object: a context is a
+    string, and an array or object in the list names none. A 400 naming the
+    field, before any grant is evaluated."""
+
+    code = "invalid"
+    field = "rbac_context"
+    default_message = "A context is a string, not an array or object."
 
 
 class PrimaryKeyChanged(AccessError):
@@ -215,15 +226,108 @@ _INVISIBLE_FILLERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
 _INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Mn", "Me"})
 
 
+class _Unnamed:
+    """A context that is not a ``str`` (a lazy string, a ``UserString``, an
+    object passing as a ``str``, ``bytes``, a number, a value of your own): it
+    names no context of a policy, so only a grant in every context (``"*"``)
+    reaches it. One per value, equal only to itself. Its ``value`` is the
+    value given, never read."""
+
+    __slots__ = ("value",)
+
+    def __init__(self, value):
+        self.value = value
+
+    def __repr__(self):
+        kind = type(self.value)
+        return f"<not a context name: a {kind.__module__}.{kind.__qualname__}>"
+
+
+def context_name(context):
+    """
+    `context` in the one shape the checks read, the name a policy is looked
+    up by. A context name is a ``str`` and nothing else: a ``str`` is the
+    exact ``str`` of its characters (a subclass, such as a ``StrEnum`` member,
+    as its value; one hashing or comparing as another name as its own
+    characters). Any other value names no context (`_Unnamed`), which only a
+    grant in every context (``"*"``) reaches: a lazy string
+    (``gettext_lazy``, ``lazystr``), a ``collections.UserString``, an object
+    passing as a ``str`` (a ``SimpleLazyObject``), ``bytes``, a number, a
+    value of your own. Such a value is never read (no ``str()``, and a lazy
+    one's function is not called). The first value of each type read so is
+    logged at WARNING, once per process, naming its type (never its value):
+    the log stays bounded whatever a request sends. Most come from Python
+    code of your own (a ``contexts_for``, a ``contexts_from``, an
+    ``rbac_context`` set in memory), which should give ``str`` contexts; a
+    number a request body names is logged too. ``None`` (a JSON ``null``, a
+    column without a value) names no context either, and is not logged. So
+    no value can find a policy's context by hashing and comparing as its
+    name (``"__SOME_CONTEXT__"`` included) without being that name.
+    """
+    kind = type(context)
+    if kind is str or kind is _Unnamed:
+        return context
+    if issubclass(kind, str):
+        return str.__str__(context)
+    if context is not None:
+        _log_unnamed(context)
+    return _Unnamed(context)
+
+
+def _exact_str(value):
+    """The exact ``str`` of the characters of `value`, a ``str`` (subclasses
+    included), or ``None`` for any other value. ``str.__str__`` reads the
+    characters, not a subclass's ``__str__``, ``__hash__`` or ``__eq__``. Only
+    `value`'s type is looked at (``isinstance`` would ask an object passing as
+    a ``str``, a ``SimpleLazyObject``, for its ``__class__``, calling its
+    function)."""
+    kind = type(value)
+    if kind is str:
+        return value
+    if issubclass(kind, str):
+        return str.__str__(value)
+    return None
+
+
+#: The types of context already logged as naming no context, by name
+#: (module, qualified name): each is logged once per process. By name, not the
+#: type itself, so a type made again and again (``lazy()`` makes a
+#: ``__proxy__`` class per call) is logged once and not kept alive; names are
+#: fixed by code, not by requests, so the set stays small.
+_LOGGED_TYPES: set[tuple[str, str]] = set()
+
+
+def _log_unnamed(context):
+    """Log that `context`, not a ``str``, names no context, if no value of
+    its type was logged before: by its type, as its value is your data (and
+    reading it could call a lazy function)."""
+    kind = type(context)
+    name = (kind.__module__, kind.__qualname__)
+    if name in _LOGGED_TYPES:
+        return
+    _LOGGED_TYPES.add(name)
+    logger.warning(
+        'A context of type %s.%s is not a str: it names no context, so only a '
+        'grant in every context ("*") reaches it. Give contexts as str (e.g. '
+        'from contexts_for or contexts_from).',
+        *name,
+    )
+
+
 def is_reserved_context(context):
     """
     True if `context` is in the reserved namespace: after NFKC normalisation,
     removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
     filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
-    with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). Non-string contexts
-    are never reserved.
+    with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). It is read as
+    :func:`context_name` reads it, without logging: a ``str`` (subclasses
+    included) by its characters. A context that is not a ``str`` (a lazy
+    string, a ``UserString``, ``bytes``, a number, a value of your own) is
+    never reserved: it names no context, so only a grant in every context
+    (``"*"``) reaches it.
     """
-    if not isinstance(context, str):
+    context = _exact_str(context)
+    if context is None:
         return False
     normalized = unicodedata.normalize("NFKC", context)
     visible = "".join(
@@ -276,8 +380,10 @@ def _stored_column(instance: models.Model, db: str):
 
 
 def may_act_in(request, permission: Permission, context: str, resource=None) -> bool:
+    """Whether `permission` is allowed in `context` (read as
+    :func:`context_name` reads it) on `resource`."""
     return policy_for(request).should_allow(
-        permission, context, cel_resource(request, resource)
+        permission, context_name(context), cel_resource(request, resource)
     )
 
 
@@ -309,17 +415,24 @@ def body_contexts(content) -> list | None:
     The contexts a request body writes, the default ``contexts_from``
     (``IsAuthorized.contexts_from`` without a serializer ``contexts_from``, and
     the ninja ``default_contexts_from``): its ``rbac_context`` column, each
-    value of a list (e.g. a form field given more than once, each of which
-    :func:`authorize_request` then requires), or ``None`` when the body has
-    none (it writes no context; :func:`request_contexts` then decides by
-    method). A body's ``rbac_contexts`` is not among them: a model that writes
-    several contexts names them in a ``contexts_from`` of its own (any one
-    allowed suffices there).
+    value of an array (any sequence but a string,
+    :func:`scoped_rbac.bodies.is_array`; e.g. a JSON array or a list ``Form``
+    field, each value of which :func:`authorize_request` then requires), or
+    ``None``
+    when the body has none (it writes no context; :func:`request_contexts`
+    then decides by method). A body's ``rbac_contexts`` is not among them: a
+    model that writes several contexts names them in a ``contexts_from`` of
+    its own (any one allowed suffices there).
 
     The ``contexts_from`` contract, for every front end and building block:
     given the body as a mapping (``{}`` for a body that is not a JSON object,
-    see :func:`body_mapping`), return the contexts it writes (a list), or
-    ``None`` when it writes none.
+    see :func:`body_mapping`; the array of a list body, see
+    :func:`contexts_body`), return the contexts it writes (any sequence; a
+    string, :func:`scoped_rbac.bodies.is_array`, is one context), or ``None``
+    when it writes none. The body is the very one the view then saves: a
+    ``contexts_from`` reads it and must not change it (``body.get("x")``,
+    never ``body.pop("x")``); one that does is a bug in it, and what it
+    changed is saved.
     """
     if not isinstance(content, Mapping) or "rbac_context" not in content:
         return None
@@ -335,9 +448,10 @@ def body_mapping(content) -> Mapping:
 
 def contexts_body(content):
     """`content` (a parsed body) as a ``contexts_from`` gets it, on both front
-    ends: a mapping or a list (e.g. a bulk create) as it is, ``{}`` for a JSON
-    string, number or null."""
-    return content if isinstance(content, (Mapping, list)) else {}
+    ends: a mapping or an array (:func:`scoped_rbac.bodies.is_array`, e.g. the
+    list of a bulk create) as it is, ``{}`` for a JSON string, number or
+    null."""
+    return content if isinstance(content, Mapping) or bodies.is_array(content) else {}
 
 
 def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
@@ -345,7 +459,12 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
     A ``contexts_from`` built from `item_contexts`, the contexts one object
     body writes (or ``None``), that also takes a list body (a bulk create):
     the union of what its object items write; an item that is not an object
-    writes none. ``None`` when nothing writes a context::
+    writes none. A list body is any array
+    (:func:`scoped_rbac.bodies.is_array`). ``None`` when nothing writes a
+    context. Each ``str`` is kept once, in order, told by its characters
+    (:func:`context_name`); a context that is not a ``str`` is kept as it is,
+    every time, without comparing it (it names no context, and a comparison
+    could evaluate it, or let it pass as a reserved name)::
 
         @access.contexts_of_each
         def contexts_from(item):
@@ -356,8 +475,8 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
 
     @functools.wraps(item_contexts)
     def contexts_from(body):
-        items = body if isinstance(body, list) else [body]
-        written, writes = [], False
+        items = body if bodies.is_array(body) else [body]
+        written, names, writes = [], set(), False
         for item in items:
             if not isinstance(item, Mapping):
                 continue
@@ -365,7 +484,13 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
             if contexts is None:
                 continue
             writes = True
-            written.extend(c for c in as_contexts(contexts) if c not in written)
+            for context in as_contexts(contexts):
+                name = _exact_str(context)
+                if name is None:
+                    written.append(context)
+                elif name not in names:
+                    names.add(name)
+                    written.append(context)
         return written if writes else None
 
     return contexts_from
@@ -373,34 +498,66 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
 
 def as_contexts(value):
     """`value`, contexts as a ``contexts_from`` or a caller gives them, in the
-    one shape every check reads: ``None`` stays ``None`` (no context written),
-    a ``str`` is one context (not its characters), any other iterable a
-    list."""
+    one shape every check reads: ``None`` stays ``None`` (no context
+    written); an array (:func:`scoped_rbac.bodies.is_array`) or any other
+    iterable (a set, a generator, a ``QuerySet``, an iterable of your own) is
+    a list of its items; a string is one context, not its characters: a
+    sequence that is not an array (a ``str``, ``bytes``, ``UserString``,
+    ...); so is a lazy value, never evaluated (a
+    ``django.utils.functional.Promise``, e.g. ``gettext_lazy``, or a
+    ``LazyObject``, e.g. a ``SimpleLazyObject``, even one standing for a
+    list), and any value that cannot be iterated (a number, an object). It is
+    told by `value`'s type. A context that is not a ``str`` then names no
+    context (:func:`context_name`)."""
     if value is None:
         return None
-    if isinstance(value, str):
+    kind = type(value)
+    if issubclass(kind, Promise | LazyObject):
         return [value]
-    return list(value)
+    if bodies.is_array(value):
+        return list(value)
+    if issubclass(kind, Sequence):
+        return [value]
+    try:
+        items = iter(value)
+    except TypeError:  # not iterable: one value
+        return [value]
+    return list(items)
 
 
 def call_contexts_from(contexts_from, body, *, where: str | None = None):
     """``contexts_from(body)``, failing closed: one that raises on a body
     shape it does not expect (an ``AttributeError``, ``TypeError``,
-    ``KeyError`` or ``ValueError``, e.g. ``body.get`` on a list) names no
-    context that could be allowed (``[]``: the request is refused, 403), on
-    both front ends, rather than a 500. It is most likely a bug in the
-    ``contexts_from``: the error is logged at ERROR with its traceback, naming
-    `where` (the view or operation) and the ``contexts_from``."""
+    ``KeyError`` or ``ValueError``, e.g. ``body.get`` on a list), or returns
+    contexts that cannot be read (a sequence of your own raising when read),
+    names no context that could be allowed (``[]``: the request is refused,
+    403), on both front ends, rather than a 500. It is most likely a bug in
+    the ``contexts_from``: the error is logged at ERROR with its traceback,
+    naming `where` (the view or operation) and the ``contexts_from``. A
+    ``TimeoutError`` (e.g. a deadline) is raised."""
+    where = f" ({where})" if where else ""
     try:
-        return as_contexts(contexts_from(body))
+        contexts = contexts_from(body)
     except (AttributeError, TypeError, KeyError, ValueError):
         logger.exception(
             "contexts_from %r%s raised on a %s body; the request is refused "
             "(403). Fix it to take every body shape (see "
             "access.contexts_of_each).",
             contexts_from,
-            f" ({where})" if where else "",
+            where,
             type(body).__name__,
+        )
+        return []
+    try:
+        return as_contexts(contexts)
+    except TimeoutError:
+        raise
+    except Exception:
+        logger.exception(
+            "contexts_from %r%s returned contexts that cannot be read; the "
+            "request is refused (403).",
+            contexts_from,
+            where,
         )
         return []
 
@@ -434,7 +591,10 @@ def request_contexts(method: str, content, contexts, *, put_keeps_context: bool)
 
 
 def _listed(value) -> list:
-    return list(value) if isinstance(value, (list, tuple)) else [value]
+    """`value`, a body's column, as its values: each item of an array
+    (:func:`scoped_rbac.bodies.is_array`), else itself (a string is one
+    value)."""
+    return list(value) if bodies.is_array(value) else [value]
 
 
 def may_request(
@@ -446,16 +606,43 @@ def may_request(
     allow_undetermined: bool = False,
 ) -> bool:
     """True if `permission` is allowed in any of `contexts` for `resource`. A
-    context that is a list (e.g. a repeated form field's values, from a
-    ``contexts_from`` of your own) stands for each of its contexts, any one of
-    which suffices too.
+    context that is an array (:func:`scoped_rbac.bodies.is_array`: a list, a
+    tuple or any other sequence but a string, e.g. a repeated form field's
+    values, from a ``contexts_from`` of your own) stands for each of its
+    contexts, any one of which suffices too.
 
     With `allow_undetermined`, an ``UNDETERMINED`` decision also passes: only
     ``DENIED`` fails. It is for a gate with no resource (e.g. a GET list) whose
     every later check is per object and fails closed, so that a grant conditional
     on the objects' fields can reach those checks."""
+    return _may_request_in(
+        request,
+        permission,
+        _flattened(contexts),
+        resource,
+        allow_undetermined=allow_undetermined,
+    )
+
+
+def _may_request_in(
+    request, permission, names: Iterable, resource, *, allow_undetermined: bool
+) -> bool:
+    """:func:`may_request` in `names`, contexts already read
+    (:func:`_flattened`). Every name of no context (`_Unnamed`) is decided
+    alike (only a grant in every context reaches it): the first is
+    evaluated, the others skipped; each ``str`` name is evaluated once."""
     effective_policy = policy_for(request)
-    for context in _flattened(contexts):
+    unnamed_read = False
+    read = set()
+    for context in names:
+        if type(context) is _Unnamed:
+            if unnamed_read:
+                continue
+            unnamed_read = True
+        elif context in read:
+            continue
+        else:
+            read.add(context)
         if allow_undetermined:
             decision = effective_policy.evaluate(permission, context, resource)
             if decision is not policy.Decision.DENIED:
@@ -465,19 +652,81 @@ def may_request(
     return False
 
 
+#: The deepest arrays of contexts are read to (``json.loads`` reads a body
+#: nested about 10 000 deep, not 20 000): deeper, they are refused, as a cycle
+#: is.
+_MAX_CONTEXTS_DEPTH = 100_000
+
+_END = object()
+
+
 def _flattened(contexts):
-    for context in contexts:
-        if isinstance(context, (list, tuple)):
-            yield from _flattened(context)
+    """
+    Each context of `contexts`, each of whose arrays
+    (:func:`scoped_rbac.bodies.is_array`) stands for each of its own: read
+    with a stack of iterators, so contexts nested to any depth are read once
+    each where they appear (no recursion), each as :func:`context_name`
+    reads it: linear in the size of a JSON body, whose arrays are never
+    shared. An array of your own shared at several places is read at each
+    (contexts sharing a sub-array at every level, ``a = [b, b]``, ``b = [c,
+    c]``, ..., cost reads exponential in their depth).
+    Contexts that cannot be read to their end name no context that could be
+    allowed: refused (`AccessDenied`), rather than read without end or
+    answered with a 500. That is an array holding itself at any depth (a
+    cycle) and an array that raises when it is read (only a ``contexts_from``
+    or a parser of your own can give them: logged at ERROR), and arrays
+    nested deeper than ``_MAX_CONTEXTS_DEPTH`` (e.g. a sequence of your own
+    making a new, deeper one each time it is read, or a JSON body on a Python
+    whose ``json.loads`` reads that deep, 3.14: logged at WARNING). A
+    ``TimeoutError`` (e.g. a deadline) is not a refusal: it is raised.
+    """
+    pending = [(iter(contexts), contexts)]
+    # The arrays being read, by id; each is kept alive on `pending`.
+    reading = {id(contexts)}
+    while pending:
+        try:
+            context = next(pending[-1][0], _END)
+            nested = context is not _END and bodies.is_array(context)
+            if nested:
+                if id(context) in reading:
+                    _refuse_contexts("nested in a cycle (an array holding itself)")
+                if len(pending) > _MAX_CONTEXTS_DEPTH:
+                    _refuse_contexts(
+                        f"nested over {_MAX_CONTEXTS_DEPTH} deep",
+                        level=logging.WARNING,
+                    )
+                items = iter(context)
+        except (AccessDenied, TimeoutError):
+            raise
+        except Exception:
+            logger.exception(
+                "Contexts that cannot be read (an array raised when read); the "
+                "request is refused (403)."
+            )
+            raise AccessDenied() from None
+        if context is _END:
+            reading.discard(id(pending.pop()[1]))
+        elif nested:
+            reading.add(id(context))
+            pending.append((items, context))
         else:
-            yield context
+            yield context_name(context)
+
+
+def _refuse_contexts(why: str, level: int = logging.ERROR):
+    logger.log(level, "Contexts %s; the request is refused (403).", why)
+    raise AccessDenied()
 
 
 def usable_contexts(contexts: Iterable[str]) -> list[str]:
-    """`contexts` without the reserved ones (:func:`is_reserved_context`): an
-    object's context of ``__SOME_CONTEXT__`` (where every grant is also held),
-    ``"*"`` or ``__x`` grants nothing. Every object check and the per-object
-    list path read an object's contexts through it."""
+    """`contexts` as given, without the reserved ones
+    (:func:`is_reserved_context`, which reads each as :func:`context_name`
+    does): an object's context of ``__SOME_CONTEXT__`` (where every grant is
+    also held), ``"*"`` or ``__x`` grants nothing. Every object check and the
+    per-object list path read an object's contexts through it; the policy is
+    then looked up by each one's :func:`context_name`. An object's contexts
+    are not flattened: an array among them names no context (only ``"*"``
+    reaches it), as before."""
     return [c for c in as_contexts(contexts) or () if not is_reserved_context(c)]
 
 
@@ -541,34 +790,195 @@ def authorize_request(
     :func:`body_contexts`: its ``rbac_context``), so a write without a
     post-save check (``rbac_load`` alone, no ``save_checked``) lands only in a
     context the user may write it in. A body whose ``rbac_context`` is a list
-    (a form field given more than once, of which a single-valued form
-    parameter reads one value) needs `permission` in each of its values: the
-    object's one ``rbac_context`` may be any of them.
+    (a JSON array, a list ``Form`` field; e.g. a bulk create writing an
+    object in each) needs `permission` in each of its values, each checked as
+    the object written there: `resource` with that value as its
+    ``rbac_context``, which its conditions read (a negated one, ``rbac_context
+    != 'x'``, is true of the list ``["x"]``, not of ``"x"``; a positive one,
+    ``rbac_context == 'x'``, of ``"x"``, not of ``["x"]``). A ``str`` value
+    is read as the exact ``str`` of its characters; a number, bool or
+    ``null`` names no context (only ``"*"`` reaches it); an array or object
+    in the list is refused (`InvalidContext`, 400, naming the field) before
+    any grant, as a context is a string. Each of `contexts` that is a
+    ``str`` value of the list is read with that value too; any other (one a
+    ``contexts_from`` names from elsewhere, or one that is not a ``str``) is
+    checked with `resource` as it is. When every one of `contexts` is a
+    ``str`` value of the list (as by default), every value allowing the
+    request, one does. Each distinct value is checked once: a ``str`` by its
+    characters, a number, bool or ``null`` by its type and value (a float by
+    its exact bits), any other value (from Python code of your own) each
+    time; and `resource` is copied only for a value whose check evaluates a
+    condition.
 
-    `contexts` that are `written` (the default: the contexts a body writes, or
-    any a caller names) are refused first if one is reserved (``__``-prefixed,
-    ``__SOME_CONTEXT__`` included, under which every grant is also held, or
-    ``"*"``), whatever the user's grants and whatever `resource` is
-    (`ReservedContext`, 400), as the post-save check refuses an object saved
-    in one. Only the library's own ``SOME_CONTEXT``, standing for "any
-    context" where nothing is written (a list, a GET, a PATCH or PUT writing
-    no context: ``written=False``), is not.
+    Before any grant is evaluated, in this order (each a 400):
+
+    1. `contexts` that are `written` (the default: the contexts a body
+       writes, or any a caller names) are refused if one is reserved
+       (``__``-prefixed, ``__SOME_CONTEXT__`` included, under which every
+       grant is also held, or ``"*"``: `ReservedContext`), whatever the
+       user's grants, as the post-save check refuses an object saved in one.
+       Only the library's own ``SOME_CONTEXT``, standing for "any context"
+       where nothing is written (a list, a GET, a PATCH or PUT writing no
+       context: ``written=False``), is not;
+    2. a list ``rbac_context`` in `resource` holding an array or object
+       (`InvalidContext`);
+    3. a reserved ``rbac_context`` in `resource` (a ``str``, or a value of a
+       list: `ReservedContext`), whatever ``contexts_from`` names (``None``
+       included, ``written=False``): a body's column is what a write writes.
+       Only a write has a body as `resource` here (a read's is ``None``).
 
     Every call evaluates the check (a write's hooks may make it two or three
-    times, each seeing the body as it is then).
+    times, each seeing the body as it is then). The contexts are read
+    (:func:`_flattened`) once, for both checks.
     """
+    names = list(_flattened(contexts))
     if written:
-        check_not_reserved(_flattened(contexts))
-    if not may_request(
-        request, permission, contexts, resource, allow_undetermined=list_request
-    ):
-        raise AccessDenied()
+        check_not_reserved(names)
     column = resource.get("rbac_context") if isinstance(resource, Mapping) else None
-    if isinstance(column, (list, tuple)) and not (
-        column
-        and all(may_request(request, permission, [value], resource) for value in column)
+    # The body's column is what a write writes, whatever contexts_from names
+    # (None included: written=False, the body as the resource); a read has no
+    # body here (its resource is None).
+    if not bodies.is_array(column):
+        if is_reserved_context(column):
+            raise ReservedContext()
+        if not _may_request_in(
+            request, permission, names, resource, allow_undetermined=list_request
+        ):
+            raise AccessDenied()
+        return
+    # By type: isinstance would read a lazy object's __class__, evaluating it.
+    if any(
+        bodies.is_array(value) or issubclass(type(value), Mapping) for value in column
     ):
+        raise InvalidContext()
+    if any(is_reserved_context(value) for value in column):
+        raise ReservedContext()
+    value_resources = _check_each_value(request, permission, column, resource)
+    if names and all(type(name) is str and name in value_resources for name in names):
+        return  # Each is a value of the column, every one of which allows it.
+    effective_policy = policy_for(request)
+
+    def whole():
+        return resource
+
+    unnamed_read = False
+    read = set()
+    for name in names:
+        if type(name) is _Unnamed:
+            if unnamed_read:
+                continue
+            unnamed_read = True
+            name_resource = whole
+        else:
+            if name in read:
+                continue
+            read.add(name)
+            name_resource = value_resources.get(name, whole)
+        if _decided(
+            effective_policy,
+            permission,
+            name,
+            name_resource,
+            allow_undetermined=list_request,
+        ):
+            return
+    raise AccessDenied()
+
+
+def check_column_not_reserved(content) -> None:
+    """Raise `ReservedContext` if the body `content` (a mapping) has a reserved
+    ``rbac_context`` (a ``str``, or a value of a list): what a write writes,
+    whatever its ``contexts_from`` names."""
+    column = body_mapping(content).get("rbac_context")
+    values = column if bodies.is_array(column) else (column,)
+    if any(is_reserved_context(value) for value in values):
+        raise ReservedContext()
+
+
+def _check_each_value(request, permission, column, resource) -> dict:
+    """
+    Raise `AccessDenied` unless `permission` is allowed in each value of
+    `column`, a body's list ``rbac_context`` of values that are not arrays or
+    objects, each checked as the object written there: `resource` with that
+    value as its ``rbac_context`` (a ``str`` as the exact ``str`` of its
+    characters; built only if a condition is evaluated). A value that is not
+    a ``str`` names no context (:func:`context_name`). Each distinct value is
+    checked once: a ``str`` by its characters; a number, bool or ``null`` by
+    its type and value (a float by its exact bits, so ``-0.0`` is not
+    ``0.0``); any other value (from Python code of your own) each time. Return
+    the resource of each ``str`` value, by its name.
+    """
+    if not column:
         raise AccessDenied()
+    effective_policy = policy_for(request)
+    resources = {}
+    checked = set()
+    for value in column:
+        name = _exact_str(value)
+        key = (str, name) if name is not None else _scalar_key(value)
+        if key is not None:
+            if key in checked:
+                continue
+            checked.add(key)
+        if name is not None:
+            value_resource = resources[name] = _with_rbac_context(resource, name)
+        else:
+            name = context_name(value)
+            value_resource = _with_rbac_context(resource, value)
+        if not _decided(
+            effective_policy,
+            permission,
+            name,
+            value_resource,
+            allow_undetermined=False,
+        ):
+            raise AccessDenied()
+    return resources
+
+
+#: The JSON scalars that are not strings: one of each value is checked.
+_SCALAR_KEYS = frozenset({int, float, bool, type(None)})
+
+
+def _scalar_key(value):
+    """`value`'s key among the values checked, for a JSON scalar that is not
+    a string (by type, so ``True`` is not ``1``; a float by its exact bits,
+    so ``-0.0``, which CEL tells from ``0.0``, is not ``0.0``), else
+    ``None``."""
+    kind = type(value)
+    if kind is float:
+        return (float, value.hex())
+    return (kind, value) if kind in _SCALAR_KEYS else None
+
+
+def _with_rbac_context(resource, value):
+    """A function giving `resource` with `value` as its ``rbac_context`` (a
+    shallow copy, made once, when first asked for)."""
+    made = []
+
+    def made_resource():
+        if not made:
+            made.append({**resource, "rbac_context": value})
+        return made[0]
+
+    return made_resource
+
+
+def _decided(effective_policy, permission, name, resource, *, allow_undetermined):
+    """Whether `permission` is allowed in `name` (``UNDETERMINED`` too with
+    `allow_undetermined`). `resource` is a function giving the resource, asked
+    for only if a condition must be evaluated: a grant allowing in `name`
+    whatever the resource, or none that could, decides without it."""
+    keys = (name, *permission)
+    node = effective_policy.policy
+    if node._grants_outright(keys):
+        return True
+    if not node._may_grant(keys):
+        return False
+    decision = effective_policy.evaluate(permission, name, resource())
+    if allow_undetermined:
+        return decision is not policy.Decision.DENIED
+    return decision is policy.Decision.ALLOWED
 
 
 def scope_queryset(
@@ -802,7 +1212,9 @@ def filter_authorized(
             if count > max_rows:
                 raise ConditionalListTooLarge()
             resource = cel_resource(request, obj)
-            if policy.should_allow(permission, obj.rbac_context, resource):
+            if policy.should_allow(
+                permission, context_name(obj.rbac_context), resource
+            ):
                 allowed_pks.append(obj.pk)
     if not scope.outright and not allowed_pks:
         return queryset.none()
@@ -829,7 +1241,7 @@ def _filter_per_object(queryset, policy, permission, request, contexts_fors, sco
     """
 
     def allowed(obj, contexts, resource):
-        contexts = usable_contexts(contexts)
+        contexts = [context_name(c) for c in usable_contexts(contexts)]
         if not contexts:
             return False
         if scope.unrestricted or any(c in scope.outright for c in contexts):
@@ -954,21 +1366,23 @@ def written_contexts(
 ) -> list[str]:
     """The rbac contexts `instance` is stored in, whichever it has (annotations
     included): its ``rbac_context`` and its ``rbac_contexts``, plus those each
-    of `extra_contexts_for` gives (a front end's custom ``contexts_for``)."""
+    of `extra_contexts_for` gives (a front end's custom ``contexts_for``),
+    read as the request-level check reads a body's (:func:`_flattened`: an
+    array stands for each of its contexts, each named by
+    :func:`context_name`)."""
     contexts = []
     if hasattr(instance, "rbac_context"):
-        value = instance.rbac_context
-        contexts.extend(value if isinstance(value, (list, tuple)) else [value])
+        contexts.append(instance.rbac_context)
     contexts.extend(as_contexts(getattr(instance, "rbac_contexts", None)) or ())
     for contexts_for in extra_contexts_for:
         contexts.extend(as_contexts(contexts_for(instance)) or ())
-    return contexts
+    return list(_flattened(contexts))
 
 
 def check_not_reserved(contexts: Iterable[str]) -> None:
     """Raise `ReservedContext` if any of `contexts` is reserved
     (:func:`is_reserved_context`)."""
-    if any(is_reserved_context(c) for c in contexts):
+    if any(type(c) is not _Unnamed and is_reserved_context(c) for c in contexts):
         raise ReservedContext()
 
 
@@ -1009,6 +1423,20 @@ def _refresh_from(instance: models.Model, fresh: models.Model) -> None:
     instance.__dict__.pop("_prefetched_objects_cache", None)
     instance._state.adding = False
     instance._state.db = fresh._state.db
+
+
+def _moved(before, after) -> bool:
+    """Whether an object's ``rbac_context`` moved from `before` to `after`:
+    told by their characters when both are a ``str``; any other value (one
+    that is not a column, e.g. a property, giving a lazy value) is taken as
+    moved, so it is checked (and names no context), never compared (which
+    could evaluate it)."""
+    if before is _NO_RBAC_CONTEXT:
+        return True
+    before_name, after_name = _exact_str(before), _exact_str(after)
+    if before_name is None or after_name is None:
+        return True
+    return before_name != after_name
 
 
 class SaveCheck:
@@ -1112,8 +1540,8 @@ class SaveCheck:
                 raise PrimaryKeyChanged()
             persisted = self._persisted(saved, db)
             column_after = getattr(persisted, "rbac_context", _NO_RBAC_CONTEXT)
-            moved_column = column_after is not _NO_RBAC_CONTEXT and (
-                column_before is _NO_RBAC_CONTEXT or column_after != column_before
+            moved_column = column_after is not _NO_RBAC_CONTEXT and _moved(
+                column_before, column_after
             )
             self._check_reserved(persisted)
             self.recheck(persisted, column_after if moved_column else None)

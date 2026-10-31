@@ -168,6 +168,9 @@ Statuses of authorization
      - 403 (401 for the anonymous user).
    * - A write into a reserved context (starting ``__``, or ``*``)
      - 400 ``reserved_rbac_context``.
+   * - A list ``rbac_context`` holding an array or object
+     - 400 validation problem, ``rbac_context``: ``invalid``, "A context is a
+       string, not an array or object." (``access.InvalidContext``).
    * - A write that changes the primary key
      - 400 ``primary_key_changed``.
    * - A Role ``definition`` that is a JSON object but not a policy, or has a

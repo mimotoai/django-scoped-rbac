@@ -187,7 +187,10 @@ Queryset
    ``queryset``: a row it leaves out is a 404, identical to a missing one.
 
 ``contexts_from``, ``contexts_for``
-   ``contexts_from=`` takes the raw body and gives the contexts it writes, any one
+   ``contexts_from=`` takes the raw body (the very body the handler then saves:
+   read it, never change it, ``body.get`` not ``body.pop``; a change is a bug
+   in the ``contexts_from``, and is saved) and gives the contexts it writes, in
+   any sequence, a string being one context, any one
    of which allowed suffices (default ``access.body_contexts``: the column it
    writes, its ``rbac_context``, ``""`` when absent, a repeated one needing each
    of its values; not its ``rbac_contexts``: name a writable multi-context field
@@ -247,15 +250,34 @@ read, with the parser ``install_error_handlers`` sets:
 * a form (``application/x-www-form-urlencoded``, ``multipart/form-data``) is
   authorized by ``request.POST``, the fields ninja's ``Form`` parameters read,
   whatever its ``Content-Length`` (under ASGI Django builds ``request.POST`` from
-  the whole body). A field given more than once is the list of every value, and
-  every value is authorized: a repeated ``rbac_context`` (which a single-valued
-  ``Form`` parameter reads one value of) needs each of its values, an
-  ``rbac_contexts`` list counts only through a ``contexts_from`` that names it
-  (any one of its contexts then; ``save_checked`` checks where the object lands),
-  and a condition reads the field as
-  that list (so ``name == 'x'`` is false for ``name=x&name=x``). A single-valued
-  field is thus checked against a superset of what it reads (it may be denied
-  more, never allowed more). A JSON body parameter in a multipart form is a 415.
+  the whole body), as the handler gets them once the parameters are read: by
+  the handler or its ``load`` (``rbac_load``), not by a scrudful ``before``
+  hook, which runs before the parameters are read (a list field given once is
+  then still its value; the library's ``item_check`` reads JSON only). In an
+  operation with ``Form`` parameters, a form field given
+  more than once that is not a list ``Form`` field (a ``list[str]`` ``Form``
+  parameter, or such a field of a ``Form`` schema) is refused, a 400 validation
+  error naming the field, before anything is checked or written: ninja would
+  read one of its values (the last), while a condition would read them all (a
+  negated one, ``name != 'x'``, passes the list of ``name=x&name=x``). That
+  holds for every field of the form, a field the handler reads itself with
+  ``request.POST.getlist`` included: declare it as a list ``Form`` field. The
+  400 comes before ``rbac_load`` looks the object up, alike for any client and
+  any object, existing or not. A list ``Form`` field is the list of its values,
+  even given once (as ninja gives it to the handler); every value is
+  authorized, and a condition reads that list. A list ``rbac_context`` (e.g. a
+  bulk create writing an object in each) needs each of its values, each checked
+  as the object written there: a condition reads that value as its
+  ``rbac_context``, in the check that one of the contexts allows the request
+  too (so ``rbac_context == 'A'`` passes ``rbac_context=A`` given once, and
+  ``rbac_context != 'secret'`` refuses ``secret`` among others). An
+  ``rbac_contexts`` list counts only through a
+  ``contexts_from`` that names it (any one of its contexts then;
+  ``save_checked`` checks where the object lands). An operation without
+  ``Form`` parameters that reads ``request.POST`` itself is not covered: it
+  must read every value of a field with ``getlist`` (and so authorize what it
+  writes), or use ``save_checked``. A JSON body parameter in a multipart form
+  is a 415.
 
 Use ``save_checked`` too: it re-checks what was written (the object in any one of
 its contexts, and after an update in its new ``rbac_context``), as
@@ -451,7 +473,8 @@ Errors
 ======
 
 ``install_error_handlers`` answers as DRF: access errors (403, 404, 400 reserved
-context, primary key change and ``conditional_list_too_large``, 401 for the
+context, primary key change and ``conditional_list_too_large``, 400 validation
+problem for ``InvalidContext``: ``rbac_context``, ``invalid``; 401 for the
 anonymous), ninja's validation errors as
 400 problems keyed by dotted field path (without ``body``/``query``/``path``
 prefixes), a body that is not JSON as 400 ``parse_error``, a body of another media

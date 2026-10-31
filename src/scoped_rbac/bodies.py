@@ -13,9 +13,11 @@ must be what is validated, in either.
 import codecs
 import io
 import json
+from collections import UserString
+from collections.abc import Sequence
 from typing import Any
 
-__all__ = ["decode_json", "check_read_alike", "is_json_media_type"]
+__all__ = ["decode_json", "check_read_alike", "is_json_media_type", "is_array"]
 
 
 def is_json_media_type(media_type) -> bool:
@@ -109,3 +111,50 @@ def _same(a: Any, b: Any) -> bool:
         elif a != b:
             return False
     return True
+
+
+# Arrays of values
+
+
+#: A JSON body's values that are not arrays, told without the (slower)
+#: ``Sequence`` check: a body's contexts may be many of them.
+_JSON_SCALARS = frozenset({str, dict, int, float, bool, type(None)})
+
+#: The sequences that are one value, not an array of values.
+_SCALAR_SEQUENCES = (str, bytes, bytearray, memoryview, UserString)
+
+
+def is_array(value) -> bool:
+    """
+    Whether `value` is an array of values, as the checks read the contexts a
+    body writes: any ``collections.abc.Sequence`` (a ``list``, a ``tuple``, a
+    sequence of your own, ...) but a string, which is one value: a ``str``,
+    ``bytes``, ``bytearray``, ``memoryview`` or ``collections.UserString``
+    (subclasses included, e.g. a ``StrEnum`` member or a ``SafeString``), or
+    any other string-like sequence, one whose first item is of its own type,
+    one long and equal to its own first item (as each character of a ``str``
+    is a ``str``). An empty sequence of your own is an (empty) array. It is
+    told by `value`'s type: an object only passing as a sequence (a
+    ``SimpleLazyObject``, whose ``__class__`` would evaluate it) is one
+    value, not evaluated.
+    """
+    kind = type(value)
+    if kind is list or kind is tuple:
+        return True
+    if kind in _JSON_SCALARS:
+        return False
+    if not issubclass(kind, Sequence) or issubclass(kind, _SCALAR_SEQUENCES):
+        return False
+    return not _is_string_like(value)
+
+
+def _is_string_like(value) -> bool:
+    """Whether the sequence `value` is made of items like itself, each one
+    long and its own only item: a string of characters."""
+    try:
+        if len(value) == 0:
+            return False
+        first = value[0]
+        return type(first) is type(value) and len(first) == 1 and first[0] == first
+    except Exception:  # a sequence that cannot be read so: not string-like
+        return False

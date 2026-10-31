@@ -137,13 +137,19 @@ _ACCESS_ERROR_STATUSES = {
     access.AccessDenied: 403,
     access.ObjectNotFound: 404,
     access.ReservedContext: 400,
+    access.InvalidContext: 400,
     access.PrimaryKeyChanged: 400,
     access.ConditionalListTooLarge: 400,
 }
 
 
 def from_access_error(exc: access.AccessError) -> tuple[int, dict]:
-    """The status and problem details of an :class:`~scoped_rbac.access.AccessError`."""
+    """The status and problem details of an :class:`~scoped_rbac.access.AccessError`:
+    for :class:`~scoped_rbac.access.InvalidContext`, a validation problem naming
+    its field (by class: an error of your own with a ``field`` answers as its
+    class does)."""
+    if isinstance(exc, access.InvalidContext):
+        return 400, validation_problem({exc.field: [(exc.code, exc.message)]})
     status = 403
     for cls in type(exc).__mro__:
         if cls in _ACCESS_ERROR_STATUSES:

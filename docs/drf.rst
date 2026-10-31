@@ -191,7 +191,11 @@ Validators
    JSON string, number or null), or a list for a list body (a bulk create),
    which it must then handle: ``access.contexts_of_each(item_contexts)`` builds
    one that does (a list writes the union of its objects' contexts; a
-   non-object item writes none). One that raises on a body shape it does not
+   non-object item writes none). It is ``request.data`` itself, which the
+   serializer then saves: read it, never change it (``body.get``, not
+   ``body.pop``; a change is a bug in the ``contexts_from``, and is saved). It
+   may return the contexts in any sequence, a string being one context (see
+   :ref:`writes-contexts-and-conditions`). One that raises on a body shape it does not
    expect (``AttributeError``, ``TypeError``, ``KeyError``, ``ValueError``)
    refuses the request (403) on both front ends, rather than a 500, and is
    logged at ERROR with its traceback, naming the view: fix it. Without it, ``access.body_contexts``: the column
@@ -315,8 +319,14 @@ Errors are problem details while ``UNIFORM_ERRORS`` is on for ``"drf"``. An
 ``access.authorized_list`` or ``access.filter_authorized`` called in a view) is
 answered as the ninja front end answers it: 403 (401 unauthenticated), 404,
 400 ``reserved_rbac_context`` / ``primary_key_changed`` /
-``conditional_list_too_large``, and another subclass with its status, code and
-message. Your own
+``conditional_list_too_large``, ``InvalidContext`` as a validation problem (code
+``invalid``, detail "Invalid input.", its message under ``errors.rbac_context``),
+and another subclass with its status, code and message (a ``field`` attribute of
+your own does not make it a validation problem); a subclass of
+``ReservedContext``, ``PrimaryKeyChanged`` or ``InvalidContext`` keeps a code and
+message of its own. The bodies are the same as ninja's only with uniform errors
+on: off, each front end gives its own (DRF's ``{"detail": ...}``, a list, or field
+errors). Your own
 DRF ``ValidationError`` messages are replaced by scoped-rbac's canonical wording for
 their code (``required``, ``invalid``, ...), unless you raise them with the code
 ``scoped_rbac_invalid``, which keeps the message and reports code ``invalid``:

@@ -80,6 +80,19 @@ def grant(user, definition, *contexts):
     return role
 
 
+#: The names the #55 tests grant in: what the values that are not a str they
+#: try (``"A"``, ``5``, ``1.5``, ``True``, ...) would stand for, read as names.
+NAMES = ("A", "5", "1.5", "True")
+
+
+def granted(user, definition, everywhere):
+    """`user` granted `definition` in each of `NAMES`, and in every context
+    (``"*"``) too when `everywhere`."""
+    grant(user, definition, *NAMES)
+    if everywhere:
+        assign(user, make_role(definition), "*")
+
+
 def tagged(*contexts):
     obj = ExampleTaggedContextsModel.objects.create()
     obj.tags.set([ExampleContextTag.objects.create(ctx=c) for c in contexts])

@@ -19,6 +19,31 @@ def trace_function_is_kept():
     assert sys.gettrace() is before, "the test changed the trace function"
 
 
+@pytest.fixture(autouse=True)
+def no_context_type_logged_yet():
+    """Each test starts with no type of context logged as naming no context
+    (``access`` logs each type once per process), whatever ran before it."""
+    from scoped_rbac import access
+
+    access._LOGGED_TYPES.clear()
+
+
+@pytest.fixture
+def multipart_parses(monkeypatch):
+    """The multipart bodies Django parses (request.POST and request.FILES)."""
+    from django.http import multipartparser
+
+    parsed = []
+    parse = multipartparser.MultiPartParser.parse
+
+    def counted(self):
+        parsed.append(self)
+        return parse(self)
+
+    monkeypatch.setattr(multipartparser.MultiPartParser, "parse", counted)
+    return parsed
+
+
 @pytest.fixture
 def user(django_user_model):
     """A user without grants; tests grant what they need."""

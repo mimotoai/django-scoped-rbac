@@ -283,10 +283,12 @@ def request_content(request) -> dict:
       or a body already read as one (``request.POST``, which makes
       ``request.body`` unavailable): the form's fields, ``request.POST``, as
       ninja's ``Form`` parameters read them, whatever its ``Content-Length``;
-      a field given more than once is the list of every value (a ``Form``
-      parameter reads one of them, or a list parameter all of them), so that
-      each is authorized (:func:`default_contexts_from` checks every context of
-      a list; a condition reads the list);
+      a list ``Form`` field is the list of its values, even given once, and a
+      field given more than once the list of every value (refused, once the
+      ``Form`` parameters are read, unless it is a list field:
+      :meth:`RbacBodyParser.parse_querydict`), so that each is authorized
+      (:func:`default_contexts_from` checks every context of a list, each as
+      the object written there; a condition reads the list);
     - ``{}`` for any other empty body, or one whose ``Content-Length`` is 0 or
       missing (e.g. chunked), whatever it holds, as DRF reads no body then (and
       as :class:`RbacBodyParser` gives a typed body parameter);
@@ -317,13 +319,20 @@ def request_content(request) -> dict:
 _FORM_MEDIA_TYPES = ("application/x-www-form-urlencoded", "multipart/form-data")
 
 
+_FORM_LIST_FIELDS_ATTR = "_scoped_rbac_form_list_fields"
+
+
 def _form_fields(request) -> dict:
-    """``request.POST`` as a mapping: a field given once is its value, a field
-    given more than once the list of every value, so that each is authorized
-    (a single-valued ``Form`` parameter reads one of them, a list parameter all
-    of them)."""
+    """``request.POST`` as a mapping, as the ``Form`` parameters read it, so
+    that each value is authorized: a list field (one ninja's ``Form``
+    parameters read as a list, known once they are read,
+    :meth:`RbacBodyParser.parse_querydict`) is the list of its values, even
+    given once; any other field given once is its value, and given more than
+    once (which a single-valued ``Form`` parameter refuses, or before the
+    parameters are read) the list of every value."""
+    list_fields = getattr(request, _FORM_LIST_FIELDS_ATTR, ())
     return {
-        name: values[0] if len(values) == 1 else values
+        name: values[0] if len(values) == 1 and name not in list_fields else values
         for name, values in request.POST.lists()
     }
 
@@ -413,7 +422,8 @@ def detail_iri(request, url_name: str, pk: Any) -> str:
 def default_contexts_from(content: Mapping) -> list | None:
     """The contexts a body writes, as ``IsAuthorized.contexts_from`` reads them
     (:func:`access.body_contexts`): its ``rbac_context`` (each value of a
-    repeated form field, all required), or ``None`` when it has none. A
+    list, e.g. a list ``Form`` field, all required), or ``None`` when it has
+    none. A
     ``contexts_from`` of your own follows the same contract (the contexts the
     body writes, or ``None``), e.g. for a model that writes several
     contexts."""
@@ -638,11 +648,11 @@ def rbac_load(
 def _contexts_content(request):
     """The body a ``contexts_from`` gets, as :func:`access.contexts_body` makes
     it on both front ends: :func:`request_content` (an object, or a form's
-    fields), or the list of a JSON list body (which ``request_content`` reads
-    as ``{}``)."""
+    fields), or the array of a JSON list body (which ``request_content``
+    reads as ``{}``; any array, :func:`scoped_rbac.bodies.is_array`)."""
     content = request_content(request)
     parsed = getattr(request, _PARSED_BODY_ATTR, _UNPARSED)
-    if not content and isinstance(parsed, list):
+    if not content and bodies.is_array(parsed):
         return parsed
     return content
 
@@ -652,13 +662,14 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
     The destination of a PATCH that writes contexts, after the lookup and the
     object check (where DRF's post-save check of the new ``rbac_context``
     comes): the contexts ``contexts_from`` says the body writes (by default its
-    ``rbac_context``), any one of them (each value of a repeated
-    ``rbac_context``), or nothing when it returns ``None`` (the PATCH writes
-    no context: the object keeps its own), reserved ones
-    refused (400), else one of them must allow the method, with the object as
-    the PATCH would leave it as the resource. A body that cannot be read is
-    not checked here: nothing is written from it (a typed body parameter has
-    already refused it, a handler reading it later refuses it).
+    ``rbac_context``), or nothing when it returns ``None`` (the PATCH writes no
+    context: the object keeps its own), reserved ones refused (400), else one
+    of them must allow the method, with the object as the PATCH would leave it
+    as the resource; each value of a list ``rbac_context`` must allow it, each
+    checked as the object written there (:func:`access.authorize_request`).
+    A body that cannot be read is not checked here: nothing is written from
+    it (a typed body parameter has already refused it, a handler reading it
+    later refuses it).
     """
     try:
         content = _contexts_content(request)
@@ -668,7 +679,10 @@ def _check_patch_destination(request, permission, contexts_from, obj) -> None:
         contexts_from, content, where=f"PATCH of {permission.resource_type}"
     )
     if contexts is None:
-        # It writes no context: the object keeps its own.
+        # It writes no context: the object keeps its own; a reserved column
+        # the body writes all the same is refused (no check after the save
+        # may follow).
+        access.check_column_not_reserved(content)
         return
     resource = {**access.cel_mapping(request, obj), **access.body_mapping(content)}
     access.authorize_request(
@@ -1329,9 +1343,42 @@ class RbacBodyParser(Parser):
     than JSON; 400 ``parse_error`` for a body DRF cannot read. A JSON body
     parameter of a multipart form (a part ninja parses as JSON) is a 415, as
     DRF's front end, which reads only JSON, answers a multipart body. Form and
-    file parameters are read as by ninja's ``Parser``.
-    :func:`install_error_handlers` makes it the API's parser.
+    file parameters are read as by ninja's ``Parser``, but for a form field
+    given more than once that a single-valued parameter reads
+    (:meth:`parse_querydict`). :func:`install_error_handlers` makes it the
+    API's parser.
     """
+
+    def parse_querydict(self, data, list_fields, request):
+        """
+        ninja's reading of `data` (a query string, form fields or files),
+        but a form field (``request.POST``) given more than once that is not
+        one of `list_fields` is refused, a 400 validation error naming each
+        such field (#56). ninja would read one of its values (the last),
+        while every value is authorized (the list of them, which a negated
+        condition, ``name != 'x'``, passes). A list field (a ``list[str]``
+        ``Form`` parameter) reads every value, each of which is authorized.
+        Query parameters and files are read as by ninja. The form is the one
+        already read (by the ``Form`` parameter calling this): a query
+        parameter's call reads none, so that a body read after it is read as
+        before.
+        """
+        if data is _read_form(request):
+            # What _form_fields reads as lists, even given once (as ninja
+            # gives them to the handler), for the checks made after this.
+            setattr(
+                request,
+                _FORM_LIST_FIELDS_ATTR,
+                {*getattr(request, _FORM_LIST_FIELDS_ATTR, ()), *list_fields},
+            )
+            repeated = [
+                name
+                for name, values in data.lists()
+                if len(values) > 1 and name not in list_fields
+            ]
+            if repeated:
+                raise _repeated_form_fields(repeated)
+        return super().parse_querydict(data, list_fields, request)
 
     def parse_body(self, request):
         try:
@@ -1347,6 +1394,36 @@ class RbacBodyParser(Parser):
             # on_exception answers this error instead.
             setattr(exc, _BODY_ERROR_ATTR, True)
             raise
+
+
+def _read_form(request):
+    """The request's form if it has been read (``request.POST`` as a
+    ``WSGIRequest`` or ``ASGIRequest`` keeps it, or a plain ``HttpRequest``'s
+    own), else ``None``: never read here, as reading it would read the body
+    a later parameter reads (a 500 for a JSON body parameter, a multipart
+    body parsed and spooled where only a query parameter is read)."""
+    attributes = vars(request)
+    return attributes.get("_post", attributes.get("POST"))
+
+
+#: The message of a form field given more than once that one value is read of.
+_REPEATED_FIELD_MESSAGE = (
+    "A single value is expected; the field was given more than once."
+)
+
+
+def _repeated_form_fields(names) -> ninja_errors.ValidationError:
+    """The 400 validation error of form fields given more than once, `names`."""
+    error = ninja_errors.ValidationError(
+        [
+            {"type": "repeated", "loc": ("form", name), "msg": _REPEATED_FIELD_MESSAGE}
+            for name in names
+        ]
+    )
+    error.scoped_rbac_errors = [
+        (name, "invalid", _REPEATED_FIELD_MESSAGE) for name in names
+    ]
+    return error
 
 
 def _install_parser(api: NinjaAPI) -> None:

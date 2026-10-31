@@ -38,7 +38,13 @@ def item(user):
 
 
 def asgi_put(
-    user, path, body, content_length, content_type="application/json", method="PUT"
+    user,
+    path,
+    body,
+    content_length,
+    content_type="application/json",
+    method="PUT",
+    query=b"",
 ):
     """Call the view `path` resolves to with an ``ASGIRequest`` built as
     Django's ``ASGIHandler`` builds it, through ninja's
@@ -50,7 +56,7 @@ def asgi_put(
         "type": "http",
         "method": method,
         "path": path,
-        "query_string": b"",
+        "query_string": query,
         "headers": headers,
         "server": ("testserver", 80),
     }
@@ -175,9 +181,11 @@ REPEATED = b"rbac_context=&rbac_context=B&name=x"
 @pytest.mark.parametrize(
     "content_length", [None, 0, "length"], ids=["missing", "zero", "length"]
 )
-def test_a_repeated_form_field_is_checked_with_every_value(
+def test_a_repeated_single_valued_form_field_is_refused(
     user, item, route, method, content_length
 ):
+    # Whatever the Content-Length, the form ninja reads is the one refused:
+    # a field one value is read of, given twice, is a 400 (#56).
     grant(user, {"http.POST": [EXAMPLE]}, "")
     length = len(REPEATED) if content_length == "length" else content_length
     path = f"/ninja/{route}/{item.pk}/" if method == "PUT" else f"/ninja/{route}/"
@@ -191,7 +199,8 @@ def test_a_repeated_form_field_is_checked_with_every_value(
         method=method,
     )
 
-    assert response.status_code == 403, response.content
+    assert response.status_code == 400, response.content
+    assert json.loads(response.content)["errors"].keys() == {"rbac_context"}
     assert not ExampleAccessControlledModel.objects.filter(rbac_context="B").exists()
 
 
@@ -226,3 +235,54 @@ def test_contexts_a_form_names_are_checked_where_the_object_lands(
     )
 
     assert response.status_code == status, response.content
+
+
+# Reading a query parameter reads no form (#56's refusal looks only at a form
+# already read), under ASGI as under WSGI.
+
+
+def test_a_query_parameter_before_a_body_parameter_reads_no_form(
+    user, multipart_parses
+):
+    body = encode_multipart(BOUNDARY, {"payload": json.dumps({"name": "x"})})
+
+    response = asgi_put(
+        user, "/ninja/query-body/", body, len(body), MULTIPART_CONTENT, "POST", b"q=1"
+    )
+
+    assert response.status_code == 415, response.content
+    assert multipart_parses == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(b"--not-a-multipart-body", id="malformed"),
+        pytest.param(
+            encode_multipart(BOUNDARY, {"file": io.BytesIO(b"x" * 4_000_000)}),
+            id="with-a-large-file",
+        ),
+    ],
+)
+def test_a_query_only_write_reads_no_form(user, body, multipart_parses):
+    response = asgi_put(
+        user, "/ninja/query-only/", body, len(body), MULTIPART_CONTENT, "POST", b"q=1"
+    )
+
+    assert response.status_code == 200, response.content
+    assert json.loads(response.content) == {"q": "1"}
+    assert multipart_parses == []
+
+
+@pytest.mark.parametrize("route", ["form", "form-async"])
+def test_a_repeated_field_of_a_multipart_form_is_refused(user, route):
+    grant(user, {"http.POST": [EXAMPLE]}, "")
+    body = encode_multipart(BOUNDARY, {"rbac_context": ["", "B"], "name": "x"})
+
+    response = asgi_put(
+        user, f"/ninja/{route}/", body, len(body), MULTIPART_CONTENT, "POST"
+    )
+
+    assert response.status_code == 400, response.content
+    assert json.loads(response.content)["errors"].keys() == {"rbac_context"}
+    assert not ExampleAccessControlledModel.objects.exists()
