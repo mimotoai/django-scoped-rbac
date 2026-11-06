@@ -6,8 +6,8 @@ each front end's mount (design section 6).
 import pytest
 from django.utils.http import http_date, quote_etag
 
-from scoped_rbac import access
-from scoped_rbac.models import Role
+from scoped_rbac import access, conditional
+from scoped_rbac.models import Role, model_etag
 
 from ..helpers import PERMISSION_DENIED, RA, ROLE, assign, grant, make_role, user_link
 from .exchanges import HSR_LINK, call, hsr_get, split_links
@@ -250,10 +250,17 @@ def test_list_envelope_filtered_and_paged(front_end, reader):
 
     base = "http://testserver{mount}scoped-rbac/roles/"
     assert exchange.status == 200, exchange
+    # The validators of the whole list the reader sees (#62), not of the page:
+    # the hidden role in "B" counts for neither.
+    shown = Role.objects.filter(pk__in=[role.pk for role in in_a])
+    newest = max(role.modified_at for role in in_a)
     assert exchange.headers == {
+        "ETag": quote_etag(conditional.list_etag(shown, model_etag)),
+        "Last-Modified": http_date(newest.timestamp()),
         "Link": doc_links(f"{ROLE}.list"),
         "Content-Type": "application/json",
     }
+    assert exchange.headers["ETag"].startswith('"3-')
     item_links = ", ".join(
         [
             f'<{SEMANTIC}/schemas/{ROLE}.json>; rel="describedby"; '

@@ -174,27 +174,23 @@ def test_visible_rows_without_a_list_grant_are_none(user, rf):
 
 # Outside the test transaction pytest-django wraps a test in.
 @pytest.mark.django_db(transaction=True)
-def test_collection_locked_needs_a_transaction():
+def test_lock_collection_needs_a_transaction():
     from django.db.transaction import TransactionManagementError
 
     with pytest.raises(TransactionManagementError):
-        with conditional.collection_locked(Role, "default"):
-            pass
+        conditional.lock_collection(Role, "default")
 
 
 @pytest.mark.django_db
-def test_collection_locked_creates_one_row_per_model():
+def test_lock_collection_creates_one_row_per_model():
     from django.db import transaction
 
     from scoped_rbac.models import CollectionLock
 
     with transaction.atomic():
-        with conditional.collection_locked(Role, "default"):
-            pass
-        with conditional.collection_locked(Role, "default"):
-            pass
-        with conditional.collection_locked(RoleAssignment, "default"):
-            pass
+        conditional.lock_collection(Role, "default")
+        conditional.lock_collection(Role, "default")
+        conditional.lock_collection(RoleAssignment, "default")
 
     assert {lock.label: lock.holds for lock in CollectionLock.objects.all()} == {
         "scoped_rbac.role": 2,
@@ -203,16 +199,14 @@ def test_collection_locked_creates_one_row_per_model():
 
 
 @pytest.mark.django_db
-def test_collection_locked_issues_an_update_first():
+def test_lock_collection_issues_an_update_first():
     from django.db import connection, transaction
     from django.test.utils import CaptureQueriesContext
 
     with transaction.atomic():
-        with conditional.collection_locked(Role, "default"):
-            pass
+        conditional.lock_collection(Role, "default")
         with CaptureQueriesContext(connection) as queries:
-            with conditional.collection_locked(Role, "default"):
-                pass
+            conditional.lock_collection(Role, "default")
 
     assert len(queries.captured_queries) == 1
     assert queries.captured_queries[0]["sql"].startswith("UPDATE")

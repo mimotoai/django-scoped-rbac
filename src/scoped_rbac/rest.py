@@ -14,7 +14,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
-from django.db import models, router
+from django.db import DEFAULT_DB_ALIAS, models, router, transaction
 from django.http import Http404
 from django.urls import NoReverseMatch
 from rest_framework.exceptions import (
@@ -32,7 +32,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AND, NOT, OR, AllowAny
 from rest_framework.renderers import JSONRenderer
-from rest_framework.request import Request
+from rest_framework.request import Request, clone_request
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
 from rest_framework.views import APIView
@@ -45,7 +45,7 @@ from scrudful.rest_framework import (
 )
 from scrudful.rest_framework import exception_handler as scrudful_exception_handler
 
-from . import access, bodies, problems, semantic
+from . import access, bodies, conditional, problems, semantic
 from .filters import AccessAPIError, RbacFilter  # noqa: F401  (re-exported)
 from .models import (
     Role,
@@ -473,6 +473,24 @@ def _class_iri(cls):
     return value if isinstance(value, str) else None
 
 
+def _list_validator(compute, item_func):
+    """A ``Meta.list_etag_func`` / ``list_last_modified_func`` of an
+    :class:`AccessControlledModelViewSet`: `compute`
+    (:func:`conditional.list_etag` or :func:`conditional.list_last_modified`)
+    of the view's :meth:`~AccessControlledModelViewSet.rbac_list_rows` with
+    the item validator `item_func`; ``None`` where those are ``None``."""
+
+    def validator(view, request, **kwargs):
+        if request.method in ("GET", "HEAD"):
+            # The page first: a request whose page is a 400 or 404 ignores its
+            # preconditions (RFC 9110 §13.2.1), never a 304.
+            view.rbac_list_page(request)
+        rows = view.rbac_list_rows(request)
+        return None if rows is None else compute(rows, item_func)
+
+    return validator
+
+
 def _link_defaults(cls):
     """The item and ``list_`` schema/context Link options of `cls`: from
     :func:`semantic.link_options` (which records that DRF serves the IRI) when the
@@ -841,6 +859,21 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             ):
                 if options.get(name) is default:
                     del options[name]
+        else:
+            # The list's validators, from the item ones (#62): a list sends
+            # them, and a create's preconditions are evaluated against them.
+            for name, item_name, compute in (
+                ("list_etag_func", "etag_func", conditional.list_etag),
+                (
+                    "list_last_modified_func",
+                    "last_modified_func",
+                    conditional.list_last_modified,
+                ),
+            ):
+                if options.get(item_name) is not None:
+                    options.setdefault(
+                        name, _list_validator(compute, options[item_name])
+                    )
         return type("Meta", (), options)
 
     def detail_url(self, obj, request=None):
@@ -869,6 +902,79 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             isinstance(backend, type) and issubclass(backend, RbacFilter)
             for backend in self.filter_backends
         )
+
+    def dispatch(self, request, *args, **kwargs):
+        """
+        A POST carrying ``If-Match``, ``If-None-Match`` or
+        ``If-Unmodified-Since`` runs in one transaction on the model's write
+        database (#62), so that the collection lock its list validators take
+        (:meth:`rbac_list_rows`) is held until the create commits: two creates
+        carrying the same ``If-Match`` can't both succeed. Any other request is
+        DRF's.
+        """
+        if request.method == "POST" and conditional.has_create_preconditions(
+            request.headers
+        ):
+            model = getattr(getattr(type(self), "queryset", None), "model", None)
+            db = DEFAULT_DB_ALIAS if model is None else router.db_for_write(model)
+            self._rbac_conditional_db = db
+            with transaction.atomic(using=db):
+                return super().dispatch(request, *args, **kwargs)
+        return super().dispatch(request, *args, **kwargs)
+
+    def rbac_list_rows(self, request):
+        """
+        The rows the list shows the requester, every page
+        (``filter_queryset(get_queryset())``): what ``list`` pages through and
+        what the list validators are computed from (#62). Computed once per
+        request. For a POST, the create's collection: the rows a GET of the list
+        shows, read on the write database after locking the collection, or
+        ``None`` when its preconditions need no validator (``*``, a malformed
+        header: no row is read, no lock taken).
+        """
+        if "_rbac_list_rows" in self.__dict__:
+            return self._rbac_list_rows
+        if request.method == "POST":
+            rows = self._rbac_create_collection(request)
+        else:
+            rows = self.filter_queryset(self.get_queryset())
+        self._rbac_list_rows = rows
+        return rows
+
+    def _rbac_create_collection(self, request):
+        if not conditional.list_validators_needed(request.headers):
+            return None
+        model = self.get_queryset().model
+        db = self.__dict__.get("_rbac_conditional_db") or router.db_for_write(model)
+        conditional.lock_collection(model, db)
+        # As a GET of the list: its filters read the method and the action.
+        saved = self.request, getattr(self, "action", None)
+        self.request, self.action = clone_request(self.request, "GET"), "list"
+        try:
+            return self.filter_queryset(self.get_queryset().using(db))
+        finally:
+            self.request, self.action = saved
+
+    def rbac_list_page(self, request):
+        """The requested page of :meth:`rbac_list_rows` (``paginate_queryset``:
+        400 for bad page parameters, 404 for a page past the last), once per
+        request: the list validators read it before evaluating a precondition,
+        and ``list`` serializes it."""
+        if "_rbac_list_page" not in self.__dict__:
+            self._rbac_list_page = self.paginate_queryset(self.rbac_list_rows(request))
+        return self._rbac_list_page
+
+    def list(self, request, *args, **kwargs):
+        """DRF's ``list`` of :meth:`rbac_list_rows` and :meth:`rbac_list_page`
+        (filtered and paged once per request, for the validators and the
+        body)."""
+        queryset = self.rbac_list_rows(request)
+        page = self.rbac_list_page(request)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data)
 
     def get_success_headers(self, data=None, *args, **kwargs):
         """

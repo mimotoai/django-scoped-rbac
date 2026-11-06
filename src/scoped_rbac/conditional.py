@@ -8,16 +8,15 @@ with the list validators each front end gives it: DRF's ``Meta.list_etag_func``
 ones. This module is their one definition, so both front ends send a list the
 same ``ETag`` and ``Last-Modified`` and answer a conditional create alike, and
 the collection lock that makes the check and the create atomic
-(:func:`collection_locked`).
+(:func:`lock_collection`).
 
 The validators are the requester's: computed from the rows a GET of the list
 shows them (:func:`visible_rows`), never from rows they can't see (hidden ==
 missing). No web framework is imported here.
 """
 
-import contextlib
 import hashlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -37,7 +36,7 @@ __all__ = [
     "visible_rows",
     "list_etag",
     "list_last_modified",
-    "collection_locked",
+    "lock_collection",
 ]
 
 #: The request headers a create's preconditions are read from (scrudful
@@ -145,19 +144,18 @@ def list_last_modified(
     return max(times) if times else None
 
 
-@contextlib.contextmanager
-def collection_locked(model: type[models.Model], using: str) -> Iterator[None]:
+def lock_collection(model: type[models.Model], using: str) -> None:
     """Lock the collection of `model` on database `using` until the enclosing
     transaction ends: an ``UPDATE`` of its :class:`~scoped_rbac.models.CollectionLock`
     row (created on first use), which is a row lock on PostgreSQL and MySQL and
     takes SQLite's write lock, so conditional creates of `model` are serialized
-    on every backend. Enter it inside ``transaction.atomic(using=using)``
+    on every backend. Call it inside ``transaction.atomic(using=using)``
     (``TransactionManagementError`` otherwise: the lock would end at once)."""
     from .models import CollectionLock
 
     if not connections[using].in_atomic_block:
         raise TransactionManagementError(
-            "collection_locked must run inside transaction.atomic(using="
+            "lock_collection must run inside transaction.atomic(using="
             f"{using!r}), which holds the lock until the create commits"
         )
     label = model._meta.label_lower
@@ -165,4 +163,3 @@ def collection_locked(model: type[models.Model], using: str) -> Iterator[None]:
     if not locks.update(holds=F("holds") + 1):
         CollectionLock.objects.using(using).get_or_create(label=label)
         locks.update(holds=F("holds") + 1)
-    yield

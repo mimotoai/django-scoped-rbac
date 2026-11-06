@@ -5,12 +5,15 @@ destroy with the building blocks, in the DRF front end's order of checks.
 """
 
 import copy
+import functools
+import inspect
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import pydantic
 from django.core.exceptions import PermissionDenied
-from django.db import models
+from django.db import models, transaction
+from django.db import router as db_router
 from django.db.models import QuerySet
 from django.http import HttpResponse
 from ninja import Schema
@@ -19,6 +22,14 @@ from scrudful.entity import Entity
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
 
 from .. import access, problems, semantic
+from ..conditional import (
+    has_create_preconditions,
+    list_etag,
+    list_last_modified,
+    list_validators_needed,
+    lock_collection,
+    visible_rows,
+)
 from ..models import model_etag, model_modified_at
 from .blocks import (
     _OPERATIONS_ATTR,
@@ -226,6 +237,42 @@ def _allowed_as_drf(list_before, create_before, load):
     return allowed
 
 
+#: A create's collection when its preconditions need no validator.
+_NO_VALIDATORS = object()
+
+
+def _unless_unneeded(func):
+    """`func` (a list validator), ``None`` for :data:`_NO_VALIDATORS`."""
+
+    def validator(collection):
+        return None if collection is _NO_VALIDATORS else func(collection)
+
+    return validator
+
+
+def _conditional_create_atomic(model):
+    """The operation decorator of a ``crud_router``: a POST carrying
+    ``If-Match``, ``If-None-Match`` or ``If-Unmodified-Since`` runs in one
+    transaction on `model`'s write database (#62), so that the collection lock
+    its ``list_load`` takes is held until the create commits. Any other request
+    (and an async operation) is left as it is."""
+
+    def decorator(view_func):
+        if inspect.iscoroutinefunction(view_func):
+            return view_func
+
+        @functools.wraps(view_func)
+        def run(request, *args, **kwargs):
+            if request.method == "POST" and has_create_preconditions(request.headers):
+                with transaction.atomic(using=db_router.db_for_write(model)):
+                    return view_func(request, *args, **kwargs)
+            return view_func(request, *args, **kwargs)
+
+        return run
+
+    return decorator
+
+
 def crud_router(
     *,
     model: type[models.Model],
@@ -311,6 +358,15 @@ def crud_router(
         )
         if func is not None
     }
+    # The list's validators (#62), as the DRF front end computes them: of
+    # every row the list shows the requester.
+    list_validators = {}
+    if etag_func is not None:
+        list_validators["list_etag_func"] = lambda shown: list_etag(shown, etag_func)
+    if last_modified_func is not None:
+        list_validators["list_last_modified_func"] = lambda shown: list_last_modified(
+            shown, last_modified_func
+        )
     if schema is None:
         semantic.register_schema(
             iri, semantic.cached_schema(schema_out.model_json_schema), front_end="ninja"
@@ -368,12 +424,29 @@ def crud_router(
             queryset=queryset,
         )
 
+    def create_collection(request, **params):
+        # A create's collection (scrudful's list_load, for a POST carrying a
+        # precondition): the rows a GET of the list shows, read on the write
+        # database once the collection is locked (held until the operation's
+        # transaction commits), or no validator for a precondition needing
+        # none (no row read, no lock). Not None: that would be no collection.
+        if not list_validators_needed(request.headers):
+            return _NO_VALIDATORS
+        db = db_router.db_for_write(model)
+        lock_collection(model, db)
+        return visible_rows(request, rows().using(db), iri, contexts_for=contexts_for)
+
+    create_validators = {
+        name: _unless_unneeded(func) for name, func in list_validators.items()
+    }
+
     listing = list_check(
         iri, lambda request, **path_params: rows(), contexts_for=contexts_for
     )
     router = ScrudfulRouter(
         allowed=_allowed_as_drf(listing["before"], check["before"], load)
     )
+    router.add_decorator(_conditional_create_atomic(model), mode="operation")
 
     @router.api_operation(
         ["GET", "HEAD"],
@@ -389,6 +462,7 @@ def crud_router(
         **item_links,
         list_schema_link_or_func=list_links["schema_link_or_func"],
         list_context_link_or_func=list_links["context_link_or_func"],
+        **list_validators,
         page_size=100,
         max_page_size=1000,
         # In DRF's order: the request-level check before the throttles, the
@@ -414,6 +488,12 @@ def crud_router(
         **validators,
         **item_links,
         **check,
+        **(
+            {"list_load": create_collection, **create_validators}
+            if create_validators
+            else {}
+        ),
+        **conditional,
     )
     def create_item(request):
         resolve_user(request)
