@@ -40,6 +40,18 @@ Setup
        path("ninja/semantic/", include("scoped_rbac.semantic_urls")),
    ]
 
+and, in the settings, ``SCRUDFUL = {"BASE_URL": "https://api.example.com"}``:
+each path's HTTP Schema Resource (HSR, which every response links to, served
+under its ``ScrudfulRouter`` at ``_hsr/<name>``) is built without a request, and
+its relative links resolve against it (a ``ConfigError`` when it is built
+otherwise).
+
+``crud_router`` decides an OPTIONS's ``Allow`` as the DRF front end does (an
+``allowed`` hook running each method's own check), so a requester who may only
+write gets the 404 of an object they may not read. A router of your own,
+built from the blocks below, gets scrudful's default: the object is loaded with
+its GET operation, so that requester gets a 204 ``Allow: OPTIONS`` there.
+
 ``install_error_handlers(api)`` must be called **before the API's routers are bound**
 (before ``api.urls`` is read; ``ImproperlyConfigured`` otherwise: it marks the detail
 routes and sets the 405 on the URL patterns), and after registering any exception
@@ -479,7 +491,9 @@ anonymous), ninja's validation errors as
 400 problems keyed by dotted field path (without ``body``/``query``/``path``
 prefixes), a body that is not JSON as 400 ``parse_error``, a body of another media
 type (including ``+json`` types) as 415 ``unsupported_media_type``, and ninja's 405
-for a method no operation of a path serves as DRF's 405, ``Allow`` included.
+for a method no operation of a path serves as DRF's 405, ``Allow`` included
+(ninja's own 405, or on a ``ScrudfulRouter`` path scrudful's; not on its HSR
+routes, public as scrudful serves them).
 
 ``UNIFORM_ERRORS``
 ------------------

@@ -1574,3 +1574,31 @@ def test_a_create_returning_what_it_created_is_checked(user, returns):
     assert list(
         ExampleAccessControlledModel.objects.values_list("name", flat=True)
     ) == ["A"]
+
+
+@pytest.mark.parametrize("anonymous", [False, True])
+def test_a_permission_denied_is_the_access_error_it_stands_for(user, anonymous):
+    # _options_denials raises Django's PermissionDenied in place of an
+    # AccessError, for scrudful; one that reaches the API is answered as that
+    # error, never as Django's HTML 403.
+    from django.core.exceptions import PermissionDenied
+
+    request = RequestFactory().get("/")
+    request.user = AnonymousUser() if anonymous else user
+    try:
+        raise PermissionDenied("x") from access.ObjectNotFound()
+    except PermissionDenied as exc:
+        hidden = api.on_exception(request, exc)
+    try:
+        raise PermissionDenied("x") from access.AccessDenied()
+    except PermissionDenied as exc:
+        denied = api.on_exception(request, exc)
+    bare = api.on_exception(request, PermissionDenied())
+
+    assert_problem(hidden, 404, "not_found", described=False)
+    if anonymous:
+        assert_problem(denied, 401, "not_authenticated", described=False)
+        assert_problem(bare, 401, "not_authenticated", described=False)
+    else:
+        assert_problem(denied, 403, "permission_denied", described=False)
+        assert_problem(bare, 403, "permission_denied", described=False)

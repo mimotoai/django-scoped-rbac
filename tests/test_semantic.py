@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from pathlib import Path
 
 import jsonschema
@@ -632,3 +633,57 @@ def test_check_e003_reports_settings_that_cannot_be_imported(monkeypatch):
 
     (error,) = e003_errors()
     assert "no_such_module" in error.msg
+
+
+def test_check_reports_a_missing_hsr_urls_include(tmp_path):
+    # In a fresh process, as manage.py check runs: scoped_rbac's ready()
+    # registers scrudful's DRF checks, so scrudful.E003 reports a root URLconf
+    # without hsr_urls() before any request (the URLconf imports
+    # scrudful.rest_framework only once the checks run, too late to register).
+    import subprocess
+    import textwrap
+
+    (tmp_path / "no_hsr_urls.py").write_text(
+        textwrap.dedent(
+            """
+            from django.urls import include, path
+            import scoped_rbac.urls
+            urlpatterns = [
+                path("api/", include(scoped_rbac.urls)),
+                path("api/semantic/", include("scoped_rbac.semantic_urls")),
+            ]
+            """
+        )
+    )
+    script = textwrap.dedent(
+        """
+        import django
+        from django.conf import settings
+        settings.configure(
+            INSTALLED_APPS=[
+                "django.contrib.auth", "django.contrib.contenttypes",
+                "rest_framework", "scoped_rbac",
+            ],
+            DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3",
+                                   "NAME": ":memory:"}},
+            ROOT_URLCONF="no_hsr_urls",
+            SCRUDFUL={"BASE_URL": "http://testserver"},
+            REST_FRAMEWORK={"DEFAULT_PERMISSION_CLASSES": [
+                "scoped_rbac.permissions.IsAuthorized"]},
+        )
+        django.setup()
+        from django.core.management import call_command
+        call_command("check")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "scrudful.E003" in result.stderr

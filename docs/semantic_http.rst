@@ -8,9 +8,9 @@ Semantic HTTP
 
 django-scoped-rbac serves `Semantic HTTP 0.1
 <https://gitlab.com/dcharbon/semantic-http-spec>`_ through `scrudful
-<https://pypi.org/project/scrudful/>`_ (0.8), which defines conditional requests,
-the schema and JSON-LD context ``Link`` headers, the OPTIONS *HTTP Schema Resource*
-and the list envelope. There are two first-class front ends, and a project may use
+<https://pypi.org/project/scrudful/>`_ (0.10), which defines conditional
+requests, the schema and JSON-LD context ``Link`` headers, the *HTTP Schema
+Resource* (linked from every response, served by GET) and the list envelope. There are two first-class front ends, and a project may use
 either or both:
 
 * :ref:`Django REST framework <DRF Front End>` (``pip install
@@ -34,12 +34,16 @@ front end serves a resource):
 
 .. code-block:: python
 
+   # settings.py
    SCRUDFUL = {"BASE_URL": "https://api.example.com"}
+
+   # the root urls.py
+   from scrudful.rest_framework import hsr_urls
 
    urlpatterns = [
        path("api/semantic/", include("scoped_rbac.semantic_urls")),
        # The DRF front end's HTTP Schema Resources (root URLconf only).
-       path("", include(scrudful.rest_framework.hsr_urls())),
+       path("", include(hsr_urls())),
        ...
    ]
 
@@ -97,11 +101,16 @@ The contract
        methods **this requester** may use: each method's request-level check, and
        on an item its object check, run as for that method (a PUT or POST without
        its body, so in some context, and whatever the conditions on the body's
-       fields, which decide the write itself). An object the requester may not read is the 404 of a
-       missing one. DRF authenticates it (bad credentials: 401); on ninja bad
-       credentials make the requester anonymous (``Allow: OPTIONS``). Both apply
-       their throttles. Every other response of the path carries the HSR link
-       too.
+       fields, which decide the write itself). An object the requester may not
+       read is the 404 of a missing one, once some method passes its
+       request-level check (whichever: a requester who may only write gets it
+       too); a requester who passes none gets 204 ``Allow: OPTIONS`` either way.
+       A session's CSRF check is not made (OPTIONS is safe). DRF authenticates
+       it (bad credentials: 401); on ninja bad credentials make the requester
+       anonymous (``Allow: OPTIONS``). Both apply their throttles. Every other
+       response of the path carries the HSR link too. A request rewritten from
+       an OPTIONS (middleware setting ``request.method``) is refused (403, 401
+       for the anonymous).
    * - 413
      - A body over Django's ``DATA_UPLOAD_MAX_MEMORY_SIZE`` (``RequestDataTooBig``)
        is a 413 ``request_too_large`` problem ("Request body exceeds the
@@ -312,8 +321,10 @@ Known differences
   (``things/1.api``) is a 404 on DRF. scoped-rbac's own routes have none (and no
   API root): a 404 on both front ends (on ninja after ``APPEND_SLASH``'s
   redirect). DRF's lookup refuses a primary key with a dot: ``OPTIONS
-  things/1.0/`` is a 404 on DRF and may be a 204 on ninja, whose path
-  converter differs; its other methods are a 404 on both.
+  things/1.0/`` is a 404 on DRF for everyone (no route); on ninja, whose route
+  matches, it is the 404 of a missing object for a requester who passes some
+  method's check, and a 204 ``Allow: OPTIONS`` for one who passes none. Its
+  other methods are a 404 on both.
 * **The HSR link's URL** differs: each front end serves its HTTP Schema Resources
   at URLs of its own. The documents are the same.
 * **Adopters' own DRF ``ValidationError`` messages** are replaced by the canonical

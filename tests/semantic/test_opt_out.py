@@ -276,3 +276,16 @@ def test_uniform_errors_off_checks_a_list_before_its_page_parameters(mounts, use
         exchange = call(front_end, None, "GET", f"{ITEMS}?page=x")
 
         assert exchange.status == 401, (front_end, exchange)
+
+
+@pytest.mark.parametrize("front_end", ["drf", "ninja"])
+def test_uniform_errors_off_a_405_is_native(mounts, user, front_end):
+    # No problem details, and none of DRF's refusals put first by scoped-rbac
+    # on ninja: each front end's own 405, with its Allow.
+    mounts({front_end: False})
+
+    got = call(front_end, user, "TRACE", "scoped-rbac/roles/")
+
+    assert got.status == 405, got
+    assert not is_problem(got)
+    assert "Allow" in got.headers

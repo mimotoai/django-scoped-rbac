@@ -198,7 +198,8 @@ class IsAuthorized(permissions.BasePermission):
         if not hasattr(view, "resource_type_iri_for"):
             return _deny_unconfigured(request, view)
         if request.method == "OPTIONS":
-            # OPTIONS needs no grant: it describes the endpoint, not its objects.
+            # OPTIONS needs no grant: scrudful answers it, and builds its Allow
+            # by checking each method on a copy of the request (see above).
             return True
         if request.method not in getattr(view, "allowed_methods", (request.method,)):
             # Not served: let the view answer 405, as for any user.

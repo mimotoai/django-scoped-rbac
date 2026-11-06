@@ -236,3 +236,19 @@ def test_unthrottled_lists_what_the_filter_authorized(user, url, filter_calls):
     names = [entry["content"]["name"] for entry in response.json()["content"]]
     assert names == ["a", "c"]
     assert len(filter_calls) == 1
+
+
+@pytest.mark.parametrize("throttle", [False, True])
+def test_an_unrouted_method_is_answered_as_drf_on_sync_and_async(
+    user, throttle, throttled
+):
+    # scrudful's 405 for a method no operation routes, on a sync and an async
+    # path: DRF's throttles first (429), else DRF's 405 problem.
+    if throttle:
+        throttled()
+
+    status, content_type, _, body = assert_same(user, method="DELETE")
+
+    assert status == (429 if throttle else 405)
+    assert content_type == "application/problem+json"
+    assert body["code"] == ("throttled" if throttle else "method_not_allowed")

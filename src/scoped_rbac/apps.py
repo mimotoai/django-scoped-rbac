@@ -12,3 +12,11 @@ class ScopedRbacConfig(AppConfig):
         checks.register(scoped_rbac_checks.check_schemas_registered)
         checks.register(scoped_rbac_checks.check_semantic_urls_mounted)
         checks.register(scoped_rbac_checks.check_conditional_list_max_rows)
+        try:
+            import rest_framework  # noqa: F401
+        except ImportError:
+            return
+        # Registers scrudful's DRF URL checks (scrudful.E001-E007, W001: the
+        # hsr_urls() include among them), which run only once
+        # scrudful.rest_framework is imported, before the checks start.
+        import scrudful.rest_framework  # noqa: F401

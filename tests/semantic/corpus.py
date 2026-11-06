@@ -1120,6 +1120,33 @@ for path in (
     for who in ("anonymous", "user"):
         case(f"options-{who}-{path}", world(), "OPTIONS", path, who=who)
 
+# OPTIONS by requesters with grants: Allow is each method's checks, as DRF makes
+# them (scrudful 0.10); an object the requester may not read is a 404 once a
+# method passes its request-level check, whichever method that is.
+
+_WRITES = everywhere("http.PUT", "http.PATCH", "http.DELETE")
+_GRANTEES = {
+    "editor": world(A=EDIT),
+    "write-only": world(A=_WRITES),
+    "reads-a-writes-b": world(A=READ, B=_WRITES),
+}
+
+for path in (
+    ROLES,
+    RAS,
+    EXAMPLES,
+    ROLES + "{role}/",
+    RAS + "{ra}/",
+    EXAMPLES + "{example}/",
+    ROLES + "{role_b}/",
+    EXAMPLES + "{example_b}/",
+    ROLES + "{missing_role}/",
+):
+    for label, grantee in _GRANTEES.items():
+        case(f"options-{label}-{path}", grantee, "OPTIONS", path)
+    # A session without a CSRF token: OPTIONS is safe, so no CSRF check.
+    case(f"options-editor-csrf-{path}", world(A=EDIT), "OPTIONS", path, who="csrf")
+
 
 # 405: a method the path does not serve (before the RBAC gate; for a logged-in
 # session without a CSRF token, the CSRF 403 first).

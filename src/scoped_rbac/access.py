@@ -569,11 +569,30 @@ def checks_allow(request) -> bool:
     front ends check a PUT or POST on it as any other method, in
     ``SOME_CONTEXT`` without a resource: whether the requester may write in some
     context, whatever the conditions on the body's fields
-    (:func:`authorize_request`)."""
+    (:func:`authorize_request`).
+
+    Only scrudful makes such copies, inside the OPTIONS it answers: a request
+    that *arrives* like this (middleware rewriting ``request.method`` of an
+    OPTIONS, say from ``X-HTTP-Method-Override``) would be dispatched as that
+    method with those relaxed checks, so each front end refuses it where it
+    enters (:func:`refuse_rewritten_options`)."""
     meta = getattr(request, "META", None) or {}
     return getattr(request, "method", None) != "OPTIONS" and (
         meta.get("REQUEST_METHOD") == "OPTIONS"
     )
+
+
+def refuse_rewritten_options(request) -> None:
+    """Raise `AccessDenied` for a request that arrives as one :func:`checks_allow`
+    reads as scrudful's copy of an OPTIONS: its request line said ``OPTIONS``
+    and its ``request.method`` says otherwise. Called where a request enters a
+    front end (DRF's ``AccessControlledAPIView.initial``, the URL patterns'
+    views :func:`scoped_rbac.ninja.install_error_handlers` wraps), before any
+    check, so it fails closed."""
+    if checks_allow(request):
+        raise AccessDenied(
+            "The request's method differs from its request line's OPTIONS."
+        )
 
 
 def request_contexts(method: str, content, contexts, *, put_keeps_context: bool):

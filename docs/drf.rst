@@ -45,6 +45,7 @@ URLs
 .. code-block:: python
 
    from django.urls import include, path
+   from scrudful.rest_framework import hsr_urls
    from scoped_rbac.urls import OpenRouter
    import scoped_rbac.urls
 
@@ -57,7 +58,7 @@ URLs
        # The schemas and JSON-LD contexts every response links to.
        path("api/semantic/", include("scoped_rbac.semantic_urls")),
        # The HTTP Schema Resources every response links to (root URLconf only).
-       path("", include(scrudful.rest_framework.hsr_urls())),
+       path("", include(hsr_urls())),
    ]
 
 and set ``SCRUDFUL = {"BASE_URL": "https://api.example.com"}``, which the HSRs'

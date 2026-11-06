@@ -443,6 +443,110 @@ def test_options_of_hidden_is_the_404_of_missing(front_end, editor, role_in_b):
     assert hidden == missing
 
 
+def _allow(exchange):
+    assert exchange.status == 204, exchange
+    return {m.strip().lower() for m in exchange.headers["Allow"].split(",")}
+
+
+WRITES = ("http.PUT", "http.PATCH", "http.DELETE")
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_options_of_a_write_only_grantee(front_end, user, role_in_a, role_in_b):
+    # No read grant: an object they may not read is the 404 of a missing one,
+    # as their PUT would be, once a method passes its request-level check.
+    grant(user, {m: [ROLE] for m in WRITES}, "A")
+
+    own = call(front_end, user, "OPTIONS", f"scoped-rbac/roles/{role_in_a.pk}/")
+    hidden = call(front_end, user, "OPTIONS", f"scoped-rbac/roles/{role_in_b.pk}/")
+    missing = call(front_end, user, "OPTIONS", f"scoped-rbac/roles/{missing_pk()}/")
+    listed = call(front_end, user, "OPTIONS", "scoped-rbac/roles/")
+
+    assert _allow(own) == {"put", "patch", "delete", "options"}
+    assert_problem(hidden, 404, "Not Found", "not_found", "Not found.")
+    assert hidden == missing
+    assert _allow(listed) == {"options"}
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_options_of_a_reader_who_writes_elsewhere(front_end, user, role_in_a):
+    # Reads in "A", writes in "B": each write's object check refuses the role
+    # in "A" (readable, so a refusal, not a 404).
+    grant(user, {"http.GET": [ROLE, f"{ROLE}/list"]}, "A")
+    grant(user, {m: [ROLE] for m in WRITES}, "B")
+
+    got = call(front_end, user, "OPTIONS", f"scoped-rbac/roles/{role_in_a.pk}/")
+
+    assert _allow(got) == {"get", "head", "options"}
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_options_of_a_session_without_a_csrf_token(front_end, editor, role_in_a):
+    # OPTIONS is safe: no CSRF check, so the writes the editor may make are
+    # listed, as with a token.
+    from django.test import Client
+
+    from .exchanges import MOUNTS
+
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(editor)
+    got = client.options(f"{MOUNTS[front_end]}scoped-rbac/roles/{role_in_a.pk}/")
+
+    assert got.status_code == 204
+    assert {m.strip().lower() for m in got["Allow"].split(",")} == PATH_METHODS[
+        "scoped-rbac/roles/{pk}/"
+    ]
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_options_leaves_out_a_conditional_only_patch_or_delete(
+    front_end, user, role_in_a
+):
+    # A grant only conditional is refused at the request level of a detail
+    # request (403, before the object is read), so PATCH and DELETE are left
+    # out of Allow, the condition true of the role or not: as their requests
+    # answer. (A PUT's or POST's conditions read the body: listed.)
+    grant(
+        user,
+        {
+            "http.GET": [ROLE, f"{ROLE}/list"],
+            "http.PATCH": {ROLE: {"condition": "rbac_context == 'Z'"}},
+            "http.DELETE": {ROLE: {"condition": "rbac_context == 'A'"}},
+        },
+        "A",
+    )
+    path = f"scoped-rbac/roles/{role_in_a.pk}/"
+
+    got = call(front_end, user, "OPTIONS", path)
+    deleted = call(front_end, user, "DELETE", path, headers=if_match(role_in_a))
+
+    assert _allow(got) == {"get", "head", "options"}
+    assert deleted.status == 403, deleted
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_the_hsr_route_answers_other_methods_405(front_end, user, role_in_a):
+    # Public: no authentication, CSRF check or throttle, as scrudful serves it.
+    from django.test import Client
+
+    from .exchanges import MOUNTS, hsr_target
+
+    path = f"{MOUNTS[front_end]}scoped-rbac/roles/{role_in_a.pk}/"
+    target = hsr_target(Client().options(path)["Link"])
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+
+    for method in ("POST", "PUT", "DELETE"):
+        got = client.generic(method, target)
+        assert got.status_code == 405, (method, got.content)
+        assert got["Allow"] == "GET, HEAD"
+
+
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.django_db
 def test_hsr_describes_the_problem_responses(front_end, role_in_a):

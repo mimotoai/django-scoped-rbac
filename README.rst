@@ -106,11 +106,15 @@ the DRF front end, include scrudful's HSR route in the **root** URLconf:
 
 .. code-block:: python
 
+   # settings.py
    SCRUDFUL = {"BASE_URL": "https://api.example.com"}
+
+   # the root urls.py
+   from scrudful.rest_framework import hsr_urls
 
    urlpatterns = [
        ...,
-       path("", include(scrudful.rest_framework.hsr_urls())),  # DRF only
+       path("", include(hsr_urls())),  # DRF only
    ]
 
 The guides (``docs/drf.rst``, ``docs/ninja.rst``, ``docs/semantic_http.rst``) have a
@@ -124,15 +128,18 @@ which is breaking. Check each item (``CHANGELOG.rst`` has the details):
 
 * OPTIONS is a **204 without content**, with one Link to the HTTP Schema Resource
   (HSR), served by GET. A client reading the OPTIONS body must GET the HSR instead.
-  ``Allow`` lists the methods **this requester** may use, per their grants (an
-  anonymous user or one without grants: ``OPTIONS``).
+  ``Allow`` lists the methods **this requester** may use, per their grants (on
+  roles and role assignments, an anonymous user or one without grants gets
+  ``OPTIONS`` alone).
 * Set ``SCRUDFUL["BASE_URL"]`` (the HSR is built without a request; its relative
   links, scoped-rbac's schemas and contexts, resolve against it).
 * DRF: include ``path("", include(scrudful.rest_framework.hsr_urls()))`` in the root
-  URLconf. Without it every request of a scoped-rbac view raises
-  ``ImproperlyConfigured`` (``manage.py check`` reports ``scrudful.E003``).
+  URLconf (or set ``SCRUDFUL["HSR_URL"]``). Without it every request of a
+  scoped-rbac view raises ``ImproperlyConfigured``, and ``manage.py check``
+  reports ``scrudful.E003``.
 * DRF: a viewset whose ``resource_type_iri`` depends on the request can't have its
-  HSR built (``scrudful.E005``): set its Links on ``Meta``.
+  HSR built (``scrudful.E005``, as without ``BASE_URL``): set its Links on
+  ``Meta``.
 * ninja: every operation on a ``ScrudfulRouter`` needs an entity: decorate a plain
   operation with ``@described(Entity(...))`` (``scrudful.ninja``). The ``[ninja]``
   extra needs django-ninja 1.7.0 to 1.7.3.

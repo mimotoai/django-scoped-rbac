@@ -31,24 +31,36 @@ Unreleased
     path serves): each method's request-level check, and on an item its object
     check, as for that method. A PUT or POST is checked without its body, in some
     context, whatever the conditions on the body's fields (they decide the write
-    itself). An object
-    the requester may not read is the OPTIONS's 404, as a missing one's. On ninja,
-    the ``AccessError`` of a ``list_check`` / ``item_check`` ``before`` or an
-    ``rbac_load`` is read as scrudful's denial for an OPTIONS (it answered the
-    whole OPTIONS with a 401 or 403).
+    itself). An object the requester may not read is the OPTIONS's 404, as a
+    missing one's, once some method passes its request-level check (whichever:
+    a requester who may only write gets it too); one who passes none gets 204
+    ``Allow: OPTIONS`` either way. On ninja, the ``AccessError`` of a
+    ``list_check`` / ``item_check`` ``before`` or an ``rbac_load`` is read as
+    scrudful's denial for an OPTIONS (it answered the whole OPTIONS with a 401
+    or 403), ``crud_router`` decides ``Allow`` with each method's own check (an
+    ``allowed`` hook, so a write-only grantee's 404 is DRF's), and a session's
+    CSRF check is not made on OPTIONS (it listed no write without a token).
+  - A request rewritten from an OPTIONS (middleware setting ``request.method``
+    of an OPTIONS, e.g. from ``X-HTTP-Method-Override``) is refused, 403 (401
+    for the anonymous), on both front ends: it would get the checks of
+    scrudful's per-method copies, which read no body.
   - Set ``SCRUDFUL["BASE_URL"]``: the HSR is built without a request, and the
     schema and context links (``link_options``, now request-free targets) resolve
-    against it. Response Links are unchanged (they resolve against it, or the
-    request).
+    against it. Response Links resolve against it too (without it, against the
+    request, as before), so they agree with the HSR whatever the ``Host``.
   - DRF: the root URLconf must include
     ``path("", include(scrudful.rest_framework.hsr_urls()))``, else every request
-    of a scoped-rbac view raises ``ImproperlyConfigured`` (``scrudful.E003``). A
+    of a scoped-rbac view raises ``ImproperlyConfigured``; ``manage.py check``
+    reports ``scrudful.E003`` (scoped_rbac's ``ready()`` registers scrudful's DRF
+    checks). A
     viewset whose ``resource_type_iri`` depends on the request can't have its HSR
     built (``scrudful.E005``): set its Links on ``Meta``.
   - ninja: every operation on a ``ScrudfulRouter`` needs an entity
     (``@described(Entity(...))``). A method no operation of the path routes is
     scrudful's JSON 405, still after DRF's refusals (authentication, CSRF,
-    throttles), which now carry the HSR link, and with ``Allow`` in DRF's order.
+    throttles), which now carry the HSR link, and with ``Allow`` in DRF's order;
+    the HSR routes are left to scrudful (public: no CSRF check). Django's
+    ``PermissionDenied`` is answered as the ``AccessError`` it stands for.
     The ``[ninja]`` extra needs django-ninja 1.7.0 to 1.7.3 (was ``<1.8``).
   - scrudful 0.9's create preconditions apply only to a list with validators;
     scoped-rbac's lists have none yet (#62), so a create is unchanged.
