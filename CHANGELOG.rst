@@ -7,7 +7,64 @@ scoped_rbac Change Log
 Unreleased
 ====================
 
+**Added:**
+
+* ``scoped_rbac.semantic.schema_path(iri)`` and ``context_target(iri)``: the
+  request-free link targets of a resource type's schema and context (a path, or
+  the URL a context was registered as). ``schema_link`` / ``context_link`` still
+  return absolute URLs for a request.
+* ``scoped_rbac.access.checks_allow(request)``: whether `request` is the copy of an
+  OPTIONS on which scrudful checks one method for ``Allow``.
+
 **Changed:**
+
+* **Breaking:** scrudful 0.10 (``scrudful>=0.10,<0.11``; was ``>=0.8,<0.9``),
+  Semantic HTTP 0.1 at spec commit ``37ec1ce``. On both front ends:
+
+  - OPTIONS answers **204 without content**, with one Link to the path's HTTP
+    Schema Resource (HSR), which a GET serves, the same for every requester (was a
+    200 whose body was the HSR). Every response of a described path carries the
+    HSR link too, after its other Links. The two front ends link to HSR URLs of
+    their own (DRF's ``hsr_urls()`` route, by URL name; ninja's under each
+    ``ScrudfulRouter``, by path) that serve the same document.
+  - ``Allow`` lists the methods **this requester** may use (was every method the
+    path serves): each method's request-level check, and on an item its object
+    check, as for that method. A PUT or POST is checked without its body, in some
+    context, whatever the conditions on the body's fields (they decide the write
+    itself). An object the requester may not read is the OPTIONS's 404, as a
+    missing one's, once some method passes its request-level check (whichever:
+    a requester who may only write gets it too); one who passes none gets 204
+    ``Allow: OPTIONS`` either way. On ninja, the ``AccessError`` of a
+    ``list_check`` / ``item_check`` ``before`` or an ``rbac_load`` is read as
+    scrudful's denial for an OPTIONS (it answered the whole OPTIONS with a 401
+    or 403), ``crud_router`` decides ``Allow`` with each method's own check (an
+    ``allowed`` hook, so a write-only grantee's 404 is DRF's), and a session's
+    CSRF check is not made on OPTIONS (it listed no write without a token).
+  - A request rewritten from an OPTIONS (middleware setting ``request.method``
+    of an OPTIONS, e.g. from ``X-HTTP-Method-Override``) is refused, 403 (401
+    for the anonymous), on both front ends: it would get the checks of
+    scrudful's per-method copies, which read no body.
+  - Set ``SCRUDFUL["BASE_URL"]``: the HSR is built without a request, and the
+    schema and context links (``link_options``, now request-free targets) resolve
+    against it. Response Links resolve against it too (without it, against the
+    request, as before), so they agree with the HSR whatever the ``Host``.
+  - DRF: the root URLconf must include
+    ``path("", include(scrudful.rest_framework.hsr_urls()))``, else every request
+    of a scoped-rbac view raises ``ImproperlyConfigured``; ``manage.py check``
+    reports ``scrudful.E003`` (scoped_rbac's ``ready()`` registers scrudful's DRF
+    checks). A
+    viewset whose ``resource_type_iri`` depends on the request can't have its HSR
+    built (``scrudful.E005``): set its Links on ``Meta``.
+  - ninja: every operation on a ``ScrudfulRouter`` needs an entity
+    (``@described(Entity(...))``). A method no operation of the path routes is
+    scrudful's JSON 405, still after DRF's refusals (authentication, CSRF,
+    throttles), which now carry the HSR link, and with ``Allow`` in DRF's order;
+    the HSR routes are left to scrudful (public: no CSRF check). Django's
+    ``PermissionDenied`` is answered as the ``AccessError`` it stands for.
+    The ``[ninja]`` extra needs django-ninja 1.7.0 to 1.7.3 (was ``<1.8``).
+  - scrudful 0.9's create preconditions apply only to a list with validators;
+    scoped-rbac's lists have none yet (#62), so a create is unchanged.
+
 
 * The contexts a body writes are read from any sequence, not only a ``list`` or
   ``tuple`` (#55): ``access.body_contexts`` (a repeated ``rbac_context``),
@@ -153,6 +210,10 @@ Unreleased
   500.
 
 **Docs:**
+
+* The precondition problems (412, 428, 400) scrudful's ninja adapter writes are byte
+  for byte DRF's (the docs said their whitespace differed); the parity suite now
+  compares their bytes.
 
 * A ``contexts_from`` and an operator function get the request body the view
   then saves (or, for an object check, the object itself), not a copy: they must

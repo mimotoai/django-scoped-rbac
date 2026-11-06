@@ -33,7 +33,8 @@ Methods
        body's ``rbac_context``. The answer is 201 with ``Location``, ``ETag`` and
        ``Last-Modified``.
    * - ``OPTIONS``
-     - The HTTP Schema Resource; no grant needed.
+     - 204 with a Link to the HTTP Schema Resource (served by GET) and the
+       methods this requester may use in ``Allow``; no grant needed.
 
 DRF serves it at ``role-assignments/`` of ``scoped_rbac.urls``, django-ninja at
 ``role-assignments/`` of ``scoped_rbac.ninja.api.router()``.

@@ -10,7 +10,7 @@ from scoped_rbac import access
 from scoped_rbac.models import Role
 
 from ..helpers import PERMISSION_DENIED, RA, ROLE, assign, grant, make_role, user_link
-from .exchanges import call, split_links
+from .exchanges import HSR_LINK, call, hsr_get, split_links
 
 FRONT_ENDS = ["drf", "ninja"]
 
@@ -23,12 +23,14 @@ CONTEXT_REL = "http://www.w3.org/ns/json-ld#context"
 
 
 def links(schema, context):
-    """The normalized Link value of a schema and a context link."""
+    """The normalized Link value of a schema and a context link, with the HSR
+    link."""
     return ", ".join(
         sorted(
             [
                 f'<{schema}>; rel="describedby"; type="application/schema+json"',
                 f'<{context}>; rel="{CONTEXT_REL}"; type="application/ld+json"',
+                HSR_LINK,
             ]
         )
     )
@@ -144,7 +146,7 @@ def test_conditional_get_304(front_end, reader, role_in_a):
         )
 
         assert exchange.status == 304, exchange
-        assert exchange.headers == validators(role_in_a)
+        assert exchange.headers == {**validators(role_in_a), "Link": HSR_LINK}
         assert exchange.body is None
 
 
@@ -322,42 +324,236 @@ def test_bad_page_parameters_400_validation_problem(front_end, reader, query, er
     )
 
 
-@pytest.mark.parametrize("front_end", FRONT_ENDS)
-@pytest.mark.parametrize(
-    "path, methods",
-    [
-        (
-            "scoped-rbac/roles/{pk}/",
-            {"get", "put", "patch", "delete", "head", "options"},
-        ),
-        ("scoped-rbac/roles/", {"get", "post", "head", "options"}),
-        ("scoped-rbac/role-assignments/", {"get", "post", "head", "options"}),
-        ("scoped-rbac/user-rbac-policy/", {"get", "head", "options"}),
-    ],
+#: Every method each path serves: what its HTTP Schema Resource describes.
+PATH_METHODS = {
+    "scoped-rbac/roles/{pk}/": {"get", "put", "patch", "delete", "head", "options"},
+    "scoped-rbac/roles/": {"get", "post", "head", "options"},
+    "scoped-rbac/role-assignments/": {"get", "post", "head", "options"},
+    "scoped-rbac/user-rbac-policy/": {"get", "head", "options"},
+}
+
+#: What ``Allow`` lists for each requester (scrudful 0.10: the methods *this*
+#: requester may use), by path. Every user may read their own policy.
+ALLOWED = {
+    "anonymous": {
+        "scoped-rbac/roles/{pk}/": {"options"},
+        "scoped-rbac/roles/": {"options"},
+        "scoped-rbac/role-assignments/": {"options"},
+        "scoped-rbac/user-rbac-policy/": {"get", "head", "options"},
+    },
+    "reader": {
+        "scoped-rbac/roles/{pk}/": {"get", "head", "options"},
+        "scoped-rbac/roles/": {"get", "head", "options"},
+        "scoped-rbac/role-assignments/": {"options"},
+        "scoped-rbac/user-rbac-policy/": {"get", "head", "options"},
+    },
+    # A create is allowed in some context: OPTIONS has no body to name it.
+    "editor": {
+        "scoped-rbac/roles/{pk}/": PATH_METHODS["scoped-rbac/roles/{pk}/"],
+        "scoped-rbac/roles/": {"get", "post", "head", "options"},
+        "scoped-rbac/role-assignments/": {"options"},
+        "scoped-rbac/user-rbac-policy/": {"get", "head", "options"},
+    },
+}
+ALLOWED["no grants"] = ALLOWED["anonymous"]
+
+#: The Links of the HTTP Schema Resource itself (no HSR link of its own).
+HSR_DOCUMENT_LINKS = ", ".join(
+    sorted(
+        [
+            f'<{HSR_SCHEMA}>; rel="describedby"; type="application/schema+json"',
+            f'<{HSR_CONTEXT}>; rel="{CONTEXT_REL}"; type="application/ld+json"',
+        ]
+    )
 )
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("path", sorted(PATH_METHODS))
+@pytest.mark.parametrize("who", sorted(ALLOWED))
 @pytest.mark.django_db
-@pytest.mark.parametrize("who", ["anonymous", "no grants"])
-def test_options_public_lists_methods_problem_free(
-    front_end, user, role_in_a, path, methods, who
+def test_options_204_links_the_hsr_and_allows_what_the_requester_may(
+    front_end, request, user, role_in_a, path, who
 ):
+    if who in ("reader", "editor"):
+        request.getfixturevalue(who)
     account = None if who == "anonymous" else user
     exchange = call(front_end, account, "OPTIONS", path.format(pk=role_in_a.pk))
 
-    assert exchange.status == 200, exchange
-    assert exchange.headers["Content-Type"] == "application/json"
-    assert exchange.headers["Link"] == links(HSR_SCHEMA, HSR_CONTEXT)
-    assert set(exchange.body) == methods
+    assert exchange.status == 204, exchange
+    assert "Content-Type" not in exchange.headers
+    assert exchange.body is None
+    assert exchange.headers["Link"] == HSR_LINK
     allow = {method.strip().lower() for method in exchange.headers["Allow"].split(",")}
-    assert allow == methods
+    assert allow == ALLOWED[who][path]
 
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
 @pytest.mark.django_db
-def test_options_describes_the_problem_responses(front_end, role_in_a):
-    exchange = call(front_end, None, "OPTIONS", f"scoped-rbac/roles/{role_in_a.pk}/")
+def test_allow_lists_a_write_whose_grant_is_conditional_on_the_body(
+    front_end, user, role_in_a
+):
+    # A write's conditions read its body, which OPTIONS doesn't have: the
+    # method is allowed (the write itself is still checked against its body).
+    condition = {"condition": "rbac_context == 'A'"}
+    grant(
+        user,
+        {
+            "http.GET": [ROLE, f"{ROLE}/list"],
+            "http.POST": {ROLE: condition},
+            "http.PUT": {ROLE: condition},
+        },
+        "A",
+    )
+
+    def allow(path):
+        exchange = call(front_end, user, "OPTIONS", path)
+        assert exchange.status == 204, exchange
+        return {m.strip().lower() for m in exchange.headers["Allow"].split(",")}
+
+    assert allow("scoped-rbac/roles/") == {"get", "post", "head", "options"}
+    assert allow(f"scoped-rbac/roles/{role_in_a.pk}/") == {
+        "get",
+        "put",
+        "head",
+        "options",
+    }
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("path", sorted(PATH_METHODS))
+@pytest.mark.django_db
+def test_hsr_describes_every_method_for_everyone(front_end, role_in_a, path):
+    exchange = hsr_get(front_end, path.format(pk=role_in_a.pk))
+
+    assert exchange.status == 200, exchange
+    assert exchange.headers["Content-Type"] == "application/json"
+    assert exchange.headers["Link"] == HSR_DOCUMENT_LINKS
+    assert "ETag" in exchange.headers
+    assert set(exchange.body) == PATH_METHODS[path]
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_options_of_hidden_is_the_404_of_missing(front_end, editor, role_in_b):
+    hidden = call(front_end, editor, "OPTIONS", f"scoped-rbac/roles/{role_in_b.pk}/")
+    missing = call(front_end, editor, "OPTIONS", f"scoped-rbac/roles/{missing_pk()}/")
+
+    assert_problem(hidden, 404, "Not Found", "not_found", "Not found.")
+    assert hidden == missing
+
+
+def _allow(exchange):
+    assert exchange.status == 204, exchange
+    return {m.strip().lower() for m in exchange.headers["Allow"].split(",")}
+
+
+WRITES = ("http.PUT", "http.PATCH", "http.DELETE")
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_options_of_a_write_only_grantee(front_end, user, role_in_a, role_in_b):
+    # No read grant: an object they may not read is the 404 of a missing one,
+    # as their PUT would be, once a method passes its request-level check.
+    grant(user, {m: [ROLE] for m in WRITES}, "A")
+
+    own = call(front_end, user, "OPTIONS", f"scoped-rbac/roles/{role_in_a.pk}/")
+    hidden = call(front_end, user, "OPTIONS", f"scoped-rbac/roles/{role_in_b.pk}/")
+    missing = call(front_end, user, "OPTIONS", f"scoped-rbac/roles/{missing_pk()}/")
+    listed = call(front_end, user, "OPTIONS", "scoped-rbac/roles/")
+
+    assert _allow(own) == {"put", "patch", "delete", "options"}
+    assert_problem(hidden, 404, "Not Found", "not_found", "Not found.")
+    assert hidden == missing
+    assert _allow(listed) == {"options"}
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_options_of_a_reader_who_writes_elsewhere(front_end, user, role_in_a):
+    # Reads in "A", writes in "B": each write's object check refuses the role
+    # in "A" (readable, so a refusal, not a 404).
+    grant(user, {"http.GET": [ROLE, f"{ROLE}/list"]}, "A")
+    grant(user, {m: [ROLE] for m in WRITES}, "B")
+
+    got = call(front_end, user, "OPTIONS", f"scoped-rbac/roles/{role_in_a.pk}/")
+
+    assert _allow(got) == {"get", "head", "options"}
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_options_of_a_session_without_a_csrf_token(front_end, editor, role_in_a):
+    # OPTIONS is safe: no CSRF check, so the writes the editor may make are
+    # listed, as with a token.
+    from django.test import Client
+
+    from .exchanges import MOUNTS
+
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(editor)
+    got = client.options(f"{MOUNTS[front_end]}scoped-rbac/roles/{role_in_a.pk}/")
+
+    assert got.status_code == 204
+    assert {m.strip().lower() for m in got["Allow"].split(",")} == PATH_METHODS[
+        "scoped-rbac/roles/{pk}/"
+    ]
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_options_leaves_out_a_conditional_only_patch_or_delete(
+    front_end, user, role_in_a
+):
+    # A grant only conditional is refused at the request level of a detail
+    # request (403, before the object is read), so PATCH and DELETE are left
+    # out of Allow, the condition true of the role or not: as their requests
+    # answer. (A PUT's or POST's conditions read the body: listed.)
+    grant(
+        user,
+        {
+            "http.GET": [ROLE, f"{ROLE}/list"],
+            "http.PATCH": {ROLE: {"condition": "rbac_context == 'Z'"}},
+            "http.DELETE": {ROLE: {"condition": "rbac_context == 'A'"}},
+        },
+        "A",
+    )
+    path = f"scoped-rbac/roles/{role_in_a.pk}/"
+
+    got = call(front_end, user, "OPTIONS", path)
+    deleted = call(front_end, user, "DELETE", path, headers=if_match(role_in_a))
+
+    assert _allow(got) == {"get", "head", "options"}
+    assert deleted.status == 403, deleted
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_the_hsr_route_answers_other_methods_405(front_end, user, role_in_a):
+    # Public: no authentication, CSRF check or throttle, as scrudful serves it.
+    from django.test import Client
+
+    from .exchanges import MOUNTS, hsr_target
+
+    path = f"{MOUNTS[front_end]}scoped-rbac/roles/{role_in_a.pk}/"
+    target = hsr_target(Client().options(path)["Link"])
+    client = Client(enforce_csrf_checks=True)
+    client.force_login(user)
+
+    for method in ("POST", "PUT", "DELETE"):
+        got = client.generic(method, target)
+        assert got.status_code == 405, (method, got.content)
+        assert got["Allow"] == "GET, HEAD"
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.django_db
+def test_hsr_describes_the_problem_responses(front_end, role_in_a):
+    exchange = hsr_get(front_end, f"scoped-rbac/roles/{role_in_a.pk}/")
 
     put = exchange.body["put"]["responses"]
-    for status in ("400", "412", "428"):
+    for status in ("400", "412", "428", "default"):
         assert PROBLEM_JSON in put[status]["content"], status
 
 

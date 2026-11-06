@@ -19,7 +19,8 @@ from django.urls import path
 from ninja import File, Form, NinjaAPI, Query, Schema, Status, UploadedFile
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from scrudful.ninja import ScrudfulRouter, scrudful
+from scrudful.entity import Entity
+from scrudful.ninja import ScrudfulRouter, described, scrudful
 
 from scoped_rbac import access, bodies
 from scoped_rbac.ninja import (
@@ -163,11 +164,13 @@ def _create_from_form(request, payload):
 
 
 @router.post("/form/", response={201: ExampleOut})
+@described(Entity())
 def post_form(request, payload: Form[ExampleIn]):
     return Status(201, _create_from_form(request, payload))
 
 
 @router.post("/form-async/", response={201: ExampleOut})
+@described(Entity())
 async def post_form_async(request, payload: Form[ExampleIn]):
     from asgiref.sync import sync_to_async
 
@@ -195,11 +198,13 @@ def _create_in_contexts(request, payload):
 
 
 @router.post("/contexts-form/", response={201: ExampleOut})
+@described(Entity())
 def post_contexts_form(request, payload: Form[ContextsIn]):
     return Status(201, _create_in_contexts(request, payload))
 
 
 @router.post("/contexts-form-async/", response={201: ExampleOut})
+@described(Entity())
 async def post_contexts_form_async(request, payload: Form[ContextsIn]):
     from asgiref.sync import sync_to_async
 
@@ -293,11 +298,13 @@ def put_contexts_saved(request, pk: str, payload: ContextsListIn, obj):
 
 
 @router.post("/upload/")
+@described(Entity())
 def upload(request, file: File[UploadedFile], payload: ExampleIn):
     return {"name": payload.name}
 
 
 @router.post("/upload-form/")
+@described(Entity())
 def upload_form(request, file: File[UploadedFile], payload: Form[ExampleIn]):
     return {"name": payload.name, "size": file.size}
 
@@ -309,6 +316,7 @@ class TaggedIn(Schema):
 
 
 @router.post("/tags-form/", response={201: ExampleOut})
+@described(Entity())
 def post_tags_form(request, payload: Form[TaggedIn]):
     """A Form with a list field (tags), checked before the save only."""
     body = request_content(request)
@@ -331,6 +339,7 @@ def put_tags_form(request, pk: str, payload: Form[TaggedIn], obj):
 
 
 @router.post("/each-context/", response={201: list[ExampleOut]})
+@described(Entity())
 def post_each_context(request, name: Form[str], rbac_context: Form[list[str]]):
     """One object per context given (a bulk create), checked before the save
     only."""
@@ -351,6 +360,7 @@ class EachContextIn(Schema):
 
 
 @router.post("/each-context-json/", response={201: list[ExampleOut]})
+@described(Entity())
 def post_each_context_json(request, payload: EachContextIn):
     body = request_content(request)
     authorize_write(request, EXAMPLE, default_contexts_from(body), body)
@@ -366,18 +376,21 @@ def post_each_context_json(request, payload: EachContextIn):
 
 
 @router.post("/query-body/")
+@described(Entity())
 def query_and_body(request, q: Query[str], payload: ExampleIn):
     """A query parameter, read before a JSON body parameter."""
     return {"q": q, "name": payload.name}
 
 
 @router.post("/query-only/")
+@described(Entity())
 def query_only(request, q: Query[str]):
     """A write reading a query parameter only (and no body)."""
     return {"q": q}
 
 
 @router.post("/writes-no-context/", response={201: ExampleOut})
+@described(Entity())
 def post_writing_no_context(request, payload: ExampleIn):
     """A write whose contexts_from says it writes no context, checked by
     authorize_write alone (in "", with the body)."""
@@ -402,12 +415,14 @@ def patch_writing_no_context(request, pk: str, payload: ExamplePatch, obj):
 
 
 @router.get("/query/")
+@described(Entity())
 def read_query(request, tag: str, tags: Query[list[str]] = None):
     """A query parameter (single-valued) and a list one."""
     return {"tag": tag, "tags": tags}
 
 
 @router.get("/retry-after/")
+@described(Entity())
 def retry_after(request):
     response = HttpResponse(status=429)
     response["Retry-After"] = "0"
@@ -1082,6 +1097,7 @@ def test_a_repeated_form_field_is_answered_by_each_error_style(
     styled = NinjaAPI(urls_namespace=f"test-ninja-repeated-{uuid.uuid4().hex}")
 
     @styled.post("/form/")
+    @described(Entity())
     def styled_form(request, payload: Form[ExampleIn]):
         return {"name": payload.name}
 

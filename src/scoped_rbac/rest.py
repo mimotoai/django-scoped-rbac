@@ -236,7 +236,7 @@ class RbacPagination(ScrudfulPagination):
     integer), and a 400 names each bad one, with the canonical validation
     codes: ``invalid`` (not an integer), ``min_value`` (below 1) and
     ``max_value`` (above `max_page_size`). scrudful's ``ScrudfulPagination``
-    (0.8, as required; this parsing since 0.7) does all of this: don't
+    (this parsing since 0.7) does all of this: don't
     override its ``_integer`` in a subclass (the 400 would then name the first
     bad parameter only); override ``_parse_parameter`` instead.
     """
@@ -312,8 +312,8 @@ def exception_handler(exc, context):
     - ``MethodNotAllowed``: 405 ``method_not_allowed``;
     - ``ParseError``: 400 ``parse_error``; other API errors keep their status.
 
-    It carries scrudful's ``scrudful_error_links`` marker, so OPTIONS describes the
-    serializer's 400.
+    It carries scrudful's ``scrudful_error_links`` marker, so the HTTP Schema
+    Resource describes the serializer's 400.
     """
     if isinstance(exc, access.AccessError):
         # Raised by the adopter's own code (e.g. a view calling
@@ -442,8 +442,8 @@ def _render_as_json(request, view):
 
 class SemanticHTTPHeaders:
     """
-    Send ``Allow`` only where it means something: on an OPTIONS description
-    (not on an error answering an OPTIONS, e.g. a 429) and a 405. DRF adds it to
+    Send ``Allow`` only where it means something: on an OPTIONS's 204 (not on
+    an error answering an OPTIONS, e.g. a 429 or a 404) and a 405. DRF adds it to
     every response, the ninja front end does not.
     """
 
@@ -493,13 +493,15 @@ def _link_defaults(cls):
 
 
 def _request_links(suffix):
+    # Request-free targets, as for semantic.link_options: scrudful also calls
+    # these as func(view, None) to build the HTTP Schema Resource.
     def schema(view, request, **kwargs):
         iri = view.resource_type_iri
-        return None if "/" in iri else semantic.schema_link(request, iri + suffix)
+        return None if "/" in iri else semantic.schema_path(iri + suffix)
 
     def context(view, request, **kwargs):
         iri = view.resource_type_iri
-        return None if "/" in iri else semantic.context_link(request, iri + suffix)
+        return None if "/" in iri else semantic.context_target(iri + suffix)
 
     return {"schema_link_or_func": schema, "context_link_or_func": context}
 
@@ -555,6 +557,15 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
     """
 
     filter_backends = [RbacFilter]
+
+    def initial(self, request, *args, **kwargs):
+        """DRF's ``initial``, after refusing a request rewritten from an OPTIONS
+        (:func:`access.refuse_rewritten_options`: 403, 401 for the anonymous)."""
+        try:
+            access.refuse_rewritten_options(request)
+        except access.AccessError as exc:
+            raise drf_error(exc, request) from exc
+        super().initial(request, *args, **kwargs)
 
     def handle_exception(self, exc):
         """DRF's, answering a body over ``DATA_UPLOAD_MAX_MEMORY_SIZE`` with a
@@ -735,7 +746,7 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
 class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
     """
     A model viewset authorized by scoped-rbac and served as Semantic HTTP 0.1
-    through scrudful 0.8. Each subclass is decorated with
+    through scrudful 0.10. Each subclass is decorated with
     :func:`scrudful.rest_framework.scrudful_viewset` when it is created, with a
     ``Meta`` built by :meth:`scrudful_meta`. Request bodies are JSON only
     (``parser_classes = [RbacJSONParser]``; set ``parser_classes`` to accept

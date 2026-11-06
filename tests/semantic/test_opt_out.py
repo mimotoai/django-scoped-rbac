@@ -26,7 +26,7 @@ from .. import urls as test_urls
 from .. import worked_example
 from ..helpers import EXAMPLE, PERMISSION_DENIED, grant
 from ..models import ExampleAccessControlledModel
-from .exchanges import call
+from .exchanges import HSR_LINK, call, hsr_get
 
 pytestmark = pytest.mark.django_db
 
@@ -125,7 +125,8 @@ def test_uniform_errors_off_drf_native_bodies(mounts, editor):
     assert got["invalid"].body == {"name": ["This field is required."]}
     for exchange in got.values():
         assert not is_problem(exchange)
-        assert "Link" not in exchange.headers
+        # No problem details' Links: the HSR link alone (scrudful 0.10).
+        assert exchange.headers["Link"] == HSR_LINK
 
 
 def test_uniform_errors_off_ninja_native_bodies(mounts, editor):
@@ -143,7 +144,8 @@ def test_uniform_errors_off_ninja_native_bodies(mounts, editor):
     assert isinstance(got["invalid"].body["detail"], list)
     for exchange in got.values():
         assert not is_problem(exchange)
-        assert "Link" not in exchange.headers
+        # No problem details' Links: the HSR link alone (scrudful 0.10).
+        assert exchange.headers["Link"] == HSR_LINK
 
 
 @pytest.mark.parametrize("off, on", [("drf", "ninja"), ("ninja", "drf")])
@@ -172,24 +174,24 @@ def test_opt_out_keeps_links_and_validators(mounts, editor, front_end):
     expected = {
         method: call(front_end, editor, method, path_) for method in ("GET", "OPTIONS")
     }
+    described = hsr_get(front_end, path_)
     mounts({front_end: False})
     for method, before in expected.items():
         after = call(front_end, editor, method, path_)
-        assert after.status == before.status == 200
+        assert after.status == before.status == (200 if method == "GET" else 204)
         assert after.headers == before.headers
-        if method == "GET":
-            assert after.body == before.body
-            continue
-        # OPTIONS describes the same operations, validators and success
-        # responses; only the error responses stop claiming problem details.
-        assert after.body.keys() == before.body.keys()
-        assert "problem+json" in json.dumps(before.body)
-        assert "problem+json" not in json.dumps(after.body)
-        for name, operation in before.body.items():
-            assert after.body[name].get("requestBody") == operation.get("requestBody")
-            for status, response in operation["responses"].items():
-                if status.startswith("2"):
-                    assert after.body[name]["responses"][status] == response
+        assert after.body == before.body
+    # The HSR describes the same operations, validators and success responses;
+    # only the error responses stop claiming problem details.
+    after, before = hsr_get(front_end, path_).body, described.body
+    assert after.keys() == before.keys()
+    assert "problem+json" in json.dumps(before)
+    assert "problem+json" not in json.dumps(after)
+    for name, operation in before.items():
+        assert after[name].get("requestBody") == operation.get("requestBody")
+        for status, response in operation["responses"].items():
+            if status.startswith("2"):
+                assert after[name]["responses"][status] == response
     got = call(front_end, editor, "GET", path_)
     assert "ETag" in got.headers
     assert "describedby" in got.headers["Link"]
@@ -274,3 +276,16 @@ def test_uniform_errors_off_checks_a_list_before_its_page_parameters(mounts, use
         exchange = call(front_end, None, "GET", f"{ITEMS}?page=x")
 
         assert exchange.status == 401, (front_end, exchange)
+
+
+@pytest.mark.parametrize("front_end", ["drf", "ninja"])
+def test_uniform_errors_off_a_405_is_native(mounts, user, front_end):
+    # No problem details, and none of DRF's refusals put first by scoped-rbac
+    # on ninja: each front end's own 405, with its Allow.
+    mounts({front_end: False})
+
+    got = call(front_end, user, "TRACE", "scoped-rbac/roles/")
+
+    assert got.status == 405, got
+    assert not is_problem(got)
+    assert "Allow" in got.headers

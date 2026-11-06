@@ -36,7 +36,8 @@ Methods
        ``rbac_context``. The body is JSON (:ref:`Role Resource`); the answer is 201
        with the new role, ``Location``, ``ETag`` and ``Last-Modified``.
    * - ``OPTIONS``
-     - The Semantic HTTP 0.1 HTTP Schema Resource. It needs no grant.
+     - 204 with a Link to the Semantic HTTP 0.1 HTTP Schema Resource (served by
+       GET) and the methods this requester may use in ``Allow``. It needs no grant.
 
 Other methods are 405. Both front ends serve it: ``/api/roles/`` with DRF
 (``scoped_rbac.urls``) and ``roles/`` of ``scoped_rbac.ninja.api.router()`` with

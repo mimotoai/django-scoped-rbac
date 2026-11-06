@@ -172,22 +172,30 @@ def type_for(iri: str) -> str | None:
     return _TYPES.get(iri)
 
 
+def schema_path(iri: str) -> str:
+    """The path of the schema of `iri`, served by :mod:`semantic_urls` (no
+    request needed)."""
+    return reverse("scoped-rbac-schema", kwargs={"iri": iri})
+
+
+def context_target(iri: str) -> str:
+    """The context of `iri` as a link target, without a request: the URL it was
+    registered as, else the path of the view serving it."""
+    registered = _contexts.get(iri)
+    if isinstance(registered, str):
+        return registered
+    return reverse("scoped-rbac-context", kwargs={"iri": iri})
+
+
 def schema_link(request, iri: str) -> str:
     """The absolute URL of the schema of `iri`, served by :mod:`semantic_urls`."""
-    return request.build_absolute_uri(
-        reverse("scoped-rbac-schema", kwargs={"iri": iri})
-    )
+    return request.build_absolute_uri(schema_path(iri))
 
 
 def context_link(request, iri: str) -> str:
     """The absolute URL of the context of `iri`: the URL it was registered as, or
     that of the view serving it."""
-    registered = _contexts.get(iri)
-    if isinstance(registered, str):
-        return registered
-    return request.build_absolute_uri(
-        reverse("scoped-rbac-context", kwargs={"iri": iri})
-    )
+    return request.build_absolute_uri(context_target(iri))
 
 
 def link_options(iri: str, *, front_end: str) -> dict:
@@ -197,7 +205,11 @@ def link_options(iri: str, *, front_end: str) -> dict:
     :data:`served_by`, which the system check ``scoped_rbac.E001`` reads, so call
     it when the URLconf is imported (when building the router or API). Ninja
     calls the callables with ``(request, obj)``, DRF with
-    ``(view, request, **kwargs)``."""
+    ``(view, request, **kwargs)``; scrudful (0.10) also calls them without a
+    request, to build the HTTP Schema Resource. They return the same target
+    either way, a path (or a registered context URL), which scrudful resolves
+    against ``SCRUDFUL["BASE_URL"]`` (on a response without one, against the
+    request)."""
     if front_end not in FRONT_ENDS:
         raise ValueError(f"front_end must be one of {FRONT_ENDS}, not {front_end!r}")
     served_by.setdefault(iri, set()).add(front_end)
@@ -205,18 +217,18 @@ def link_options(iri: str, *, front_end: str) -> dict:
     if front_end == "ninja":
 
         def schema(request, obj=None):
-            return schema_link(request, iri)
+            return schema_path(iri)
 
         def context(request, obj=None):
-            return context_link(request, iri)
+            return context_target(iri)
 
     else:
 
         def schema(view, request, **kwargs):
-            return schema_link(request, iri)
+            return schema_path(iri)
 
         def context(view, request, **kwargs):
-            return context_link(request, iri)
+            return context_target(iri)
 
     return {"schema_link_or_func": schema, "context_link_or_func": context}
 

@@ -28,7 +28,11 @@ from django.conf import settings
 from django.contrib.auth import SESSION_KEY, get_user_model
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
+from django.core.exceptions import (
+    ImproperlyConfigured,
+    PermissionDenied,
+    RequestDataTooBig,
+)
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, router
 from django.db.models import QuerySet
@@ -44,7 +48,7 @@ from ninja.parser import Parser
 from ninja.renderers import JSONRenderer
 from pydantic_core import PydanticCustomError
 from scrudful.ninja import add_error_links
-from scrudful.utils import merge_expose_headers
+from scrudful.utils import join_links, merge_expose_headers
 
 from .. import access, bodies, conf, iris, problems
 from ..policy import Permission
@@ -258,9 +262,13 @@ _CSRF_CHECKED_ATTR = "_scoped_rbac_csrf_checked"
 
 def _enforce_session_csrf(request) -> None:
     """DRF's ``SessionAuthentication.enforce_csrf`` for an authenticated, active
-    session user (the check itself skips safe methods)."""
-    if not isinstance(request, HttpRequest) or getattr(
-        request, _CSRF_CHECKED_ATTR, False
+    session user (the check itself skips safe methods). Not on scrudful's copy
+    of an OPTIONS checking a method for ``Allow`` (:func:`access.checks_allow`):
+    the OPTIONS is safe and writes nothing, and DRF checks no CSRF there."""
+    if (
+        not isinstance(request, HttpRequest)
+        or getattr(request, _CSRF_CHECKED_ATTR, False)
+        or access.checks_allow(request)
     ):
         return
     user = getattr(request, "user", None)
@@ -436,8 +444,9 @@ def _permission(request, iri: str) -> Permission:
 
 def _reads_body(request) -> bool:
     """Whether the request-level check of `request` reads its body: a PUT's or
-    a POST's, as ``IsAuthorized.has_permission`` reads ``request.data``."""
-    return request.method in ("PUT", "POST")
+    a POST's, as ``IsAuthorized.has_permission`` reads ``request.data``; not
+    on scrudful's copy of an OPTIONS (:func:`access.checks_allow`)."""
+    return request.method in ("PUT", "POST") and not access.checks_allow(request)
 
 
 def _item_request(
@@ -470,6 +479,30 @@ def _item_request(
             put_keeps_context=post_save_checked,
         )
     return permission, [SOME_CONTEXT], None, False
+
+
+def _options_denials(hook: Callable[..., Any]) -> Callable[..., Any]:
+    """`hook` (a ``before`` or ``load`` given to scrudful) raising, while
+    scrudful checks a method for an OPTIONS's ``Allow`` (scrudful 0.10), the
+    denials scrudful reads: ``PermissionDenied`` for :class:`access.AccessDenied`
+    (the method is left out of ``Allow``) and ``Http404`` for
+    :class:`access.ObjectNotFound` (hidden == missing: the OPTIONS's 404, or
+    the method left out). scrudful checks each method on a copy of the request
+    with that method, whose ``META["REQUEST_METHOD"]`` stays ``"OPTIONS"``.
+    Any other request raises the ``AccessError`` family, as before."""
+
+    @functools.wraps(hook)
+    def checked(request, *args, **kwargs):
+        try:
+            return hook(request, *args, **kwargs)
+        except (access.AccessDenied, access.ObjectNotFound) as exc:
+            if request.META.get("REQUEST_METHOD") != "OPTIONS":
+                raise
+            if isinstance(exc, access.ObjectNotFound):
+                raise Http404(exc.message) from exc
+            raise PermissionDenied(exc.message) from exc
+
+    return checked
 
 
 def item_check(
@@ -532,7 +565,7 @@ def item_check(
             request, permission, contexts, resource, list_request=False, written=written
         )
 
-    return {"before": before}
+    return {"before": _options_denials(before)}
 
 
 def rbac_load(
@@ -639,6 +672,9 @@ def rbac_load(
         _record_load(request, load, params, obj)
         return obj
 
+    # What scrudful calls; the closure's own _record_load / _saved_through read
+    # this name too, so they key on the same function.
+    load = _options_denials(load)
     # Read by item_check(load=...): one source for both hooks.
     load.contexts_from = contexts_from
     load.post_save_checked = post_save_checked
@@ -778,7 +814,7 @@ def list_check(
             authorized_list(request, rows.all(), iri, contexts_for=contexts_for),
         )
 
-    return {"before": before, "after_throttles": after_throttles}
+    return {"before": _options_denials(before), "after_throttles": after_throttles}
 
 
 def checked_list(request) -> QuerySet:
@@ -1022,10 +1058,18 @@ def install_error_handlers(api: NinjaAPI) -> None:
       with code ``"error"``
       (:func:`problems.error_problem`);
     - ``Http404``: 404 ``not_found`` (``"Not found."``);
-    - ninja's 405 for a method no operation of a path serves (which no exception
-      handler sees): 405 ``method_not_allowed``, byte for byte DRF's, with
-      ``Allow`` in DRF's order; as in DRF, an authenticated session user's
-      unsafe request must first pass the CSRF check (else 403).
+    - the 405 for a method no operation of a path serves (ninja's own, which no
+      exception handler sees, or on a ``ScrudfulRouter`` path scrudful's, the
+      ``HttpError(405)`` above): 405 ``method_not_allowed``, byte for byte
+      DRF's, with ``Allow`` in DRF's order; as in DRF, the authentication,
+      an authenticated session user's CSRF check (else 403) and the throttles
+      come first. Not the HTTP Schema Resource routes, public as scrudful
+      serves them;
+    - Django's ``PermissionDenied`` as the ``AccessError`` it stands for
+      (unless the API has a handler for it);
+    - a request rewritten from an OPTIONS (its ``request.method`` differs from
+      its request line's ``OPTIONS``): refused, 403 (401 for the anonymous),
+      before anything else (:func:`access.refuse_rewritten_options`).
 
     Then :func:`scrudful.ninja.add_error_links` gives ninja's error responses the
     problem entity. Call it after registering any handler of your own for these
@@ -1068,6 +1112,7 @@ def install_error_handlers(api: NinjaAPI) -> None:
             ),
         )
         api.add_exception_handler(access.AccessError, _native_access_error(api))
+        _answer_permission_denied(api)
         native_401 = api._lookup_exception_handler(ninja_errors.AuthenticationError())
         if native_401 is not None and not getattr(native_401, _AUTH_ATTR, False):
             api.add_exception_handler(
@@ -1121,6 +1166,7 @@ def install_error_handlers(api: NinjaAPI) -> None:
         return respond(request, 404, problems.error_problem(404, detail=detail))
 
     api.add_exception_handler(access.AccessError, access_error)
+    _answer_permission_denied(api)
     api.add_exception_handler(ninja_errors.ValidationError, validation_error)
     api.add_exception_handler(ninja_errors.AuthenticationError, authentication_error)
     api.add_exception_handler(ninja_errors.HttpError, http_error)
@@ -1181,7 +1227,7 @@ def _json_as_drf(api: NinjaAPI) -> None:
         renderer = api.renderer = DRFStyleJSONRenderer()
     if getattr(renderer, "media_type", None) == "application/json":
         api.get_content_type = lambda: renderer.media_type
-        # scrudful (since 0.7) writes its own responses (OPTIONS, 400 / 412 / 428)
+        # scrudful (since 0.7) writes its own responses (the HSR, 400 / 412 / 428)
         # and the error entity's Content-Type with the renderer's charset:
         # the exception handlers' answers and the URL patterns' views drop it
         # (_without_charset).
@@ -1311,13 +1357,40 @@ def _method_not_allowed(allowed: Sequence[str]) -> HttpResponse:
     response = HttpResponse(body, status=405, content_type=problems.PROBLEM_JSON)
     response["Link"] = problems.PROBLEM_LINKS
     response["Access-Control-Expose-Headers"] = "Link"
+    response["Allow"] = _drf_allow(allowed)
+    return response
+
+
+def _drf_allow(allowed: Sequence[str]) -> str:
+    """The ``Allow`` value of the methods `allowed`, in DRF's order."""
     rank = {method: index for index, method in enumerate(_DRF_METHOD_ORDER)}
     methods = sorted(
         {m.strip().upper() for m in allowed if m.strip()},
         key=lambda m: (rank.get(m, len(rank)), m),
     )
-    response["Allow"] = ", ".join(methods)
-    return response
+    return ", ".join(methods)
+
+
+#: The relation of the HTTP Schema Resource link (Semantic HTTP 0.1).
+_HSR_LINK_REL = "https://w3id.org/semantic-http/ns#http-schema-resource-document"
+
+
+def _as_described(refused: HttpResponse, answered: HttpResponse) -> HttpResponse:
+    """`refused` (an error answered outside any operation, before scrudful's
+    405 `answered`) with what scrudful gives every response of a described
+    path, as DRF's front end gives its refusal: `answered`'s HSR link, and
+    ``Link`` and ``Allow`` exposed."""
+    links = [
+        link if link.startswith("<") else "<" + link
+        for link in answered.get("Link", "").split(", <")
+    ]
+    hsr = [link for link in links if f'rel="{_HSR_LINK_REL}"' in link]
+    if hsr:
+        refused["Link"] = join_links(refused.get("Link"), *hsr)
+    refused["Access-Control-Expose-Headers"] = merge_expose_headers(
+        refused.get("Access-Control-Expose-Headers"), ("Link", "Allow")
+    )
+    return refused
 
 
 _URLS_WRAPPED = "_scoped_rbac_urls"
@@ -1482,6 +1555,35 @@ def _with_drf_headers(api, response):
     return _without_charset(api, response)
 
 
+def _answer_permission_denied(api) -> None:
+    """Answer Django's ``PermissionDenied`` as the ``AccessError`` it stands for
+    (:func:`_options_denials` raises it, for scrudful, in place of one; it
+    reaches the API when scrudful passes it on), else as an ``AccessDenied``:
+    the API's 403 (401 for the anonymous), never Django's HTML 403. A handler
+    the API has for it already is kept."""
+    if PermissionDenied in getattr(api, "_exception_handlers", {}):
+        return
+
+    def permission_denied(request, exc):
+        cause = exc.__cause__
+        error = (
+            cause if isinstance(cause, access.AccessError) else access.AccessDenied()
+        )
+        return api.on_exception(request, error)
+
+    api.add_exception_handler(PermissionDenied, permission_denied)
+
+
+def _rewritten_options(api, request):
+    """The refusal of a request rewritten from an OPTIONS
+    (:func:`access.refuse_rewritten_options`), as the API answers it."""
+    try:
+        access.refuse_rewritten_options(request)
+    except access.AccessError as exc:
+        return _with_drf_headers(api, api.on_exception(request, exc))
+    raise AssertionError("not a rewritten OPTIONS")  # pragma: no cover
+
+
 def _wrap_view(api, callback, mark):
     """`callback` (a URL pattern's view), whose ninja 405 is DRF's 405 problem
     (with uniform errors on), whose headers are DRF's (:func:`_with_drf_headers`:
@@ -1501,22 +1603,44 @@ def _wrap_view(api, callback, mark):
                 return refused
             return _method_not_allowed(response.get("Allow", "").split(","))
 
+        def scrudful_not_allowed(request, response):
+            # scrudful (0.10) answers a method no operation of a ScrudfulRouter
+            # path routes with the API's JSON 405 (its Links and the HSR link),
+            # before ninja's authentication, CSRF check or throttles: DRF's
+            # refusals first, then DRF's order of Allow. Only that 405: not
+            # one an operation answered itself (it ran), nor the HSR route's
+            # (no operation; public, no CSRF check: scrudful's contract).
+            operations = getattr(view, _OPERATIONS_ATTR, ())
+            if not problems.uniform_errors("ninja") or not _unrouted(
+                operations, request.method
+            ):
+                return response
+            refused = _checks_before_405(api, request, operations)
+            if refused is not None:
+                return _as_described(refused, response)
+            response["Allow"] = _drf_allow(response.get("Allow", "").split(","))
+            return response
+
         def as_drf(request, response):
             if isinstance(response, HttpResponseNotAllowed):
                 response = not_allowed(request, response)
+            elif response.status_code == 405 and response.has_header("Allow"):
+                response = scrudful_not_allowed(request, response)
             return _with_drf_headers(api, response)
 
         if inspect.iscoroutinefunction(callback):
 
             @functools.wraps(callback)
             async def view(request, *args, **kwargs):
+                if access.checks_allow(request):
+                    return await sync_to_async(_rewritten_options)(api, request)
                 try:
                     response = await callback(request, *args, **kwargs)
                 except RequestDataTooBig as exc:
                     # Read before ninja's handlers run (a check of scrudful's
                     # or the operation's): answered as they would.
                     return _with_drf_headers(api, api.on_exception(request, exc))
-                if not isinstance(response, HttpResponseNotAllowed):
+                if response.status_code != 405:
                     return _with_drf_headers(api, response)
                 # The CSRF check may load the session (the ORM): not on the loop.
                 return await sync_to_async(as_drf)(request, response)
@@ -1525,6 +1649,8 @@ def _wrap_view(api, callback, mark):
 
             @functools.wraps(callback)
             def view(request, *args, **kwargs):
+                if access.checks_allow(request):
+                    return _rewritten_options(api, request)
                 try:
                     response = callback(request, *args, **kwargs)
                 except RequestDataTooBig as exc:
@@ -1541,6 +1667,22 @@ def _wrap_view(api, callback, mark):
 
 #: The operations of a URL pattern's view, set by :func:`mark_detail_routes`.
 _OPERATIONS_ATTR = "_scoped_rbac_operations"
+
+#: The path segment scrudful reserves for its HTTP Schema Resource routes.
+_HSR_SEGMENT = "_hsr"
+
+
+def _unrouted(operations, method: str) -> bool:
+    """Whether `operations` (a URL pattern's) are some, and none of them (but
+    scrudful's OPTIONS) serves `method`: scrudful's 405."""
+    served = [
+        operation
+        for operation in operations
+        if not getattr(operation.view_func, "_scrudful_options", False)
+    ]
+    return bool(served) and not any(
+        method.upper() in operation.methods for operation in served
+    )
 
 
 async def _awaited(coroutine):
@@ -1634,6 +1776,10 @@ def mark_detail_routes(api: NinjaAPI, patterns) -> None:
     for pattern in patterns:
         if isinstance(pattern, URLPattern):
             operations = operations_of.get(id(pattern), ())
+            if _HSR_SEGMENT in str(pattern.pattern).split("/"):
+                # scrudful's HTTP Schema Resource route (the reserved segment):
+                # public, answered as scrudful answers it.
+                operations = ()
             pattern.callback = _wrap_view(
                 api, pattern.callback, _detail_mark(operations)
             )

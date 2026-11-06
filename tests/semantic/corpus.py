@@ -1120,6 +1120,33 @@ for path in (
     for who in ("anonymous", "user"):
         case(f"options-{who}-{path}", world(), "OPTIONS", path, who=who)
 
+# OPTIONS by requesters with grants: Allow is each method's checks, as DRF makes
+# them (scrudful 0.10); an object the requester may not read is a 404 once a
+# method passes its request-level check, whichever method that is.
+
+_WRITES = everywhere("http.PUT", "http.PATCH", "http.DELETE")
+_GRANTEES = {
+    "editor": world(A=EDIT),
+    "write-only": world(A=_WRITES),
+    "reads-a-writes-b": world(A=READ, B=_WRITES),
+}
+
+for path in (
+    ROLES,
+    RAS,
+    EXAMPLES,
+    ROLES + "{role}/",
+    RAS + "{ra}/",
+    EXAMPLES + "{example}/",
+    ROLES + "{role_b}/",
+    EXAMPLES + "{example_b}/",
+    ROLES + "{missing_role}/",
+):
+    for label, grantee in _GRANTEES.items():
+        case(f"options-{label}-{path}", grantee, "OPTIONS", path)
+    # A session without a CSRF token: OPTIONS is safe, so no CSRF check.
+    case(f"options-editor-csrf-{path}", world(A=EDIT), "OPTIONS", path, who="csrf")
+
 
 # 405: a method the path does not serve (before the RBAC gate; for a logged-in
 # session without a CSRF token, the CSRF 403 first).
@@ -1779,22 +1806,6 @@ case(
     {"name": "deleted"},
     lambda n: {"If-Match": "*"},
 )
-
-
-#: The tag of the cases whose response body scrudful's ninja adapter writes
-#: itself, with Django's ``JsonResponse`` (``json.dumps`` defaults: ``", "`` and
-#: ``": "`` separators, ``\\u`` escapes) instead of the API's renderer: OPTIONS,
-#: and the 412 / 428 / 400 problem of a failed precondition. scrudful's DRF
-#: adapter renders them with DRF's renderer (compact UTF-8). The JSON is the
-#: same; the bytes (and Content-Length) are not, until a scrudful release renders
-#: them with ninja's renderer.
-SCRUDFUL_JSON = "scrudful-json"
-
-for c in CASES:
-    if c.method == "OPTIONS" or any(
-        marker in c.id for marker in ("-412", "-428", "-400-malformed")
-    ):
-        c.tags = frozenset({SCRUDFUL_JSON})
 
 
 # Hidden vs missing pairs: identical within each front end, and across them.

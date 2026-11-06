@@ -266,7 +266,7 @@ the following, in scrudful's "no PUT-create" pattern:
 | Concern | Behaviour |
 |---|---|
 | Success Links | Schema Link (`rel="describedby"`, `application/schema+json`) and JSON-LD context Link on every 2xx with a body, as scrudful 0.5.0 sends them. |
-| OPTIONS | The 0.1 HTTP Schema Resource, from scrudful. *My call:* OPTIONS goes through the API's authentication but needs **no RBAC grant** (no `http.OPTIONS`), in both front ends. This is a DRF behaviour change: today it can return 403. The body lists the methods the endpoint serves, not filtered per user, because the spec's "SHOULD NOT list methods not available to the requester" is a SHOULD and filtering would need `Vary`. Filtering per user is a possible later addition. |
+| OPTIONS | The 0.1 HTTP Schema Resource, from scrudful. *My call:* OPTIONS goes through the API's authentication but needs **no RBAC grant** (no `http.OPTIONS`), in both front ends. This is a DRF behaviour change: today it can return 403. ~~The body lists the methods the endpoint serves, not filtered per user, because the spec's "SHOULD NOT list methods not available to the requester" is a SHOULD and filtering would need `Vary`.~~ *Superseded (scrudful 0.10, owner decisions 2026-11-05):* OPTIONS is a 204 without content linking the HSR, which a GET serves, the same for everyone; `Allow` lists the methods this requester may use (each method's checks, as DRF makes them; a PUT or POST whatever the conditions on its body; an unreadable object the 404 of a missing one once some method passes its request-level check, `crud_router` matching DRF through an `allowed` hook). No `Vary` is needed: a response to OPTIONS is not cacheable (RFC 9110 §9.3.7). |
 | References | *Owner decision:* `role` and `user` are **absolute IRIs**, in and out. `role` is the IRI of the scoped-rbac role resource. `user` comes from an adopter hook (user → IRI and IRI → user), which defaults to a URN built from the primary key. No user endpoint is needed. With both front ends mounted, each accepts the other's role IRIs as input, and the IRI a body emits is the serving front end's own (normalized by the conformance suite). The current `HyperlinkedModelSerializer` shape, which links to an unrouted `user-detail`, is replaced. |
 | Conditional | scrudful's 304 / 400 / 412 / 428, only after authorization (section 3). |
 | Lists | scrudful's list envelope, `page` / `page_size`, filtered to the authorized contexts. |
@@ -307,6 +307,12 @@ conditional and Link behaviour can't be turned off.
   and an `ETag` from one front end is valid on the other.
 - Comparison ignores only values that legitimately vary (host-relative URLs
   under different mount prefixes, `Date`). Everything else must match exactly.
+  *Owner decision (2026-11-05, scrudful 0.10):* the target of the HTTP Schema
+  Resource link also varies. scrudful serves each front end's HSRs at URLs of
+  its own (DRF by URL name at the root, ninja by path under the router), so the
+  exchanges mask that target only; its relation and type are compared, and
+  `test_parity.test_same_http_schema_resource` compares the HSR documents
+  themselves, which must match exactly.
 - New tests use plain pytest (Django test client or similar), not safetydance.
   Existing safetydance tests are kept as they are (*my call*).
 

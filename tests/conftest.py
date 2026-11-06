@@ -106,6 +106,9 @@ def pytest_configure(config):
         USE_I18N=True,
         STATIC_URL="/static/",
         ROOT_URLCONF="tests.urls",
+        # scrudful 0.10 builds each HTTP Schema Resource without a request: its
+        # relative links (the semantic documents) resolve against this.
+        SCRUDFUL={"BASE_URL": "http://testserver"},
         MIDDLEWARE=(
             "django.middleware.common.CommonMiddleware",
             "django.contrib.sessions.middleware.SessionMiddleware",

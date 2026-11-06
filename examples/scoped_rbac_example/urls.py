@@ -20,6 +20,7 @@ from ninja import NinjaAPI
 from rest_framework.permissions import AllowAny
 from rest_framework.schemas import get_schema_view
 from scrudful.ninja import ScrudfulRouter
+from scrudful.rest_framework import hsr_urls
 
 import scoped_rbac.ninja.api
 import scoped_rbac.urls
@@ -57,4 +58,6 @@ urlpatterns = [
         r"^api/rest-framework/auth",
         include("rest_framework.urls", namespace="rest_framework"),
     ),
+    # The HTTP Schema Resources the DRF views' Links point to (root URLconf only).
+    path("", include(hsr_urls())),
 ]

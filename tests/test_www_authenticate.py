@@ -22,6 +22,7 @@ from ninja import NinjaAPI, Router
 from ninja.security import HttpBasicAuth, django_auth
 from rest_framework.authentication import BasicAuthentication
 from scrudful.ninja import ScrudfulRouter
+from scrudful.rest_framework import hsr_urls
 
 import scoped_rbac.urls
 from scoped_rbac import conf
@@ -89,6 +90,7 @@ urlpatterns = [
     path("ninja/", api.urls),
     path("open/", open_api.urls),
     path("twin/", twin_api.urls),
+    path("", include(hsr_urls())),
 ]
 
 
@@ -137,6 +139,7 @@ def test_basic_authentication_challenge_with_uniform_errors_off(monkeypatch):
         path("semantic/", include("scoped_rbac.semantic_urls")),
         path("drf/", include(drf_router.urls)),
         path("ninja/", native.urls),
+        path("", include(hsr_urls())),
     ]
     monkeypatch.setitem(sys.modules, module.__name__, module)
 
@@ -203,8 +206,9 @@ def test_authentication_comes_before_a_405(headers, ninja_mount, method, item):
 
 @pytest.mark.parametrize("item", [False, True])
 def test_options_ignores_ninja_auth(item):
-    # scrudful's automatic OPTIONS ignores the API's auth (the description is
-    # the same for every client): bad credentials are a 401 on DRF only.
+    # scrudful's OPTIONS doesn't gate on ninja's auth: bad credentials make
+    # the requester anonymous (scrudful 0.10), who may use OPTIONS only; DRF
+    # authenticates first, so they are a 401 there.
     obj = worked_example.ExampleAccessControlledModel.objects.create(
         name="a", rbac_context="A"
     )
@@ -212,7 +216,8 @@ def test_options_ignores_ninja_auth(item):
     answers = _answers("OPTIONS", path, basic("nobody", "wrong"), ("drf", "ninja"))
 
     assert answers["drf"].status_code == 401
-    assert answers["ninja"].status_code == 200
+    assert answers["ninja"].status_code == 204
+    assert answers["ninja"]["Allow"] == "OPTIONS"
 
 
 def test_each_url_pattern_gets_its_own_operations_challenge():

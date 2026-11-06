@@ -8,9 +8,9 @@ Semantic HTTP
 
 django-scoped-rbac serves `Semantic HTTP 0.1
 <https://gitlab.com/dcharbon/semantic-http-spec>`_ through `scrudful
-<https://pypi.org/project/scrudful/>`_ (0.8), which defines conditional requests,
-the schema and JSON-LD context ``Link`` headers, the OPTIONS *HTTP Schema Resource*
-and the list envelope. There are two first-class front ends, and a project may use
+<https://pypi.org/project/scrudful/>`_ (0.10), which defines conditional
+requests, the schema and JSON-LD context ``Link`` headers, the *HTTP Schema
+Resource* (linked from every response, served by GET) and the list envelope. There are two first-class front ends, and a project may use
 either or both:
 
 * :ref:`Django REST framework <DRF Front End>` (``pip install
@@ -34,10 +34,25 @@ front end serves a resource):
 
 .. code-block:: python
 
+   # settings.py
+   SCRUDFUL = {"BASE_URL": "https://api.example.com"}
+
+   # the root urls.py
+   from scrudful.rest_framework import hsr_urls
+
    urlpatterns = [
        path("api/semantic/", include("scoped_rbac.semantic_urls")),
+       # The DRF front end's HTTP Schema Resources (root URLconf only).
+       path("", include(hsr_urls())),
        ...
    ]
+
+Each path's HTTP Schema Resource (HSR) is built once, without a request, so its
+links to these documents resolve against ``SCRUDFUL["BASE_URL"]`` (scrudful 0.10;
+without it building the HSR is a configuration error). The ninja front end serves
+its HSRs under each ``ScrudfulRouter`` (``.../_hsr/<name>``); the DRF one from
+``hsr_urls()``. The two front ends link to their own HSR URLs, which serve the
+same document.
 
 ``scoped_rbac.semantic_urls`` needs neither framework. It serves
 ``schemas/<iri>.json`` (``application/schema+json``) and
@@ -79,12 +94,23 @@ The contract
        gets no default Links. ``@type`` is not emitted in bodies: a JSON-LD context
        cannot assert a type, and the type is given by the context.
    * - OPTIONS
-     - The HTTP Schema Resource, from scrudful. OPTIONS needs no RBAC grant (no
-       ``http.OPTIONS``) and no authenticated user. The body lists the methods
-       the endpoint serves, not filtered per user. DRF authenticates it (bad
-       credentials: 401); scrudful's automatic OPTIONS on ninja ignores the API's
-       ``auth`` (bad credentials still get the description), and both apply
-       their throttles.
+     - A 204 without content, with one Link to the path's HTTP Schema Resource
+       (``rel="https://w3id.org/semantic-http/ns#http-schema-resource-document"``),
+       which a GET serves, the same for every requester. OPTIONS needs no RBAC
+       grant (no ``http.OPTIONS``) and no authenticated user. ``Allow`` lists the
+       methods **this requester** may use: each method's request-level check, and
+       on an item its object check, run as for that method (a PUT or POST without
+       its body, so in some context, and whatever the conditions on the body's
+       fields, which decide the write itself). An object the requester may not
+       read is the 404 of a missing one, once some method passes its
+       request-level check (whichever: a requester who may only write gets it
+       too); a requester who passes none gets 204 ``Allow: OPTIONS`` either way.
+       A session's CSRF check is not made (OPTIONS is safe). DRF authenticates
+       it (bad credentials: 401); on ninja bad credentials make the requester
+       anonymous (``Allow: OPTIONS``). Both apply their throttles. Every other
+       response of the path carries the HSR link too. A request rewritten from
+       an OPTIONS (middleware setting ``request.method``) is refused (403, 401
+       for the anonymous).
    * - 413
      - A body over Django's ``DATA_UPLOAD_MAX_MEMORY_SIZE`` (``RequestDataTooBig``)
        is a 413 ``request_too_large`` problem ("Request body exceeds the
@@ -290,16 +316,17 @@ that delegate to Django's defaults outside it:
 Known differences
 =================
 
-* **scrudful's ninja adapter writes some bodies itself.** The ninja OPTIONS bodies and
-  the 412, 428 and 400 precondition bodies have the same JSON as DRF's but other
-  whitespace, and so another ``Content-Length``, until scrudful is patched.
 * **Format-suffix URLs** of a project's DRF router (``things/1.json``) are DRF's,
   and out of the contract; ninja does not serve them. A suffix no renderer has
   (``things/1.api``) is a 404 on DRF. scoped-rbac's own routes have none (and no
   API root): a 404 on both front ends (on ninja after ``APPEND_SLASH``'s
   redirect). DRF's lookup refuses a primary key with a dot: ``OPTIONS
-  things/1.0/`` is a 404 on DRF and a 200 on ninja (whose OPTIONS loads no
-  object); its other methods are a 404 on both.
+  things/1.0/`` is a 404 on DRF for everyone (no route); on ninja, whose route
+  matches, it is the 404 of a missing object for a requester who passes some
+  method's check, and a 204 ``Allow: OPTIONS`` for one who passes none. Its
+  other methods are a 404 on both.
+* **The HSR link's URL** differs: each front end serves its HTTP Schema Resources
+  at URLs of its own. The documents are the same.
 * **Adopters' own DRF ``ValidationError`` messages** are replaced by the canonical
   wording of their code, unless raised with the code ``scoped_rbac_invalid``, which
   keeps the message (scoped-rbac's own "Not a role of this API." uses it).

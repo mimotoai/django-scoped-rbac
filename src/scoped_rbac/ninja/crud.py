@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import pydantic
+from django.core.exceptions import PermissionDenied
 from django.db import models
 from django.db.models import QuerySet
 from django.http import HttpResponse
@@ -20,6 +21,7 @@ from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_l
 from .. import access, problems, semantic
 from ..models import model_etag, model_modified_at
 from .blocks import (
+    _OPERATIONS_ATTR,
     DETAIL_MARK,
     authorize_write,
     checked_list,
@@ -48,7 +50,8 @@ _LIST_PATH = "/"
 
 class Problem(Schema):
     """An RFC 9457 problem details object, as :mod:`scoped_rbac.problems` makes
-    them (for OpenAPI and OPTIONS: errors are answered by the API's handlers)."""
+    them (for OpenAPI and the HTTP Schema Resource: errors are answered by the
+    API's handlers)."""
 
     type: str
     title: str
@@ -175,6 +178,52 @@ def _updater(obj, values):
         return obj
 
     return save
+
+
+def _allowed_as_drf(list_before, create_before, load):
+    """The ``allowed`` hook of a ``crud_router`` (scrudful 0.10's ``Allow`` of
+    OPTIONS), deciding as the DRF front end does: each method by its own check,
+    run on scrudful's copy of the request with that method, so a refusal
+    (``PermissionDenied``, from :func:`_options_denials`) leaves the method
+    out. On the item path that is `load`, ``rbac_load`` (the request-level
+    check, the lookup and the object check, for that method): a missing or
+    unreadable object is a ``Http404``, the OPTIONS's 404 whichever method
+    passed its request-level check (hidden == missing does not depend on the
+    method), as DRF loads it with the first method that does. Without the hook
+    ninja loads it with GET's operation alone, so a requester who may only
+    write got a 204 there. With the hook, scrudful's copy is authenticated by
+    the operation's ``auth=`` but not refused by it: a method whose operation
+    has ``auth=`` is refused here when it did not authenticate the requester,
+    as its request would be (401). The path parameters and the operations are
+    those of the URL pattern Django resolved (the operations as
+    :func:`install_error_handlers` records them); a copy without them allows
+    nothing (fail closed)."""
+
+    def allowed(request, method, obj):
+        match = getattr(request, "resolver_match", None)
+        operations = getattr(getattr(match, "func", None), _OPERATIONS_ATTR, None)
+        if match is None or operations is None:
+            return False
+        operation = next((op for op in operations if method in op.methods), None)
+        if operation is None:
+            return False
+        if operation.auth_callbacks and getattr(request, "auth", None) is None:
+            return False
+        params = dict(match.kwargs)
+        try:
+            if "pk" in params:
+                load(request, **params)
+            elif method in ("GET", "HEAD"):
+                list_before(request)
+            elif method == "POST":
+                create_before(request)
+            else:
+                return False
+        except PermissionDenied:
+            return False
+        return True
+
+    return allowed
 
 
 def crud_router(
@@ -319,7 +368,12 @@ def crud_router(
             queryset=queryset,
         )
 
-    router = ScrudfulRouter()
+    listing = list_check(
+        iri, lambda request, **path_params: rows(), contexts_for=contexts_for
+    )
+    router = ScrudfulRouter(
+        allowed=_allowed_as_drf(listing["before"], check["before"], load)
+    )
 
     @router.api_operation(
         ["GET", "HEAD"],
@@ -340,9 +394,7 @@ def crud_router(
         # In DRF's order: the request-level check before the throttles, the
         # per-object filter (and its conditional-list limit) after them and
         # before the page parameters.
-        **list_check(
-            iri, lambda request, **path_params: rows(), contexts_for=contexts_for
-        ),
+        **listing,
         **conditional,
     )
     def list_items(request):
@@ -355,7 +407,7 @@ def crud_router(
         operation_id=f"{operation_id}_create",
         openapi_extra=_openapi(schema_in, 400, 403, 415),
     )
-    # DRF's OPTIONS describes the 400 of a create's validation too.
+    # DRF's HTTP Schema Resource describes the 400 of a create's validation too.
     @scrudful_create(
         location_func=href,
         **create_responses,

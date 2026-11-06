@@ -55,6 +55,10 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = "scoped_rbac_example.urls"
 
+# scrudful builds each HTTP Schema Resource without a request: its relative links
+# (scoped-rbac's semantic documents) resolve against the public base URL.
+SCRUDFUL = {"BASE_URL": os.environ.get("SCRUDFUL_BASE_URL", "http://localhost:8000")}
+
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",

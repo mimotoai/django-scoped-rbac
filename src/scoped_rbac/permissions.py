@@ -191,16 +191,20 @@ class IsAuthorized(permissions.BasePermission):
         """
         Requires the view to be an `AccessControlledAPIView`. OPTIONS needs no
         grant, and a method the view does not serve is left to its 405.
+        scrudful (0.10) builds an OPTIONS's ``Allow`` by calling this for each
+        method, on a copy of the request with that method: a PUT or POST is
+        then checked without its (absent) body (:func:`access.checks_allow`).
         """
         if not hasattr(view, "resource_type_iri_for"):
             return _deny_unconfigured(request, view)
         if request.method == "OPTIONS":
-            # OPTIONS needs no grant: it describes the endpoint, not its objects.
+            # OPTIONS needs no grant: scrudful answers it, and builds its Allow
+            # by checking each method on a copy of the request (see above).
             return True
         if request.method not in getattr(view, "allowed_methods", (request.method,)):
             # Not served: let the view answer 405, as for any user.
             return True
-        if request.method in ("PUT", "POST"):
+        if request.method in ("PUT", "POST") and not access.checks_allow(request):
             # A body that is not an object or a list (a JSON string, number or
             # null) has no fields: {} to contexts_from, as in ninja. A list is
             # passed as it is to a serializer's contexts_from (a bulk create);

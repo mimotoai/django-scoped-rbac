@@ -19,7 +19,7 @@ from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
 from .helpers import EXAMPLE, PERMISSION_DENIED, RA, ROLE, assign, grant, make_role
 from .models import ExampleAccessControlledModel
-from .semantic.exchanges import MOUNTS, call
+from .semantic.exchanges import MOUNTS, call, masked_hsr
 from .worked_example import example_etag
 
 ROLES = "/ninja/scoped-rbac/roles/"
@@ -258,6 +258,13 @@ def test_the_test_urlconf_passes_e001():
 
 
 # Parity with DRF beyond the contract suite
+
+
+def _same_target(response, header):
+    """`response`'s `header`, its HSR link's target masked: each front end
+    serves its HTTP Schema Resources at URLs of its own (scrudful 0.10)."""
+    value = response.headers.get(header)
+    return masked_hsr(value) if header == "Link" and value else value
 
 
 def assert_same(exchanges):
@@ -551,7 +558,7 @@ def test_method_not_allowed_is_byte_identical(user, path, who):
     assert ninja.status_code == drf.status_code == 405
     assert ninja.content == drf.content
     for header in ("Content-Type", "Link", "Allow", "Access-Control-Expose-Headers"):
-        assert ninja.headers.get(header) == drf.headers.get(header), header
+        assert _same_target(ninja, header) == _same_target(drf, header), header
 
 
 @pytest.mark.parametrize(
@@ -765,7 +772,7 @@ def assert_same_responses(responses):
     assert drf.status_code == ninja.status_code, (drf.content, ninja.content)
     assert json.loads(drf.content) == json.loads(ninja.content)
     for header in ("Content-Type", "Link", "Allow"):
-        assert drf.headers.get(header) == ninja.headers.get(header), header
+        assert _same_target(drf, header) == _same_target(ninja, header), header
     return drf
 
 
