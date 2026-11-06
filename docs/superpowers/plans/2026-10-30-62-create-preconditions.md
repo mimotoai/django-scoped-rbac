@@ -12,7 +12,8 @@ validators, the lock and the transaction. The owner decisions are unchanged.
 **Goal:** A POST to any scoped-rbac list (DRF `AccessControlledModelViewSet`, ninja
 `crud_router`, so `roles/` and `role-assignments/` included) evaluates `If-Match`,
 `If-Unmodified-Since` and `If-None-Match` against the list as the requester would GET
-it, atomically with the create; lists gain per-requester `ETag` / `Last-Modified`.
+it, atomically with the create (with respect to other conditional creates); lists gain
+per-requester `ETag` / `Last-Modified`.
 
 **Architecture:** A framework-neutral module `scoped_rbac/conditional.py` holds the list
 validators (one definition for both front ends), the "which preconditions need
@@ -59,6 +60,10 @@ PostgreSQL 14 (new CI job), psycopg 3.
 - The list ETag is the whole list's (every visible row, ordered by primary key, not the
   page): `"<count>-<sha256 of pk:etag lines>"`, strong. Last-Modified is the newest
   `modified_at` (none for an empty list). Both front ends compute the same values.
+- Accepted exception (2026-11-05): scrudful evaluates a list's preconditions before the
+  page; DRF validates the page first (`rbac_list_page`, RFC 9110 §13.2.1), ninja can't
+  until scrudful does, so ninja answers a page past the last with `If-None-Match` 304
+  (strict xfail, documented as a known difference).
 - Note public-API additions and the breaking change in `CHANGELOG.rst` and the docs
   (`docs/drf.rst`, `docs/ninja.rst`, `docs/semantic_http.rst`, `docs/roles_collection.rst`,
   `docs/role_assignments_collection.rst`).
@@ -71,7 +76,7 @@ PostgreSQL 14 (new CI job), psycopg 3.
   `visible_rows(request, queryset, iri, contexts_for=None)`, `list_etag(rows, etag_func)`,
   `list_last_modified(rows, last_modified_func)`. Tests: `tests/test_conditional.py`.
 
-### Task 2: `CollectionLock` and `collection_locked(model, using)`
+### Task 2: `CollectionLock` and `lock_collection(model, using)`
 
 - Model + migration `0008_collectionlock`; the lock is an `UPDATE` of the model's row
   (created on first use), inside the caller's transaction (`TransactionManagementError`
@@ -85,8 +90,9 @@ PostgreSQL 14 (new CI job), psycopg 3.
   (`filter_queryset(get_queryset())`, memoized on the view and reused by the list body);
   for a POST, `None` unless `list_validators_needed`, else the lock then the rows of a GET
   of the list.
-- `dispatch` runs a POST carrying a precondition in `transaction.atomic` on the model's
-  write database.
+- A POST carrying a precondition runs in `transaction.atomic` on
+  `router.db_for_write(get_queryset().model)`, opened in `initial` and ended in
+  `dispatch` (review of !11: `dispatch` alone can't see `get_queryset()`).
 - Tests: `tests/test_create_preconditions.py` (both front ends parametrized).
 
 ### Task 4: ninja
@@ -104,6 +110,7 @@ PostgreSQL 14 (new CI job), psycopg 3.
   `psycopg[binary]` in the dev group; marker `postgres`; `.gitlab-ci.yml` job
   `test-postgres` (service `postgres:14`, `uv run pytest --no-cov -m postgres`).
 - `tests/test_create_preconditions_postgres.py`: two conditional creates with one ETag
-  give one 201 and one 412, per front end and across them; shown to fail with the lock
-  removed.
+  give one 201 and one 412, per front end and across them. Run on PostgreSQL 14
+  (Docker) for the MR: 3/3; with `lock_collection` made a no-op (a scratch mutant), the
+  second create did not wait and both were 201, two rows.
 - Docs and CHANGELOG.

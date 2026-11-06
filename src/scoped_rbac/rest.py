@@ -9,12 +9,13 @@ except ImportError as exc:
 import functools
 import inspect
 import io
+import sys
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
-from django.db import DEFAULT_DB_ALIAS, models, router, transaction
+from django.db import models, router, transaction
 from django.http import Http404
 from django.urls import NoReverseMatch
 from rest_framework.exceptions import (
@@ -903,24 +904,35 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             for backend in self.filter_backends
         )
 
-    def dispatch(self, request, *args, **kwargs):
+    def initial(self, request, *args, **kwargs):
         """
-        A POST carrying ``If-Match``, ``If-None-Match`` or
-        ``If-Unmodified-Since`` runs in one transaction on the model's write
-        database (#62), so that the collection lock its list validators take
-        (:meth:`rbac_list_rows`) is held until the create commits: two creates
-        carrying the same ``If-Match`` can't both succeed. Any other request is
-        DRF's.
+        DRF's ``initial``, then, for a POST carrying ``If-Match``,
+        ``If-None-Match`` or ``If-Unmodified-Since``, a transaction on the
+        model's write database (``router.db_for_write(get_queryset().model)``,
+        as the save's), held until ``dispatch`` ends (#62): the collection lock
+        its list validators take (:meth:`rbac_list_rows`) then lasts until the
+        create commits, so two creates carrying the same ``If-Match`` can't both
+        succeed. The authentication and checks run before it, outside it.
         """
+        super().initial(request, *args, **kwargs)
         if request.method == "POST" and conditional.has_create_preconditions(
             request.headers
         ):
-            model = getattr(getattr(type(self), "queryset", None), "model", None)
-            db = DEFAULT_DB_ALIAS if model is None else router.db_for_write(model)
-            self._rbac_conditional_db = db
-            with transaction.atomic(using=db):
-                return super().dispatch(request, *args, **kwargs)
-        return super().dispatch(request, *args, **kwargs)
+            db = router.db_for_write(self.get_queryset().model)
+            atomic = transaction.atomic(using=db)
+            atomic.__enter__()
+            self._rbac_conditional_db, self._rbac_atomic = db, atomic
+
+    def dispatch(self, request, *args, **kwargs):
+        """DRF's ``dispatch``, ending the transaction :meth:`initial` opened for
+        a conditional create (committed, or rolled back by an exception DRF
+        lets through; one it answers was rolled back by its own savepoint)."""
+        try:
+            return super().dispatch(request, *args, **kwargs)
+        finally:
+            atomic = self.__dict__.pop("_rbac_atomic", None)
+            if atomic is not None:
+                atomic.__exit__(*sys.exc_info())
 
     def rbac_list_rows(self, request):
         """
@@ -945,6 +957,8 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         if not conditional.list_validators_needed(request.headers):
             return None
         model = self.get_queryset().model
+        # initial()'s transaction's database (lock_collection refuses to run
+        # outside a transaction there).
         db = self.__dict__.get("_rbac_conditional_db") or router.db_for_write(model)
         conditional.lock_collection(model, db)
         # As a GET of the list: its filters read the method and the action.

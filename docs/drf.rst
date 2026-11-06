@@ -184,13 +184,17 @@ Validators
    model's ``etag`` and ``modified_at`` where it has them; with neither there are no
    validators and no preconditions. ``Meta.object_validators = False`` keeps scrudful's
    ``(view, request, **kwargs)`` form, which runs before authorization.
-   With them, ``Meta.list_etag_func`` and ``list_last_modified_func`` are the
-   list's (:ref:`Semantic HTTP`, "List validators and conditional creates"),
-   computed from ``rbac_list_rows(request)`` (``filter_queryset(get_queryset())``,
-   once per request, which ``list`` also pages through with
-   ``rbac_list_page(request)``). A POST carrying a precondition runs in a
-   transaction on the model's write database (``dispatch``); an override of
-   ``list`` or ``dispatch`` must keep both.
+   With ``object_validators`` (the default when there are item validators),
+   ``Meta.list_etag_func`` and ``list_last_modified_func`` are the list's
+   (:ref:`Semantic HTTP`, "List validators and conditional creates"), computed
+   from ``rbac_list_rows(request)`` (``filter_queryset(get_queryset())``, once
+   per request, which ``list`` also pages through with
+   ``rbac_list_page(request)``); a declared ``Meta`` may set either (``None``:
+   none). A POST carrying a precondition runs in a transaction on
+   ``router.db_for_write(get_queryset().model)``, opened in ``initial`` and
+   ended in ``dispatch``: an override of ``initial`` or ``dispatch`` must call
+   ``super()``, and one of ``list`` must page ``rbac_list_rows`` /
+   ``rbac_list_page``.
 
 ``contexts_from``
    A classmethod (or staticmethod) of the serializer class, taking the request

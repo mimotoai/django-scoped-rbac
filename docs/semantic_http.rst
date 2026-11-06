@@ -137,23 +137,30 @@ The contract
        model's ``etag`` and ``modified_at``. A conditional request never
        distinguishes a hidden object from a missing one.
    * - List validators and conditional creates
-     - A list sends ``ETag`` and ``Last-Modified`` and answers ``If-None-Match``
-       with 304. They are the requester's: of every row the list shows them (not
+     - A list of a resource with validators sends ``ETag`` and ``Last-Modified``
+       and answers ``If-None-Match`` with 304. They are the requester's: of every row the list shows them (not
        only the page; the same values from both front ends,
        ``scoped_rbac.conditional``): ``ETag`` hashes each row's primary key and
-       entity-tag, ``Last-Modified`` is the newest row's (a deleted row doesn't
-       change it: compare entity-tags). A POST to the list evaluates its
+       entity-tag, ``Last-Modified`` is the newest row's (none when a row has
+       none; a deleted row doesn't change it: compare entity-tags). On DRF the
+       rows are ``filter_queryset(get_queryset())``: a filter backend of your
+       own beyond ``RbacFilter`` makes them depend on the query string, where
+       ninja's don't. A POST to the list evaluates its
        ``If-Match`` (strong; ``*`` passes), ``If-None-Match`` (``*`` fails: the
        list exists) and ``If-Unmodified-Since`` against them: 412
-       ``precondition_failed``, 400 ``malformed_precondition``, after the
-       authorization and before the body's validation, never a 428 or a 403 (a
-       requester who may create but not list gets an empty list's validators).
+       ``precondition_failed``, 400 ``malformed_precondition`` (or the list's 400
+       ``conditional_list_too_large``), after the authorization and before the
+       body's validation, never a 428 or a 403 (a requester who may create but
+       not list gets an empty list's validators).
        A POST whose precondition needs the validators locks the collection
        (``CollectionLock``) in a transaction held until the create commits, so
-       two creates carrying one ``If-Match`` give one 201 and one 412; ``*`` and
-       a malformed header read no row and take no lock. Only conditional creates
-       take the lock: an unconditional create or an update may still change the
-       list between another create's check and its save.
+       two conditional creates carrying one ``If-Match`` give one 201 and one
+       412, under READ COMMITTED (Django's default; on SQLite one waiting longer
+       than the connection's ``timeout`` is a 500); ``*`` and a malformed header
+       read no row and take no lock. The lock is on the model's write database:
+       migrate ``scoped_rbac`` there. Only conditional creates take it: an
+       unconditional create, an update or a delete may still change the list
+       between another create's check and its save.
    * - Lists
      - The scrud list envelope (:ref:`Paging`) with ``page`` and ``page_size``, of
        the objects the user may read: filtered to the contexts granting the list

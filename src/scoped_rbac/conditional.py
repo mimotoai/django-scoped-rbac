@@ -7,8 +7,8 @@ with the list validators each front end gives it: DRF's ``Meta.list_etag_func``
 / ``list_last_modified_func``, ninja's ``scrudful_list`` / ``scrudful_create``
 ones. This module is their one definition, so both front ends send a list the
 same ``ETag`` and ``Last-Modified`` and answer a conditional create alike, and
-the collection lock that makes the check and the create atomic
-(:func:`lock_collection`).
+the collection lock that makes the check and the create atomic with
+respect to other conditional creates (:func:`lock_collection`).
 
 The validators are the requester's: computed from the rows a GET of the list
 shows them (:func:`visible_rows`), never from rows they can't see (hidden ==
@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import connections, models
 from django.db.models import F, Max, QuerySet
 from django.db.transaction import TransactionManagementError
@@ -107,16 +108,27 @@ def visible_rows(
     )
 
 
+def _column(model: type[models.Model], name: str):
+    """The concrete column field `name` of `model`, or ``None`` (a property, a
+    reverse relation, nothing): a default validator reads the attribute, and
+    only a column can be read in the query."""
+    try:
+        field = model._meta.get_field(name)
+    except FieldDoesNotExist:
+        return None
+    return field if getattr(field, "concrete", False) and field.column else None
+
+
 def list_etag(rows: QuerySet, etag_func: Callable[[Any], Any] | None) -> str | None:
     """The entity-tag of the list `rows` (every row, not a page), or ``None``
     without `etag_func`: ``"<count>-<sha256>"`` of each row's primary key and
     ``etag_func(row)``, in primary key order, so the same rows give the same
-    tag whatever the list's order and front end. With :func:`model_etag`, one
-    two-column query."""
+    tag whatever the list's order and front end. With :func:`model_etag` and an
+    ``etag`` column, one two-column query; otherwise each row is read."""
     if etag_func is None:
         return None
     ordered = rows.order_by("pk")
-    if etag_func is model_etag:
+    if etag_func is model_etag and _column(rows.model, "etag") is not None:
         pairs = ordered.values_list("pk", "etag").iterator()
     else:
         pairs = ((obj.pk, etag_func(obj)) for obj in ordered.iterator())
@@ -131,35 +143,64 @@ def list_etag(rows: QuerySet, etag_func: Callable[[Any], Any] | None) -> str | N
 def list_last_modified(
     rows: QuerySet, last_modified_func: Callable[[Any], Any] | None
 ) -> datetime | None:
-    """The newest ``last_modified_func(row)`` of `rows`, or ``None`` without
-    the function or without rows. With :func:`model_modified_at`, one
-    aggregate query. (A deleted row doesn't make the list newer: compare
-    entity-tags to see a deletion.)"""
+    """The newest ``last_modified_func(row)`` of `rows`, or ``None``: without
+    the function, without rows, or when a row has no modification time (the
+    list then has none: RFC 9110 §13.1.4 has ``If-Unmodified-Since`` ignored,
+    where the newest of the others would let a newer row without one pass it).
+    With :func:`model_modified_at` and a ``modified_at`` column, one aggregate
+    query (two for a nullable column); otherwise each row is read. A deleted
+    row doesn't make the list newer: compare entity-tags to see a deletion."""
     if last_modified_func is None:
         return None
-    if last_modified_func is model_modified_at:
-        return rows.order_by().aggregate(newest=Max("modified_at"))["newest"]
+    field = _column(rows.model, "modified_at")
+    if last_modified_func is model_modified_at and field is not None:
+        unordered = rows.order_by()
+        if field.null and unordered.filter(modified_at__isnull=True).exists():
+            return None
+        return unordered.aggregate(newest=Max("modified_at"))["newest"]
     times = [last_modified_func(obj) for obj in rows.iterator()]
-    times = [time for time in times if time is not None]
-    return max(times) if times else None
+    if not times or any(time is None for time in times):
+        return None
+    return max(times)
 
 
 def lock_collection(model: type[models.Model], using: str) -> None:
     """Lock the collection of `model` on database `using` until the enclosing
     transaction ends: an ``UPDATE`` of its :class:`~scoped_rbac.models.CollectionLock`
-    row (created on first use), which is a row lock on PostgreSQL and MySQL and
-    takes SQLite's write lock, so conditional creates of `model` are serialized
-    on every backend. Call it inside ``transaction.atomic(using=using)``
-    (``TransactionManagementError`` otherwise: the lock would end at once)."""
+    row (created on first use), a row lock on PostgreSQL and MySQL, SQLite's
+    write lock. Conditional creates of `model` then serialize under READ
+    COMMITTED, Django's default: the second, blocked, reads the first's row
+    once it commits. Call it inside ``transaction.atomic(using=using)``
+    (``TransactionManagementError`` otherwise: the lock would end at once).
+
+    Raises ``ImproperlyConfigured`` for MySQL at REPEATABLE READ, whose blocked
+    create would read a snapshot from before the first one committed, so both
+    would pass the same ``If-Match``. (PostgreSQL at REPEATABLE READ or
+    SERIALIZABLE raises a serialization error for it, a 500; on SQLite a create
+    blocked longer than the connection's ``timeout`` fails with "database is
+    locked", a 500.) The table must exist on `using`: migrate ``scoped_rbac``
+    on every database that stores an access-controlled model."""
     from .models import CollectionLock
 
-    if not connections[using].in_atomic_block:
+    connection = connections[using]
+    if not connection.in_atomic_block:
         raise TransactionManagementError(
             "lock_collection must run inside transaction.atomic(using="
             f"{using!r}), which holds the lock until the create commits"
+        )
+    level = (connection.settings_dict.get("OPTIONS") or {}).get("isolation_level")
+    if connection.vendor == "mysql" and str(level).lower() == "repeatable read":
+        raise ImproperlyConfigured(
+            f"Database {using!r} is MySQL at REPEATABLE READ: conditional creates "
+            "(scoped_rbac.conditional.lock_collection) need READ COMMITTED, "
+            "Django's default, to see what the create they waited for wrote."
         )
     label = model._meta.label_lower
     locks = CollectionLock.objects.using(using).filter(label=label)
     if not locks.update(holds=F("holds") + 1):
         CollectionLock.objects.using(using).get_or_create(label=label)
-        locks.update(holds=F("holds") + 1)
+        if not locks.update(holds=F("holds") + 1):
+            raise RuntimeError(
+                f"The collection lock of {label} on {using!r} was deleted while "
+                "being taken: the create is refused rather than run unlocked."
+            )

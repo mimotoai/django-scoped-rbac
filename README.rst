@@ -146,7 +146,9 @@ which is breaking. Check each item (``CHANGELOG.rst`` has the details):
 * Run ``migrate`` (``0008_collectionlock``). Lists now send ``ETag`` and
   ``Last-Modified``, and a POST to a list evaluates its ``If-Match``,
   ``If-None-Match`` and ``If-Unmodified-Since`` against them (412, 400): a client
-  sending a stray one with a create now gets a 412 or 400.
+  sending a stray one with a create can now get a 412 or 400. Migrate on every
+  database that stores an access-controlled model (the lock's table lives
+  beside the model's), and keep READ COMMITTED (Django's default).
 
 Upgrading from 0.10
 ~~~~~~~~~~~~~~~~~~~

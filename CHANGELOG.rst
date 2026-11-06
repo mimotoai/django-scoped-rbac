@@ -72,20 +72,30 @@ Unreleased
     validators, which scoped-rbac's lists now have (#62, below).
 
 * **Breaking:** create preconditions (#62). Every ``AccessControlledModelViewSet``
-  and ``crud_router`` list sends ``ETag`` and ``Last-Modified`` (the
-  requester's: of every row the list shows them, the same values from both front
-  ends) and answers ``If-None-Match`` with 304. A POST to the list evaluates
+  and ``crud_router`` list of a resource with validators (its model's ``etag`` /
+  ``modified_at``, or ``etag_func`` / ``last_modified_func``; on DRF with
+  ``object_validators``, the default then) sends ``ETag`` and ``Last-Modified``
+  (the requester's: of every row the list shows them, the same values from both
+  front ends) and answers ``If-None-Match`` with 304. A POST to the list evaluates
   ``If-Match``, ``If-None-Match`` and ``If-Unmodified-Since`` against them,
   after the authorization and before the body's validation: a POST carrying a
   stray one can now be a 412 or a 400 (it was a 201). A precondition needing the
   validators locks the collection in a transaction held until the create
-  commits, so two creates carrying one ``If-Match`` give one 201 and one 412.
-  Migration ``0008_collectionlock`` adds the lock's table: run ``migrate``. A
+  commits, so two conditional creates carrying one ``If-Match`` give one 201
+  and one 412 (under READ COMMITTED, Django's default; MySQL at REPEATABLE READ
+  is refused, see ``conditional.lock_collection``). Migration
+  ``0008_collectionlock`` adds the lock's table: run ``migrate`` on every
+  database that stores an access-controlled model (a router's
+  ``allow_migrate`` must allow ``scoped_rbac.CollectionLock`` there). A
   list page that is a 400 or 404 ignores the preconditions (DRF; ninja answers a
   page past the last with ``If-None-Match`` 304, a known difference until
-  scrudful slices the page first). DRF: ``list`` and ``dispatch`` are
-  overridden; an override must keep them (``rbac_list_rows``,
-  ``rbac_list_page``).
+  scrudful slices the page first). DRF: ``initial``, ``dispatch`` and ``list``
+  are overridden (the transaction opens in ``initial``, on
+  ``router.db_for_write(get_queryset().model)``, and ends in ``dispatch``; ``list``
+  pages ``rbac_list_rows`` / ``rbac_list_page``): an override must call
+  ``super()``, or page those. A model's ``etag`` / ``modified_at`` that is not a
+  column (a property) is read row by row; a list with a row without a
+  modification time has none.
 
 
 * The contexts a body writes are read from any sequence, not only a ``list`` or

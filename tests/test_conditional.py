@@ -210,3 +210,51 @@ def test_lock_collection_issues_an_update_first():
 
     assert len(queries.captured_queries) == 1
     assert queries.captured_queries[0]["sql"].startswith("UPDATE")
+
+
+# Validators that are not columns (review of !11): read from each row.
+
+
+@pytest.mark.django_db
+def test_a_property_etag_and_modified_at_are_read_per_row(monkeypatch):
+    from .models import ExampleAccessControlledModel as Model
+
+    # No etag / modified_at column: properties, as an adopter's model may have.
+    monkeypatch.setattr(Model, "etag", property(lambda obj: f"e{obj.name}"), False)
+    stamp = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
+    monkeypatch.setattr(Model, "modified_at", property(lambda obj: stamp), False)
+    Model.objects.create(name="a", rbac_context="A")
+    Model.objects.create(name="b", rbac_context="A")
+
+    etag = conditional.list_etag(Model.objects.all(), model_etag)
+    assert etag.startswith("2-")
+    assert conditional.list_last_modified(Model.objects.all(), model_modified_at) == (
+        stamp
+    )
+
+
+@pytest.mark.django_db
+def test_a_list_with_a_row_without_a_modification_time_has_none():
+    a, b = make_role({}, "A"), make_role({}, "B")
+    times = {a.pk: a.modified_at, b.pk: None}
+
+    def last_modified(obj):
+        return times[obj.pk]
+
+    assert conditional.list_last_modified(roles(), last_modified) is None
+    times[b.pk] = b.modified_at
+    assert conditional.list_last_modified(roles(), last_modified) is not None
+
+
+@pytest.mark.django_db
+def test_lock_collection_refuses_mysql_at_repeatable_read(monkeypatch):
+    from django.core.exceptions import ImproperlyConfigured
+    from django.db import connection, transaction
+
+    monkeypatch.setattr(connection, "vendor", "mysql")
+    monkeypatch.setitem(
+        connection.settings_dict, "OPTIONS", {"isolation_level": "repeatable read"}
+    )
+    with transaction.atomic():
+        with pytest.raises(ImproperlyConfigured, match="READ COMMITTED"):
+            conditional.lock_collection(Role, "default")

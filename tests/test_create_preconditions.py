@@ -291,6 +291,7 @@ def test_the_conditional_list_limit_applies_to_a_create(front_end, user, monkeyp
 
 _PAGE_GAP = pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="scrudful 0.10's ninja list evaluates its preconditions before "
     "slicing the page: a page past the last is a 304 with If-None-Match, not the "
     "404 (RFC 9110 13.2.1). Known difference, until scrudful slices first.",
@@ -306,8 +307,9 @@ _PAGE_GAP = pytest.mark.xfail(
         pytest.param("ninja", "?page=99", 404, marks=_PAGE_GAP),
     ],
 )
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
 def test_a_list_page_that_is_an_error_ignores_the_preconditions(
-    front_end, editor, query, status
+    front_end, editor, query, status, method
 ):
     # RFC 9110 13.2.1: preconditions are ignored when the request without them
     # would not be a 2xx (or 412).
@@ -315,9 +317,109 @@ def test_a_list_page_that_is_an_error_ignores_the_preconditions(
     got = call(
         front_end,
         editor,
-        "GET",
+        method,
         "scoped-rbac/roles/" + query,
         headers={"If-None-Match": "*"},
     )
 
     assert got.status == status, got
+
+
+@pytest.mark.parametrize("resource", RESOURCES, ids=repr)
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_create_only_grantees_validators_are_an_empty_lists(
+    front_end, resource, user
+):
+    # The rows they may not list don't count: the empty list's own ETag is
+    # current for them (If-Match passes, If-None-Match fails), so no answer
+    # tells whether rows exist.
+    from django.utils.http import quote_etag
+
+    from scoped_rbac import conditional
+    from scoped_rbac.models import model_etag
+
+    existing(resource)
+    grant(user, {"http.POST": [resource.iri], "http.GET": [ROLE, RA]}, "A")
+    if resource.model is ExampleAccessControlledModel:
+        from .worked_example import example_etag as etag_func
+    else:
+        etag_func = model_etag
+    empty = quote_etag(conditional.list_etag(resource.model.objects.none(), etag_func))
+
+    assert post(front_end, user, resource, {"If-None-Match": empty}).status == 412
+    assert post(front_end, user, resource, {"If-Match": empty}).status == 201
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_conditional_create_refused_after_its_save_writes_nothing(front_end, user):
+    # The lock taken, the create saved, then refused by the post-save check
+    # (the condition is false of the saved role): the whole transaction, the
+    # lock's included, is rolled back.
+    grant(
+        user,
+        {
+            "http.GET": [ROLE, f"{ROLE}/list"],
+            "http.POST": {ROLE: {"condition": "definition == {}"}},
+        },
+        "A",
+    )
+    make_role({}, "A")
+    etag = list_etag(front_end, user, RESOURCES[0])
+    before = Role.objects.count()
+
+    got = call(
+        front_end,
+        user,
+        "POST",
+        "scoped-rbac/roles/",
+        json={"rbac_context": "A", "definition": {}},
+        headers={"If-Match": etag},
+    )
+    refused = call(
+        front_end,
+        user,
+        "POST",
+        "scoped-rbac/roles/",
+        json={"rbac_context": "A", "definition": {"http.GET": ["x"]}},
+        headers={"If-Match": list_etag(front_end, user, RESOURCES[0])},
+    )
+
+    assert got.status == 201, got
+    assert refused.status == 403, refused
+    assert Role.objects.count() == before + 1
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_list_answers_head_and_if_modified_since_with_304(front_end, editor):
+    make_role({}, "A")
+    got = call(front_end, editor, "GET", "scoped-rbac/roles/")
+
+    head = call(
+        front_end,
+        editor,
+        "HEAD",
+        "scoped-rbac/roles/",
+        headers={"If-None-Match": got.headers["ETag"]},
+    )
+    since = call(
+        front_end,
+        editor,
+        "GET",
+        "scoped-rbac/roles/",
+        headers={"If-Modified-Since": got.headers["Last-Modified"]},
+    )
+
+    assert head.status == 304, head
+    assert since.status == 304, since
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_each_requester_has_their_own_list_etag(front_end, editor, django_user_model):
+    make_role({}, "A")
+    make_role({}, "B")
+    other = django_user_model.objects.create(username="reader-b")
+    grant(other, {"http.GET": [ROLE, f"{ROLE}/list"]}, "B")
+
+    assert list_etag(front_end, editor, RESOURCES[0]) != list_etag(
+        front_end, other, RESOURCES[0]
+    )
