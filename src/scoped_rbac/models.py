@@ -326,3 +326,16 @@ def _cel_iri_cache(request) -> dict:
 
 # TODO Figure out how to support custom User models
 UserResourceType = ResourceType("rbac.User", "User", "A resource representing a User.")
+
+
+class CollectionLock(models.Model):
+    """
+    One row per model (``label``: its ``_meta.label_lower``), which a
+    conditional create locks (:func:`scoped_rbac.conditional.collection_locked`)
+    while its preconditions are checked against the list's validators and the
+    object is saved, so that two creates carrying the same ``If-Match`` can't
+    both succeed (#62). ``holds`` counts the locks taken; nothing else reads it.
+    """
+
+    label = models.CharField(max_length=255, primary_key=True)
+    holds = models.PositiveBigIntegerField(default=0)
