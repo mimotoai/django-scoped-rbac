@@ -289,3 +289,27 @@ def test_uniform_errors_off_a_405_is_native(mounts, user, front_end):
     assert got.status == 405, got
     assert not is_problem(got)
     assert "Allow" in got.headers
+
+
+@pytest.mark.parametrize("front_end", ["drf", "ninja"])
+@pytest.mark.parametrize(
+    "headers, status", [({"If-Match": '"nope"'}, 412), ({"If-Match": "x y"}, 400)]
+)
+def test_uniform_errors_off_a_conditional_create_is_native(
+    mounts, editor, front_end, headers, status
+):
+    # #62: a create's 412 and 400 are scrudful's native bodies, no problem.
+    mounts({front_end: False})
+
+    got = call(
+        front_end,
+        editor,
+        "POST",
+        ITEMS,
+        json={"rbac_context": "A", "name": "x"},
+        headers=headers,
+    )
+
+    assert got.status == status, got
+    assert not is_problem(got)
+    assert "detail" in got.body

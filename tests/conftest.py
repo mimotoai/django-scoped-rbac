@@ -85,6 +85,22 @@ def pytest_addoption(parser):
     )
 
 
+def _default_database():
+    """The ``default`` database: in-memory SQLite, or PostgreSQL at
+    ``SCOPED_RBAC_TEST_PG_HOST`` (user ``postgres``, no password; the
+    ``postgres``-marked tests need it: the CI job ``test-postgres``)."""
+    host = os.environ.get("SCOPED_RBAC_TEST_PG_HOST")
+    if not host:
+        return {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
+    return {
+        "ENGINE": "django.db.backends.postgresql",
+        "HOST": host,
+        "PORT": os.environ.get("SCOPED_RBAC_TEST_PG_PORT", "5432"),
+        "USER": "postgres",
+        "NAME": "scoped_rbac",
+    }
+
+
 def pytest_configure(config):
     from django.conf import settings
 
@@ -97,7 +113,7 @@ def pytest_configure(config):
         # override_settings(DATABASE_ROUTERS=[...]). "replica" is deliberately not a
         # TEST MIRROR, so it never sees writes made to "default".
         DATABASES={
-            "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"},
+            "default": _default_database(),
             "other": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"},
             "replica": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"},
         },

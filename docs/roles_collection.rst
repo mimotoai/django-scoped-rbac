@@ -30,11 +30,14 @@ Methods
    * - ``GET``, ``HEAD``
      - The list. Needs ``http.GET`` on ``rbac.Role/list`` (the resource type IRI of
        the list). The roles are filtered to the contexts in which the user may read
-       roles.
+       roles. It sends the list's ``ETag`` and ``Last-Modified`` (304 for a
+       matching ``If-None-Match``).
    * - ``POST``
      - Creates a role. Needs ``http.POST`` on ``rbac.Role`` in the body's
        ``rbac_context``. The body is JSON (:ref:`Role Resource`); the answer is 201
-       with the new role, ``Location``, ``ETag`` and ``Last-Modified``.
+       with the new role, ``Location``, ``ETag`` and ``Last-Modified``. An
+       ``If-Match``, ``If-None-Match`` or ``If-Unmodified-Since`` is evaluated
+       against the list's validators first (412, or 400 for a malformed one).
    * - ``OPTIONS``
      - 204 with a Link to the Semantic HTTP 0.1 HTTP Schema Resource (served by
        GET) and the methods this requester may use in ``Allow``. It needs no grant.

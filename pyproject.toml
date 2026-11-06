@@ -1,6 +1,6 @@
 [project]
 name = "django-scoped-rbac"
-version = "0.11.2"
+version = "0.12.0"
 description = "Role-based access control within distinct access-control scopes for Django, serving Semantic HTTP from Django REST framework and django-ninja front ends."
 readme = "README.rst"
 authors = [{ name = "David Charboneau", email = "david@adadabase.com" }]
@@ -21,17 +21,17 @@ classifiers = [
 dependencies = [
     "cel-expr-python>=0.1.3",
     "django>=5.2",
-    "scrudful>=0.10,<0.11",
+    "scrudful>=0.10.1,<0.11",
 ]
 
 [project.optional-dependencies]
-drf = ["djangorestframework>=3.15", "scrudful[drf]>=0.10,<0.11"]
+drf = ["djangorestframework>=3.15", "scrudful[drf]>=0.10.1,<0.11"]
 # install_error_handlers relies on ninja internals, and crud_router uses
 # scrudful's before= / after_throttles= hooks (0.8) and its HTTP Schema Resource
 # and per-requester Allow (0.10), which scrudful verifies only on django-ninja
 # 1.7.0 to 1.7.3 (its ninja extra; ConfigError at startup on another release):
 # each release is vetted.
-ninja = ["django-ninja>=1.7,<1.7.4", "scrudful[ninja]>=0.10,<0.11"]
+ninja = ["django-ninja>=1.7,<1.7.4", "scrudful[ninja]>=0.10.1,<0.11"]
 
 [project.urls]
 Repository = "https://gitlab.com/openteams/django-scoped-rbac"
@@ -47,6 +47,7 @@ dev = [
     "pytest>=8",
     "pytest-cov>=6",
     "pytest-django>=4.9",
+    "psycopg[binary]>=3.2",
     "ruff>=0.15",
     "safetydance>=0.5,<0.6",
     "safetydance-django>=0.1,<0.2",
@@ -73,6 +74,9 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--cov=scoped_rbac", "--cov-report=term-missing"]
+markers = [
+    "postgres: needs PostgreSQL as the default database (SCOPED_RBAC_TEST_PG_HOST)",
+]
 
 [tool.coverage.run]
 branch = true

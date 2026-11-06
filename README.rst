@@ -123,7 +123,7 @@ worked ``Project`` example for each front end and the full contract.
 Upgrading from 0.11
 ~~~~~~~~~~~~~~~~~~~
 
-The next release adopts scrudful 0.10 (Semantic HTTP 0.1 at spec commit ``37ec1ce``),
+0.12 adopts scrudful 0.10 (Semantic HTTP 0.1 at spec commit ``37ec1ce``),
 which is breaking. Check each item (``CHANGELOG.rst`` has the details):
 
 * OPTIONS is a **204 without content**, with one Link to the HTTP Schema Resource
@@ -143,6 +143,12 @@ which is breaking. Check each item (``CHANGELOG.rst`` has the details):
 * ninja: every operation on a ``ScrudfulRouter`` needs an entity: decorate a plain
   operation with ``@described(Entity(...))`` (``scrudful.ninja``). The ``[ninja]``
   extra needs django-ninja 1.7.0 to 1.7.3.
+* Run ``migrate`` (``0008_collectionlock``). Lists now send ``ETag`` and
+  ``Last-Modified``, and a POST to a list evaluates its ``If-Match``,
+  ``If-None-Match`` and ``If-Unmodified-Since`` against them (412, 400): a client
+  sending a stray one with a create can now get a 412 or 400. Migrate on every
+  database that stores an access-controlled model (the lock's table lives
+  beside the model's), and keep READ COMMITTED (Django's default).
 
 Upgrading from 0.10
 ~~~~~~~~~~~~~~~~~~~

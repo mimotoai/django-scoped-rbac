@@ -610,6 +610,75 @@ for r in RESOURCES:
     case(f"{r.name}-create-empty-body", editor, "POST", r.list_path)
 
 
+# Conditional creates (#62): the preconditions of a POST evaluated against the
+# list as the requester would GET it, after authorization. (The current list
+# ETag, which no setup name gives, is tests/test_create_preconditions.py's.)
+
+_PAST = "Sat, 01 Jan 2000 00:00:00 GMT"
+
+for r in RESOURCES:
+    editor = world(A=EDIT)
+    for label, headers in (
+        ("if-match-stale", {"If-Match": '"nope"'}),
+        ("if-match-weak", {"If-Match": 'W/"nope"'}),
+        ("if-match-any", {"If-Match": "*"}),
+        ("if-none-match-any", {"If-None-Match": "*"}),
+        ("if-none-match-other", {"If-None-Match": '"nope"'}),
+        ("if-unmodified-since-past", {"If-Unmodified-Since": _PAST}),
+        ("if-modified-since", {"If-Modified-Since": _PAST}),
+        ("malformed-if-match", {"If-Match": "bad etag"}),
+        ("malformed-if-none-match", {"If-None-Match": "bad etag"}),
+    ):
+        case(
+            f"{r.name}-create-{label}",
+            editor,
+            "POST",
+            r.list_path,
+            r.body,
+            lambda n, headers=headers: headers,
+        )
+    case(
+        f"{r.name}-create-if-match-no-grant",
+        world(A=READ),
+        "POST",
+        r.list_path,
+        r.body,
+        lambda n: {"If-Match": "bad etag"},
+    )
+    case(
+        f"{r.name}-create-if-match-anonymous",
+        world(),
+        "POST",
+        r.list_path,
+        r.body,
+        lambda n: {"If-Match": '"nope"'},
+        who="anonymous",
+    )
+    case(
+        f"{r.name}-create-if-match-create-only",
+        world(A=everywhere("http.POST", types=(r.iri,)), B=READ),
+        "POST",
+        r.list_path,
+        r.body,
+        lambda n: {"If-Match": '"nope"'},
+    )
+    # A list's preconditions with a bad page parameter: which comes first.
+    case(
+        f"{r.name}-list-if-none-match-any-bad-page",
+        world(A=READ),
+        "GET",
+        r.list_path + "?page=x",
+        headers=lambda n: {"If-None-Match": "*"},
+    )
+    case(
+        f"{r.name}-list-if-none-match-any-past-last-page",
+        world(A=READ),
+        "GET",
+        r.list_path + "?page=99",
+        headers=lambda n: {"If-None-Match": "*"},
+    )
+
+
 # Lists: pages, HEAD, bad page parameters
 
 for r in RESOURCES:

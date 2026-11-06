@@ -9,12 +9,13 @@ except ImportError as exc:
 import functools
 import inspect
 import io
+import sys
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
 from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
-from django.db import models, router
+from django.db import models, router, transaction
 from django.http import Http404
 from django.urls import NoReverseMatch
 from rest_framework.exceptions import (
@@ -32,7 +33,7 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.parsers import JSONParser
 from rest_framework.permissions import AND, NOT, OR, AllowAny
 from rest_framework.renderers import JSONRenderer
-from rest_framework.request import Request
+from rest_framework.request import Request, clone_request
 from rest_framework.response import Response
 from rest_framework.settings import api_settings
 from rest_framework.views import APIView
@@ -45,7 +46,7 @@ from scrudful.rest_framework import (
 )
 from scrudful.rest_framework import exception_handler as scrudful_exception_handler
 
-from . import access, bodies, problems, semantic
+from . import access, bodies, conditional, problems, semantic
 from .filters import AccessAPIError, RbacFilter  # noqa: F401  (re-exported)
 from .models import (
     Role,
@@ -473,6 +474,22 @@ def _class_iri(cls):
     return value if isinstance(value, str) else None
 
 
+def _list_validator(compute, item_func):
+    """A ``Meta.list_etag_func`` / ``list_last_modified_func`` of an
+    :class:`AccessControlledModelViewSet`: `compute`
+    (:func:`conditional.list_etag` or :func:`conditional.list_last_modified`)
+    of the view's :meth:`~AccessControlledModelViewSet.rbac_list_rows` with
+    the item validator `item_func`; ``None`` where those are ``None``."""
+
+    def validator(view, request, **kwargs):
+        # A conditional GET's page is checked first, by scrudful (0.10.1:
+        # RbacPagination's check_page; RFC 9110 §13.2.1).
+        rows = view.rbac_list_rows(request)
+        return None if rows is None else compute(rows, item_func)
+
+    return validator
+
+
 def _link_defaults(cls):
     """The item and ``list_`` schema/context Link options of `cls`: from
     :func:`semantic.link_options` (which records that DRF serves the IRI) when the
@@ -841,6 +858,21 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             ):
                 if options.get(name) is default:
                     del options[name]
+        else:
+            # The list's validators, from the item ones (#62): a list sends
+            # them, and a create's preconditions are evaluated against them.
+            for name, item_name, compute in (
+                ("list_etag_func", "etag_func", conditional.list_etag),
+                (
+                    "list_last_modified_func",
+                    "last_modified_func",
+                    conditional.list_last_modified,
+                ),
+            ):
+                if options.get(item_name) is not None:
+                    options.setdefault(
+                        name, _list_validator(compute, options[item_name])
+                    )
         return type("Meta", (), options)
 
     def detail_url(self, obj, request=None):
@@ -869,6 +901,82 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
             isinstance(backend, type) and issubclass(backend, RbacFilter)
             for backend in self.filter_backends
         )
+
+    def initial(self, request, *args, **kwargs):
+        """
+        DRF's ``initial``, then, for a POST carrying ``If-Match``,
+        ``If-None-Match`` or ``If-Unmodified-Since``, a transaction on the
+        model's write database (``router.db_for_write(get_queryset().model)``,
+        as the save's), held until ``dispatch`` ends (#62): the collection lock
+        its list validators take (:meth:`rbac_list_rows`) then lasts until the
+        create commits, so two creates carrying the same ``If-Match`` can't both
+        succeed. The authentication and checks run before it, outside it.
+        """
+        super().initial(request, *args, **kwargs)
+        if request.method == "POST" and conditional.has_create_preconditions(
+            request.headers
+        ):
+            db = router.db_for_write(self.get_queryset().model)
+            atomic = transaction.atomic(using=db)
+            atomic.__enter__()
+            self._rbac_conditional_db, self._rbac_atomic = db, atomic
+
+    def dispatch(self, request, *args, **kwargs):
+        """DRF's ``dispatch``, ending the transaction :meth:`initial` opened for
+        a conditional create (committed, or rolled back by an exception DRF
+        lets through; one it answers was rolled back by its own savepoint)."""
+        try:
+            return super().dispatch(request, *args, **kwargs)
+        finally:
+            atomic = self.__dict__.pop("_rbac_atomic", None)
+            if atomic is not None:
+                atomic.__exit__(*sys.exc_info())
+
+    def rbac_list_rows(self, request):
+        """
+        The rows the list shows the requester, every page
+        (``filter_queryset(get_queryset())``): what ``list`` pages through and
+        what the list validators are computed from (#62). Computed once per
+        request. For a POST, the create's collection: the rows a GET of the list
+        shows, read on the write database after locking the collection, or
+        ``None`` when its preconditions need no validator (``*``, a malformed
+        header: no row is read, no lock taken).
+        """
+        if "_rbac_list_rows" in self.__dict__:
+            return self._rbac_list_rows
+        if request.method == "POST":
+            rows = self._rbac_create_collection(request)
+        else:
+            rows = self.filter_queryset(self.get_queryset())
+        self._rbac_list_rows = rows
+        return rows
+
+    def _rbac_create_collection(self, request):
+        if not conditional.list_validators_needed(request.headers):
+            return None
+        model = self.get_queryset().model
+        # initial()'s transaction's database (lock_collection refuses to run
+        # outside a transaction there).
+        db = self.__dict__.get("_rbac_conditional_db") or router.db_for_write(model)
+        conditional.lock_collection(model, db)
+        # As a GET of the list: its filters read the method and the action.
+        saved = self.request, getattr(self, "action", None)
+        self.request, self.action = clone_request(self.request, "GET"), "list"
+        try:
+            return self.filter_queryset(self.get_queryset().using(db))
+        finally:
+            self.request, self.action = saved
+
+    def list(self, request, *args, **kwargs):
+        """DRF's ``list`` of :meth:`rbac_list_rows` (filtered once per request,
+        for the validators and the page)."""
+        queryset = self.rbac_list_rows(request)
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            serializer = self.get_serializer(page, many=True)
+            return self.get_paginated_response(serializer.data)
+        serializer = self.get_serializer(queryset, many=True)
+        return Response(serializer.data)
 
     def get_success_headers(self, data=None, *args, **kwargs):
         """

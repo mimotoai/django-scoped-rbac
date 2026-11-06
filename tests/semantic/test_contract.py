@@ -250,10 +250,24 @@ def test_list_envelope_filtered_and_paged(front_end, reader):
 
     base = "http://testserver{mount}scoped-rbac/roles/"
     assert exchange.status == 200, exchange
+    # The validators of the whole list the reader sees (#62), not of the page:
+    # the same from both front ends, the hidden role in "B" counting for
+    # neither, a change to a role they see changing the ETag.
+    newest = max(role.modified_at for role in in_a)
+    etag = exchange.headers["ETag"]
     assert exchange.headers == {
+        "ETag": etag,
+        "Last-Modified": http_date(newest.timestamp()),
         "Link": doc_links(f"{ROLE}.list"),
         "Content-Type": "application/json",
     }
+    other = "ninja" if front_end == "drf" else "drf"
+    path = "scoped-rbac/roles/?page_size=2"
+    assert call(other, reader, "GET", path).headers["ETag"] == etag
+    make_role({"n": "hidden too"}, "B")
+    assert call(front_end, reader, "GET", path).headers["ETag"] == etag
+    in_a[2].save()
+    assert call(front_end, reader, "GET", path).headers["ETag"] != etag
     item_links = ", ".join(
         [
             f'<{SEMANTIC}/schemas/{ROLE}.json>; rel="describedby"; '
