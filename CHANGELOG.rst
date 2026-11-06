@@ -4,15 +4,18 @@ scoped_rbac Change Log
 
 .. current developments
 
-Unreleased
+v0.12.1
 ====================
+
+Breaking: scrudful 0.10 (Semantic HTTP 0.1 at ``37ec1ce``) and create
+preconditions (#62). The README's "Upgrading from 0.11" lists the steps.
 
 **Added:**
 
 * ``scoped_rbac.conditional`` (#62): ``list_etag``, ``list_last_modified``,
   ``visible_rows``, ``has_create_preconditions``, ``list_validators_needed``
   and ``lock_collection``; the ``CollectionLock`` model; DRF's
-  ``AccessControlledModelViewSet.rbac_list_rows`` and ``rbac_list_page``.
+  ``AccessControlledModelViewSet.rbac_list_rows``.
 * A ``test-postgres`` CI job (PostgreSQL 14) runs the ``postgres``-marked tests
   (``SCOPED_RBAC_TEST_PG_HOST``): concurrent conditional creates serialize.
 * ``scoped_rbac.semantic.schema_path(iri)`` and ``context_target(iri)``: the
@@ -24,7 +27,7 @@ Unreleased
 
 **Changed:**
 
-* **Breaking:** scrudful 0.10 (``scrudful>=0.10,<0.11``; was ``>=0.8,<0.9``),
+* **Breaking:** scrudful 0.10 (``scrudful>=0.10.1,<0.11``; was ``>=0.8,<0.9``),
   Semantic HTTP 0.1 at spec commit ``37ec1ce``. On both front ends:
 
   - OPTIONS answers **204 without content**, with one Link to the path's HTTP
@@ -87,13 +90,12 @@ Unreleased
   ``0008_collectionlock`` adds the lock's table: run ``migrate`` on every
   database that stores an access-controlled model (a router's
   ``allow_migrate`` must allow ``scoped_rbac.CollectionLock`` there). A
-  list page that is a 400 or 404 ignores the preconditions (DRF; ninja answers a
-  page past the last with ``If-None-Match`` 304, a known difference until
-  scrudful slices the page first). DRF: ``initial``, ``dispatch`` and ``list``
-  are overridden (the transaction opens in ``initial``, on
-  ``router.db_for_write(get_queryset().model)``, and ends in ``dispatch``; ``list``
-  pages ``rbac_list_rows`` / ``rbac_list_page``): an override must call
-  ``super()``, or page those. A model's ``etag`` / ``modified_at`` that is not a
+  list page that is a 400 or 404 ignores the preconditions, on both front ends
+  (scrudful 0.10.1, now required: ``scrudful>=0.10.1,<0.11``). DRF:
+  ``initial``, ``dispatch`` and ``list`` are overridden (the transaction opens
+  in ``initial``, on ``router.db_for_write(get_queryset().model)``, and ends in
+  ``dispatch``; ``list`` pages ``rbac_list_rows``): an override must call
+  ``super()``, or page that. A model's ``etag`` / ``modified_at`` that is not a
   column (a property) is read row by row; a list with a row without a
   modification time has none.
 

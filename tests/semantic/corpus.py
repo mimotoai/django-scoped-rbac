@@ -670,8 +670,13 @@ for r in RESOURCES:
         r.list_path + "?page=x",
         headers=lambda n: {"If-None-Match": "*"},
     )
-    # (A page past the last with a precondition: a known difference,
-    # tests/test_create_preconditions.py.)
+    case(
+        f"{r.name}-list-if-none-match-any-past-last-page",
+        world(A=READ),
+        "GET",
+        r.list_path + "?page=99",
+        headers=lambda n: {"If-None-Match": "*"},
+    )
 
 
 # Lists: pages, HEAD, bad page parameters

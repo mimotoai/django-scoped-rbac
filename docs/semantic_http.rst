@@ -341,10 +341,6 @@ that delegate to Django's defaults outside it:
 Known differences
 =================
 
-* **A list page past the last with a precondition** (``?page=99`` with
-  ``If-None-Match: *``) is a 404 on DRF and a 304 on ninja, whose scrudful list
-  evaluates its preconditions before slicing the page (RFC 9110 §13.2.1 says the
-  404). Bad page parameters are a 400 on both.
 * **Format-suffix URLs** of a project's DRF router (``things/1.json``) are DRF's,
   and out of the contract; ninja does not serve them. A suffix no renderer has
   (``things/1.api``) is a 404 on DRF. scoped-rbac's own routes have none (and no

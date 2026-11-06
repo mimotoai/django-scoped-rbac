@@ -60,10 +60,9 @@ PostgreSQL 14 (new CI job), psycopg 3.
 - The list ETag is the whole list's (every visible row, ordered by primary key, not the
   page): `"<count>-<sha256 of pk:etag lines>"`, strong. Last-Modified is the newest
   `modified_at` (none for an empty list). Both front ends compute the same values.
-- Accepted exception (2026-11-05): scrudful evaluates a list's preconditions before the
-  page; DRF validates the page first (`rbac_list_page`, RFC 9110 §13.2.1), ninja can't
-  until scrudful does, so ninja answers a page past the last with `If-None-Match` 304
-  (strict xfail, documented as a known difference).
+- A list's page comes before its preconditions (RFC 9110 §13.2.1): fixed in scrudful
+  0.10.1 (dcharbon/scrudful!11) for both adapters, so no known difference remains;
+  scoped-rbac requires `scrudful>=0.10.1` (it worked around the bug on DRF before).
 - Note public-API additions and the breaking change in `CHANGELOG.rst` and the docs
   (`docs/drf.rst`, `docs/ninja.rst`, `docs/semantic_http.rst`, `docs/roles_collection.rst`,
   `docs/role_assignments_collection.rst`).

@@ -289,22 +289,13 @@ def test_the_conditional_list_limit_applies_to_a_create(front_end, user, monkeyp
     assert post(front_end, user, resource, {"If-Match": "*"}).status == 201
 
 
-_PAGE_GAP = pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="scrudful 0.10's ninja list evaluates its preconditions before "
-    "slicing the page: a page past the last is a 304 with If-None-Match, not the "
-    "404 (RFC 9110 13.2.1). Known difference, until scrudful slices first.",
-)
-
-
 @pytest.mark.parametrize(
     "front_end, query, status",
     [
         ("drf", "?page=x", 400),
         ("ninja", "?page=x", 400),
         ("drf", "?page=99", 404),
-        pytest.param("ninja", "?page=99", 404, marks=_PAGE_GAP),
+        ("ninja", "?page=99", 404),
     ],
 )
 @pytest.mark.parametrize("method", ["GET", "HEAD"])

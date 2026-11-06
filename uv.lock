@@ -438,7 +438,7 @@ wheels = [
 
 [[package]]
 name = "django-scoped-rbac"
-version = "0.11.2"
+version = "0.12.0"
 source = { editable = "." }
 dependencies = [
     { name = "cel-expr-python" },
@@ -488,9 +488,9 @@ requires-dist = [
     { name = "django", specifier = ">=5.2" },
     { name = "django-ninja", marker = "extra == 'ninja'", specifier = ">=1.7,<1.7.4" },
     { name = "djangorestframework", marker = "extra == 'drf'", specifier = ">=3.15" },
-    { name = "scrudful", specifier = ">=0.10,<0.11" },
-    { name = "scrudful", extras = ["drf"], marker = "extra == 'drf'", specifier = ">=0.10,<0.11" },
-    { name = "scrudful", extras = ["ninja"], marker = "extra == 'ninja'", specifier = ">=0.10,<0.11" },
+    { name = "scrudful", specifier = ">=0.10.1,<0.11" },
+    { name = "scrudful", extras = ["drf"], marker = "extra == 'drf'", specifier = ">=0.10.1,<0.11" },
+    { name = "scrudful", extras = ["ninja"], marker = "extra == 'ninja'", specifier = ">=0.10.1,<0.11" },
 ]
 provides-extras = ["drf", "ninja"]
 
@@ -1309,11 +1309,11 @@ wheels = [
 
 [[package]]
 name = "scrudful"
-version = "0.10.0"
+version = "0.10.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/63/61/b0b26160547c5f3498dd8198914cb3dc3ea095a8ca92d24aaa0b2dcddcb2/scrudful-0.10.0.tar.gz", hash = "sha256:daf45f901325ddaf82e0b49467b06f61fd324de38e05463f340ea101894a168d", size = 639779, upload-time = "2026-11-06T00:46:37.619Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c8/50/66ce38bfa59ec3e6ca77ef9b8f55b9106a40873ee4b332ddc844801bd825/scrudful-0.10.1.tar.gz", hash = "sha256:db0edff97b3a18329e1b5e4dde7fdb7796b3394c2131e878461aa5343827c1de", size = 644187, upload-time = "2026-11-06T08:28:45.233Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/c5/3be745a5676fe8781a2ac1879946069f391a80dcb4eb3317c34d4cd15c9c/scrudful-0.10.0-py3-none-any.whl", hash = "sha256:4e70d66bc92e3c6e5537df20dc356acdda3da76b842a153ac0805b48602ddda0", size = 255672, upload-time = "2026-11-06T00:46:36.217Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/25/de83acffe86ee1cf0d3c7992e0c1f98607e5234637353ee912d737a15a6c/scrudful-0.10.1-py3-none-any.whl", hash = "sha256:0ef8a298ad73cf36ff8a10a70237099ea03b112a5d295f92d2a44ed90662ec33", size = 257183, upload-time = "2026-11-06T08:28:43.603Z" },
 ]
 
 [package.optional-dependencies]

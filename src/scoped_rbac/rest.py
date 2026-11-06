@@ -482,10 +482,8 @@ def _list_validator(compute, item_func):
     the item validator `item_func`; ``None`` where those are ``None``."""
 
     def validator(view, request, **kwargs):
-        if request.method in ("GET", "HEAD"):
-            # The page first: a request whose page is a 400 or 404 ignores its
-            # preconditions (RFC 9110 §13.2.1), never a 304.
-            view.rbac_list_page(request)
+        # A conditional GET's page is checked first, by scrudful (0.10.1:
+        # RbacPagination's check_page; RFC 9110 §13.2.1).
         rows = view.rbac_list_rows(request)
         return None if rows is None else compute(rows, item_func)
 
@@ -969,21 +967,11 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         finally:
             self.request, self.action = saved
 
-    def rbac_list_page(self, request):
-        """The requested page of :meth:`rbac_list_rows` (``paginate_queryset``:
-        400 for bad page parameters, 404 for a page past the last), once per
-        request: the list validators read it before evaluating a precondition,
-        and ``list`` serializes it."""
-        if "_rbac_list_page" not in self.__dict__:
-            self._rbac_list_page = self.paginate_queryset(self.rbac_list_rows(request))
-        return self._rbac_list_page
-
     def list(self, request, *args, **kwargs):
-        """DRF's ``list`` of :meth:`rbac_list_rows` and :meth:`rbac_list_page`
-        (filtered and paged once per request, for the validators and the
-        body)."""
+        """DRF's ``list`` of :meth:`rbac_list_rows` (filtered once per request,
+        for the validators and the page)."""
         queryset = self.rbac_list_rows(request)
-        page = self.rbac_list_page(request)
+        page = self.paginate_queryset(queryset)
         if page is not None:
             serializer = self.get_serializer(page, many=True)
             return self.get_paginated_response(serializer.data)

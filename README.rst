@@ -123,7 +123,7 @@ worked ``Project`` example for each front end and the full contract.
 Upgrading from 0.11
 ~~~~~~~~~~~~~~~~~~~
 
-The next release adopts scrudful 0.10 (Semantic HTTP 0.1 at spec commit ``37ec1ce``),
+0.12 adopts scrudful 0.10 (Semantic HTTP 0.1 at spec commit ``37ec1ce``),
 which is breaking. Check each item (``CHANGELOG.rst`` has the details):
 
 * OPTIONS is a **204 without content**, with one Link to the HTTP Schema Resource
