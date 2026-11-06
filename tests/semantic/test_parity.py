@@ -26,8 +26,9 @@ from scoped_rbac.policy import policy_from_json
 from .. import helpers, worked_example
 from ..helpers import RA, ROLE, grant, make_role
 from ..models import ExampleUuidPkModel
-from .corpus import CASES, CASES_BY_ID, HIDDEN_PAIRS, SCRUDFUL_JSON
-from .exchanges import MOUNTS, call
+from . import exchanges
+from .corpus import CASES, CASES_BY_ID, HIDDEN_PAIRS
+from .exchanges import MOUNT, MOUNTS, call, hsr_target, split_links
 
 FRONT_ENDS = ("drf", "ninja")
 
@@ -132,30 +133,41 @@ def test_same_response_from_both(case, user, clock, monkeypatch):
     drf = run(case, "drf", user, clock, monkeypatch)
     ninja = run(case, "ninja", user, clock, monkeypatch)
 
-    if SCRUDFUL_JSON in case.tags:
-        # scrudful's ninja adapter writes this body (see corpus.SCRUDFUL_JSON):
-        # the same JSON, other bytes. test_scrudful_writes_the_same_bytes holds
-        # the byte comparison.
-        drf, ninja = as_json(drf), as_json(ninja)
     assert drf == ninja
 
 
-def as_json(exchange):
-    """`exchange` with its body parsed as JSON, without Content-Length."""
-    headers = {k: v for k, v in exchange.headers.items() if k != "Content-Length"}
-    body = None if exchange.body is None else json.loads(exchange.body)
-    return dataclasses.replace(exchange, headers=headers, body=body)
+#: One OPTIONS case per path the corpus describes (the anonymous one).
+HSR_CASES = [
+    c for c in CASES if c.method == "OPTIONS" and c.id.startswith("options-anonymous-")
+]
 
 
-SCRUDFUL_CASES = [c for c in CASES if SCRUDFUL_JSON in c.tags]
+def http_schema_resource(case, front_end, user, clock, monkeypatch):
+    """The HSR `front_end` links `case`'s path to: its GET's status, Link and
+    document (parsed, the mount replaced)."""
+    # The HSR link's own target, which the exchanges otherwise mask.
+    monkeypatch.setattr(exchanges, "masked_hsr", lambda value: value)
+    exchange = run(case, front_end, user, clock, monkeypatch)
+    monkeypatch.undo()
+    target = hsr_target(exchange.headers.get("Link", ""))
+    assert target, exchange
+    response = Client().get(target.replace(MOUNT, MOUNTS[front_end]))
+    links = ", ".join(sorted(split_links(response.headers.get("Link", ""))))
+    document = json.loads(
+        response.content.decode().replace(MOUNTS[front_end], MOUNT) or "null"
+    )
+    return response.status_code, links, document
 
 
-@pytest.mark.parametrize("case", SCRUDFUL_CASES, ids=[c.id for c in SCRUDFUL_CASES])
+@pytest.mark.parametrize("case", HSR_CASES, ids=[c.id for c in HSR_CASES])
 @pytest.mark.django_db
-def test_scrudful_writes_the_same_bytes(case, user, clock, monkeypatch):
-    drf = run(case, "drf", user, clock, monkeypatch)
-    ninja = run(case, "ninja", user, clock, monkeypatch)
+def test_same_http_schema_resource(case, user, clock, monkeypatch):
+    """The HSR links of both front ends target their own URLs (masked by the
+    exchanges), and serve the same document."""
+    drf = http_schema_resource(case, "drf", user, clock, monkeypatch)
+    ninja = http_schema_resource(case, "ninja", user, clock, monkeypatch)
 
+    assert drf[0] == 200
     assert drf == ninja
 
 
@@ -170,8 +182,6 @@ def test_hidden_same_as_missing_in_both(hidden, missing, user, clock, monkeypatc
         for name in (hidden, missing)
     }
 
-    if SCRUDFUL_JSON in CASES_BY_ID[hidden].tags:
-        exchanges = {key: as_json(exchange) for key, exchange in exchanges.items()}
     drf_hidden = exchanges["drf", hidden]
     assert drf_hidden.status == 404, drf_hidden
     for key, exchange in exchanges.items():

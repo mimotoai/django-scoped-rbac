@@ -15,6 +15,20 @@ MOUNTS = {"drf": "/drf/", "ninja": "/ninja/"}
 #: The placeholder the mount prefix becomes, in bodies and headers.
 MOUNT = "{mount}"
 
+#: The relation of the HTTP Schema Resource link scrudful (0.10) adds to every
+#: response of a described path.
+HSR_REL = "https://w3id.org/semantic-http/ns#http-schema-resource-document"
+
+#: The placeholder the HSR link's target becomes in ``Link``: each front end
+#: serves its HSRs at URLs of its own (DRF's ``hsr_urls()`` by URL name at the
+#: root, ninja's ``ScrudfulRouter`` by path under the router), so only the
+#: target differs; the relation and the type are compared, and the documents by
+#: ``test_parity.test_same_http_schema_resource``.
+HSR = "{hsr}"
+
+#: The HSR link of a described path's responses, its target masked.
+HSR_LINK = f'<{HSR}>; rel="{HSR_REL}"; type="application/json"'
+
 #: The only response headers compared.
 KEPT_HEADERS = ("ETag", "Last-Modified", "Link", "Location", "Allow", "Content-Type")
 
@@ -124,6 +138,21 @@ def call(
     )
 
 
+def hsr_get(front_end, path):
+    """The GET of the HTTP Schema Resource `front_end` links `path` to (its
+    OPTIONS's HSR link), as :func:`call` reduces it."""
+    mount = MOUNTS[front_end]
+    client = Client()
+    target = hsr_target(client.options(mount + path).headers.get("Link", ""))
+    assert target, f"no HSR link for {path}"
+    response = client.get(target)
+    return Exchange(
+        status=response.status_code,
+        headers=_headers(response, mount),
+        body=_normalized(_body(response), mount),
+    )
+
+
 def _every_header(response, mount, text):
     """`response`'s headers but the ignored ones, with the mount replaced; its
     ``Content-Length`` is that of `text` (its body, or a HEAD's GET body) with
@@ -136,6 +165,8 @@ def _every_header(response, mount, text):
             if int(value) != len(text.encode()):
                 raise AssertionError(f"Content-Length {value} is not the body's")
             value = str(len(text.replace(mount, MOUNT).encode()))
+        if name.lower() == "link":
+            value = masked_hsr(value)
         kept[name] = value.replace(mount, MOUNT)
     return kept
 
@@ -147,7 +178,7 @@ def _headers(response, mount):
         if value is None:
             continue
         if name == "Link":
-            value = ", ".join(sorted(split_links(value)))
+            value = ", ".join(sorted(split_links(masked_hsr(value))))
         kept[name] = value.replace(mount, MOUNT)
     return kept
 
@@ -155,6 +186,22 @@ def _headers(response, mount):
 def split_links(value):
     """The link-values of a Link field value (no URL here holds ``", <"``)."""
     return [part if part.startswith("<") else "<" + part for part in value.split(", <")]
+
+
+def hsr_target(value):
+    """The target of the HSR link of the Link field value `value`, or ``None``."""
+    for link in split_links(value):
+        if f'rel="{HSR_REL}"' in link:
+            return link[1 : link.index(">")]
+    return None
+
+
+def masked_hsr(value):
+    """The Link field value `value` with its HSR link's target :data:`HSR`."""
+    return ", ".join(
+        f"<{HSR}>{link[link.index('>') + 1 :]}" if f'rel="{HSR_REL}"' in link else link
+        for link in split_links(value)
+    )
 
 
 def _body(response):

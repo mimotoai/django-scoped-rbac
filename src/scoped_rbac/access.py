@@ -562,6 +562,20 @@ def call_contexts_from(contexts_from, body, *, where: str | None = None):
         return []
 
 
+def checks_allow(request) -> bool:
+    """Whether `request` is the copy of an OPTIONS on which scrudful (0.10)
+    checks one method for ``Allow``: its ``request.method`` is that method, its
+    ``META["REQUEST_METHOD"]`` stays ``"OPTIONS"``. It has no body, so both
+    front ends check a PUT or POST on it as any other method, in
+    ``SOME_CONTEXT`` without a resource: whether the requester may write in some
+    context, whatever the conditions on the body's fields
+    (:func:`authorize_request`)."""
+    meta = getattr(request, "META", None) or {}
+    return getattr(request, "method", None) != "OPTIONS" and (
+        meta.get("REQUEST_METHOD") == "OPTIONS"
+    )
+
+
 def request_contexts(method: str, content, contexts, *, put_keeps_context: bool):
     """
     The contexts, resource and provenance (``written``: the contexts come from
@@ -830,7 +844,14 @@ def authorize_request(
     Every call evaluates the check (a write's hooks may make it two or three
     times, each seeing the body as it is then). The contexts are read
     (:func:`_flattened`) once, for both checks.
+
+    On scrudful's copy of an OPTIONS checking a PUT or POST for ``Allow``
+    (:func:`checks_allow`), which has no body, an undetermined decision passes
+    too: the conditions of a write read its body, so they decide the write,
+    not whether the method is allowed. Its object checks still apply.
     """
+    if checks_allow(request) and request.method in ("PUT", "POST"):
+        list_request = True
     names = list(_flattened(contexts))
     if written:
         check_not_reserved(names)

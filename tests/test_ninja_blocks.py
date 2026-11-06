@@ -14,7 +14,14 @@ from ninja.decorators import decorate_view
 from ninja.errors import AuthenticationError, HttpError
 from ninja.errors import ValidationError as NinjaValidationError
 from ninja.security import django_auth
-from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create, scrudful_list
+from scrudful.entity import Entity
+from scrudful.ninja import (
+    ScrudfulRouter,
+    described,
+    scrudful,
+    scrudful_create,
+    scrudful_list,
+)
 
 from scoped_rbac import access, conf, problems
 from scoped_rbac.ninja import (
@@ -35,6 +42,7 @@ from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
 from .helpers import EXAMPLE, grant
 from .models import ExampleAccessControlledModel
+from .semantic.exchanges import HSR_LINK, masked_hsr
 
 pytestmark = [pytest.mark.urls(__name__), pytest.mark.django_db]
 
@@ -154,6 +162,7 @@ def delete_example(request, pk: int, obj):
 
 
 @router.post("/validate", response=dict)
+@described(Entity())
 def validate(request, payload: Nested, page: int = Query(1, ge=1)):
     return {"ok": True}
 
@@ -237,10 +246,14 @@ def make(name="x", context="A"):
     return ExampleAccessControlledModel.objects.create(name=name, rbac_context=context)
 
 
-def assert_problem(response, status, code, detail=None):
+def assert_problem(response, status, code, detail=None, *, described=True):
+    """`response` is the problem; a response of a described path (scrudful
+    0.10) also carries its HSR link, after the other Links; one an error
+    handler gives outside any route (``described=False``) none."""
     assert response.status_code == status, response.content
     assert response["Content-Type"] == problems.PROBLEM_JSON
-    assert response["Link"] == PROBLEM_LINKS
+    links = f"{PROBLEM_LINKS}, {HSR_LINK}" if described else PROBLEM_LINKS
+    assert masked_hsr(response["Link"]) == links
     body = json.loads(response.content)
     assert body["code"] == code, body
     assert body["status"] == status
@@ -574,7 +587,7 @@ def test_error_handlers_map_errors_to_problems(exc, status, code, detail):
 
     response = api.on_exception(request, exc)
 
-    body = assert_problem(response, status, code, detail)
+    body = assert_problem(response, status, code, detail, described=False)
     assert set(body) == {"type", "title", "status", "detail", "code"}
 
 
@@ -681,7 +694,7 @@ def test_validation_errors_raised_by_other_code():
 
     response = api.on_exception(RequestFactory().get("/"), exc)
 
-    body = assert_problem(response, 400, "invalid")
+    body = assert_problem(response, 400, "invalid", described=False)
     assert body["errors"] == {
         "name": [{"code": "required", "message": "This field is required."}],
         "page": [{"code": "invalid", "message": "This value is not valid."}],
@@ -767,7 +780,9 @@ def test_denials_of_the_anonymous_user_are_401(exc, status):
 
     assert response.status_code == status
     if status == 401:
-        assert_problem(response, 401, "not_authenticated", "Unauthorized")
+        assert_problem(
+            response, 401, "not_authenticated", "Unauthorized", described=False
+        )
 
 
 def test_json_is_sent_without_charset():
@@ -898,7 +913,9 @@ def test_an_error_handler_denial_without_a_user_is_401(monkeypatch, uniform):
 
     assert response.status_code == 401, response.content
     if uniform:
-        assert_problem(response, 401, "not_authenticated", "Unauthorized")
+        assert_problem(
+            response, 401, "not_authenticated", "Unauthorized", described=False
+        )
     else:
         assert json.loads(response.content) == {"detail": "Unauthorized"}
 

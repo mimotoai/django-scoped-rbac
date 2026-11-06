@@ -28,7 +28,11 @@ from django.conf import settings
 from django.contrib.auth import SESSION_KEY, get_user_model
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import ImproperlyConfigured, RequestDataTooBig
+from django.core.exceptions import (
+    ImproperlyConfigured,
+    PermissionDenied,
+    RequestDataTooBig,
+)
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models, router
 from django.db.models import QuerySet
@@ -44,7 +48,7 @@ from ninja.parser import Parser
 from ninja.renderers import JSONRenderer
 from pydantic_core import PydanticCustomError
 from scrudful.ninja import add_error_links
-from scrudful.utils import merge_expose_headers
+from scrudful.utils import join_links, merge_expose_headers
 
 from .. import access, bodies, conf, iris, problems
 from ..policy import Permission
@@ -436,8 +440,9 @@ def _permission(request, iri: str) -> Permission:
 
 def _reads_body(request) -> bool:
     """Whether the request-level check of `request` reads its body: a PUT's or
-    a POST's, as ``IsAuthorized.has_permission`` reads ``request.data``."""
-    return request.method in ("PUT", "POST")
+    a POST's, as ``IsAuthorized.has_permission`` reads ``request.data``; not
+    on scrudful's copy of an OPTIONS (:func:`access.checks_allow`)."""
+    return request.method in ("PUT", "POST") and not access.checks_allow(request)
 
 
 def _item_request(
@@ -470,6 +475,30 @@ def _item_request(
             put_keeps_context=post_save_checked,
         )
     return permission, [SOME_CONTEXT], None, False
+
+
+def _options_denials(hook: Callable[..., Any]) -> Callable[..., Any]:
+    """`hook` (a ``before`` or ``load`` given to scrudful) raising, while
+    scrudful checks a method for an OPTIONS's ``Allow`` (scrudful 0.10), the
+    denials scrudful reads: ``PermissionDenied`` for :class:`access.AccessDenied`
+    (the method is left out of ``Allow``) and ``Http404`` for
+    :class:`access.ObjectNotFound` (hidden == missing: the OPTIONS's 404, or
+    the method left out). scrudful checks each method on a copy of the request
+    with that method, whose ``META["REQUEST_METHOD"]`` stays ``"OPTIONS"``.
+    Any other request raises the ``AccessError`` family, as before."""
+
+    @functools.wraps(hook)
+    def checked(request, *args, **kwargs):
+        try:
+            return hook(request, *args, **kwargs)
+        except (access.AccessDenied, access.ObjectNotFound) as exc:
+            if request.META.get("REQUEST_METHOD") != "OPTIONS":
+                raise
+            if isinstance(exc, access.ObjectNotFound):
+                raise Http404(exc.message) from exc
+            raise PermissionDenied(exc.message) from exc
+
+    return checked
 
 
 def item_check(
@@ -532,7 +561,7 @@ def item_check(
             request, permission, contexts, resource, list_request=False, written=written
         )
 
-    return {"before": before}
+    return {"before": _options_denials(before)}
 
 
 def rbac_load(
@@ -639,6 +668,9 @@ def rbac_load(
         _record_load(request, load, params, obj)
         return obj
 
+    # What scrudful calls; the closure's own _record_load / _saved_through read
+    # this name too, so they key on the same function.
+    load = _options_denials(load)
     # Read by item_check(load=...): one source for both hooks.
     load.contexts_from = contexts_from
     load.post_save_checked = post_save_checked
@@ -778,7 +810,7 @@ def list_check(
             authorized_list(request, rows.all(), iri, contexts_for=contexts_for),
         )
 
-    return {"before": before, "after_throttles": after_throttles}
+    return {"before": _options_denials(before), "after_throttles": after_throttles}
 
 
 def checked_list(request) -> QuerySet:
@@ -1311,13 +1343,40 @@ def _method_not_allowed(allowed: Sequence[str]) -> HttpResponse:
     response = HttpResponse(body, status=405, content_type=problems.PROBLEM_JSON)
     response["Link"] = problems.PROBLEM_LINKS
     response["Access-Control-Expose-Headers"] = "Link"
+    response["Allow"] = _drf_allow(allowed)
+    return response
+
+
+def _drf_allow(allowed: Sequence[str]) -> str:
+    """The ``Allow`` value of the methods `allowed`, in DRF's order."""
     rank = {method: index for index, method in enumerate(_DRF_METHOD_ORDER)}
     methods = sorted(
         {m.strip().upper() for m in allowed if m.strip()},
         key=lambda m: (rank.get(m, len(rank)), m),
     )
-    response["Allow"] = ", ".join(methods)
-    return response
+    return ", ".join(methods)
+
+
+#: The relation of the HTTP Schema Resource link (Semantic HTTP 0.1).
+_HSR_LINK_REL = "https://w3id.org/semantic-http/ns#http-schema-resource-document"
+
+
+def _as_described(refused: HttpResponse, answered: HttpResponse) -> HttpResponse:
+    """`refused` (an error answered outside any operation, before scrudful's
+    405 `answered`) with what scrudful gives every response of a described
+    path, as DRF's front end gives its refusal: `answered`'s HSR link, and
+    ``Link`` and ``Allow`` exposed."""
+    links = [
+        link if link.startswith("<") else "<" + link
+        for link in answered.get("Link", "").split(", <")
+    ]
+    hsr = [link for link in links if f'rel="{_HSR_LINK_REL}"' in link]
+    if hsr:
+        refused["Link"] = join_links(refused.get("Link"), *hsr)
+    refused["Access-Control-Expose-Headers"] = merge_expose_headers(
+        refused.get("Access-Control-Expose-Headers"), ("Link", "Allow")
+    )
+    return refused
 
 
 _URLS_WRAPPED = "_scoped_rbac_urls"
@@ -1501,9 +1560,26 @@ def _wrap_view(api, callback, mark):
                 return refused
             return _method_not_allowed(response.get("Allow", "").split(","))
 
+        def scrudful_not_allowed(request, response):
+            # scrudful (0.10) answers a method no operation of a ScrudfulRouter
+            # path routes with the API's JSON 405 (its Links and the HSR link),
+            # before ninja's authentication, CSRF check or throttles: DRF's
+            # refusals first, then DRF's order of Allow.
+            if not problems.uniform_errors("ninja"):
+                return response
+            refused = _checks_before_405(
+                api, request, getattr(view, _OPERATIONS_ATTR, ())
+            )
+            if refused is not None:
+                return _as_described(refused, response)
+            response["Allow"] = _drf_allow(response.get("Allow", "").split(","))
+            return response
+
         def as_drf(request, response):
             if isinstance(response, HttpResponseNotAllowed):
                 response = not_allowed(request, response)
+            elif response.status_code == 405 and response.has_header("Allow"):
+                response = scrudful_not_allowed(request, response)
             return _with_drf_headers(api, response)
 
         if inspect.iscoroutinefunction(callback):
@@ -1516,7 +1592,7 @@ def _wrap_view(api, callback, mark):
                     # Read before ninja's handlers run (a check of scrudful's
                     # or the operation's): answered as they would.
                     return _with_drf_headers(api, api.on_exception(request, exc))
-                if not isinstance(response, HttpResponseNotAllowed):
+                if response.status_code != 405:
                     return _with_drf_headers(api, response)
                 # The CSRF check may load the session (the ORM): not on the loop.
                 return await sync_to_async(as_drf)(request, response)

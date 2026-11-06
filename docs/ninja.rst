@@ -492,10 +492,9 @@ as ninja's native ``{"detail": ...}`` with the same statuses; validation is ninj
 Known difference
 ================
 
-The ninja OPTIONS bodies and the 412, 428 and 400 precondition bodies are written by
-scrudful's ninja adapter: the same JSON as DRF's but with other whitespace, and so
-another ``Content-Length``, until scrudful is patched. Everything else is byte for
-byte the DRF front end's. Format-suffix URLs (``projects/1.json``) are DRF's, not
+The HSR link targets each front end's own HSR URL (the documents are the same).
+Everything else is byte for byte the DRF front end's, the 412, 428 and 400
+precondition problems scrudful writes included. Format-suffix URLs (``projects/1.json``) are DRF's, not
 served.
 
 Hidden objects and conditional lists

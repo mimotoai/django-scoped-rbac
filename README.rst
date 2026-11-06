@@ -89,7 +89,7 @@ Requires Python 3.11+ and Django 5.2+. Install a front end, or both:
 .. code-block:: shell
 
    uv add 'django-scoped-rbac[drf]'     # Django REST framework 3.15+
-   uv add 'django-scoped-rbac[ninja]'   # django-ninja 1.7.x
+   uv add 'django-scoped-rbac[ninja]'   # django-ninja 1.7.0 to 1.7.3
    # or: pip install 'django-scoped-rbac[drf,ninja]'
 
 Add ``"scoped_rbac"`` to ``INSTALLED_APPS``, configure policies with the
@@ -100,8 +100,42 @@ the JSON Schemas and JSON-LD contexts that responses link to:
 
    path("api/semantic/", include("scoped_rbac.semantic_urls"))
 
+Every response also links to an HTTP Schema Resource, which scrudful builds without a
+request and serves by GET. Set the public base URL its links resolve against and, for
+the DRF front end, include scrudful's HSR route in the **root** URLconf:
+
+.. code-block:: python
+
+   SCRUDFUL = {"BASE_URL": "https://api.example.com"}
+
+   urlpatterns = [
+       ...,
+       path("", include(scrudful.rest_framework.hsr_urls())),  # DRF only
+   ]
+
 The guides (``docs/drf.rst``, ``docs/ninja.rst``, ``docs/semantic_http.rst``) have a
 worked ``Project`` example for each front end and the full contract.
+
+Upgrading from 0.11
+~~~~~~~~~~~~~~~~~~~
+
+The next release adopts scrudful 0.10 (Semantic HTTP 0.1 at spec commit ``37ec1ce``),
+which is breaking. Check each item (``CHANGELOG.rst`` has the details):
+
+* OPTIONS is a **204 without content**, with one Link to the HTTP Schema Resource
+  (HSR), served by GET. A client reading the OPTIONS body must GET the HSR instead.
+  ``Allow`` lists the methods **this requester** may use, per their grants (an
+  anonymous user or one without grants: ``OPTIONS``).
+* Set ``SCRUDFUL["BASE_URL"]`` (the HSR is built without a request; its relative
+  links, scoped-rbac's schemas and contexts, resolve against it).
+* DRF: include ``path("", include(scrudful.rest_framework.hsr_urls()))`` in the root
+  URLconf. Without it every request of a scoped-rbac view raises
+  ``ImproperlyConfigured`` (``manage.py check`` reports ``scrudful.E003``).
+* DRF: a viewset whose ``resource_type_iri`` depends on the request can't have its
+  HSR built (``scrudful.E005``): set its Links on ``Meta``.
+* ninja: every operation on a ``ScrudfulRouter`` needs an entity: decorate a plain
+  operation with ``@described(Entity(...))`` (``scrudful.ninja``). The ``[ninja]``
+  extra needs django-ninja 1.7.0 to 1.7.3.
 
 Upgrading from 0.10
 ~~~~~~~~~~~~~~~~~~~

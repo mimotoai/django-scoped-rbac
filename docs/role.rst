@@ -88,7 +88,8 @@ Methods
    * - ``DELETE``
      - Delete; needs a precondition too. 204.
    * - ``OPTIONS``
-     - The HTTP Schema Resource; no grant needed.
+     - 204 with a Link to the HTTP Schema Resource (served by GET) and the
+       methods this requester may use in ``Allow``; no grant needed.
 
 A role that is readable but whose method the user may not use is 403; unreadable is
 404; unauthenticated is 401. Conditional requests (304, 412, 428) are decided only

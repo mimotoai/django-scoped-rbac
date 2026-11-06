@@ -173,14 +173,21 @@ def test_links_are_absolute_urls_of_the_views():
 
 
 def test_link_options_per_front_end():
+    # Request-free targets, the same with and without a request (scrudful 0.10
+    # also calls them in describe mode), which scrudful makes absolute.
     request = RequestFactory().get("/x")
-    expected = semantic.schema_link(request, ROLE_IRI)
+    expected = "/api/semantic/schemas/rbac.Role.json"
     ninja = semantic.link_options(ROLE_IRI, front_end="ninja")
     drf = semantic.link_options(ROLE_IRI, front_end="drf")
     assert ninja["schema_link_or_func"](request, object()) == expected
+    assert ninja["schema_link_or_func"](None, None) == expected
     assert drf["schema_link_or_func"](object(), request, pk=1) == expected
-    assert ninja["context_link_or_func"](request, None) == semantic.context_link(
-        request, ROLE_IRI
+    assert drf["schema_link_or_func"](object(), None) == expected
+    assert ninja["context_link_or_func"](request, None) == semantic.context_target(
+        ROLE_IRI
+    )
+    assert (
+        semantic.context_target(ROLE_IRI) == "/api/semantic/contexts/rbac.Role.jsonld"
     )
     assert semantic.served_by[ROLE_IRI] == {"ninja", "drf"}
 

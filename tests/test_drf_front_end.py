@@ -298,11 +298,9 @@ def test_links_of_an_iri_known_only_per_request():
     view.request = request
     meta = RequestIRIViewSet.Meta
 
-    assert meta.schema_link_or_func(view, request) == semantic.schema_link(
-        request, "rbac.Role"
-    )
-    assert meta.list_context_link_or_func(view, request) == semantic.context_link(
-        request, "rbac.Role.list"
+    assert meta.schema_link_or_func(view, request) == semantic.schema_path("rbac.Role")
+    assert meta.list_context_link_or_func(view, request) == semantic.context_target(
+        "rbac.Role.list"
     )
     request.iri = "https://example.com/vocab/Thing"
     assert meta.schema_link_or_func(view, request) is None

@@ -307,6 +307,12 @@ conditional and Link behaviour can't be turned off.
   and an `ETag` from one front end is valid on the other.
 - Comparison ignores only values that legitimately vary (host-relative URLs
   under different mount prefixes, `Date`). Everything else must match exactly.
+  *Owner decision (2026-11-05, scrudful 0.10):* the target of the HTTP Schema
+  Resource link also varies. scrudful serves each front end's HSRs at URLs of
+  its own (DRF by URL name at the root, ninja by path under the router), so the
+  exchanges mask that target only; its relation and type are compared, and
+  `test_parity.test_same_http_schema_resource` compares the HSR documents
+  themselves, which must match exactly.
 - New tests use plain pytest (Django test client or similar), not safetydance.
   Existing safetydance tests are kept as they are (*my call*).
 

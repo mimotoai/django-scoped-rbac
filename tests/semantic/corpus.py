@@ -1781,22 +1781,6 @@ case(
 )
 
 
-#: The tag of the cases whose response body scrudful's ninja adapter writes
-#: itself, with Django's ``JsonResponse`` (``json.dumps`` defaults: ``", "`` and
-#: ``": "`` separators, ``\\u`` escapes) instead of the API's renderer: OPTIONS,
-#: and the 412 / 428 / 400 problem of a failed precondition. scrudful's DRF
-#: adapter renders them with DRF's renderer (compact UTF-8). The JSON is the
-#: same; the bytes (and Content-Length) are not, until a scrudful release renders
-#: them with ninja's renderer.
-SCRUDFUL_JSON = "scrudful-json"
-
-for c in CASES:
-    if c.method == "OPTIONS" or any(
-        marker in c.id for marker in ("-412", "-428", "-400-malformed")
-    ):
-        c.tags = frozenset({SCRUDFUL_JSON})
-
-
 # Hidden vs missing pairs: identical within each front end, and across them.
 _IDS = {c.id for c in CASES}
 HIDDEN_PAIRS = [

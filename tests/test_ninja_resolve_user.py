@@ -19,6 +19,7 @@ from rest_framework.authentication import (
 from rest_framework.authtoken.models import Token
 from rest_framework.routers import SimpleRouter
 from scrudful.ninja import ScrudfulRouter
+from scrudful.rest_framework import hsr_urls
 
 import scoped_rbac.ninja.api
 from scoped_rbac import conf
@@ -218,6 +219,7 @@ urlpatterns = [
     path("drf-basic/scoped-rbac/", include(_drf_router(BasicRoles).urls)),
     path("drf/scoped-rbac/", include(token_router.urls)),
     path("semantic/", include("scoped_rbac.semantic_urls")),
+    path("", include(hsr_urls())),
 ]
 
 

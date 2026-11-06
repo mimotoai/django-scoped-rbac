@@ -19,6 +19,7 @@ from ninja.throttling import BaseThrottle
 from rest_framework.routers import DefaultRouter
 from rest_framework.throttling import BaseThrottle as DRFBaseThrottle
 from scrudful.ninja import ScrudfulRouter, scrudful, scrudful_create
+from scrudful.rest_framework import hsr_urls
 
 from scoped_rbac import access
 from scoped_rbac.ninja import (
@@ -124,6 +125,7 @@ install_error_handlers(api)
 urlpatterns = [
     path("drf/", include(drf_router.urls)),
     path("ninja/", api.urls),
+    path("", include(hsr_urls())),
 ]
 
 

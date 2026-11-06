@@ -493,13 +493,15 @@ def _link_defaults(cls):
 
 
 def _request_links(suffix):
+    # Request-free targets, as for semantic.link_options: scrudful also calls
+    # these as func(view, None) to build the HTTP Schema Resource.
     def schema(view, request, **kwargs):
         iri = view.resource_type_iri
-        return None if "/" in iri else semantic.schema_link(request, iri + suffix)
+        return None if "/" in iri else semantic.schema_path(iri + suffix)
 
     def context(view, request, **kwargs):
         iri = view.resource_type_iri
-        return None if "/" in iri else semantic.context_link(request, iri + suffix)
+        return None if "/" in iri else semantic.context_target(iri + suffix)
 
     return {"schema_link_or_func": schema, "context_link_or_func": context}
 
