@@ -27,11 +27,15 @@ Methods
      - Behaviour
    * - ``GET``, ``HEAD``
      - The list. Needs ``http.GET`` on ``rbac.RoleAssignment/list``, and filters the
-       assignments to the contexts in which the user may read them.
+       assignments to the contexts in which the user may read them. It sends the
+       list's ``ETag`` and ``Last-Modified`` (304 for a matching
+       ``If-None-Match``).
    * - ``POST``
      - Creates an assignment. Needs ``http.POST`` on ``rbac.RoleAssignment`` in the
        body's ``rbac_context``. The answer is 201 with ``Location``, ``ETag`` and
-       ``Last-Modified``.
+       ``Last-Modified``. An ``If-Match``, ``If-None-Match`` or
+       ``If-Unmodified-Since`` is evaluated against the list's validators first
+       (412, or 400 for a malformed one).
    * - ``OPTIONS``
      - 204 with a Link to the HTTP Schema Resource (served by GET) and the
        methods this requester may use in ``Allow``; no grant needed.

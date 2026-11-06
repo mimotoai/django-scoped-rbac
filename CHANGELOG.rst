@@ -9,6 +9,12 @@ Unreleased
 
 **Added:**
 
+* ``scoped_rbac.conditional`` (#62): ``list_etag``, ``list_last_modified``,
+  ``visible_rows``, ``has_create_preconditions``, ``list_validators_needed``
+  and ``lock_collection``; the ``CollectionLock`` model; DRF's
+  ``AccessControlledModelViewSet.rbac_list_rows`` and ``rbac_list_page``.
+* A ``test-postgres`` CI job (PostgreSQL 14) runs the ``postgres``-marked tests
+  (``SCOPED_RBAC_TEST_PG_HOST``): concurrent conditional creates serialize.
 * ``scoped_rbac.semantic.schema_path(iri)`` and ``context_target(iri)``: the
   request-free link targets of a resource type's schema and context (a path, or
   the URL a context was registered as). ``schema_link`` / ``context_link`` still
@@ -62,8 +68,24 @@ Unreleased
     the HSR routes are left to scrudful (public: no CSRF check). Django's
     ``PermissionDenied`` is answered as the ``AccessError`` it stands for.
     The ``[ninja]`` extra needs django-ninja 1.7.0 to 1.7.3 (was ``<1.8``).
-  - scrudful 0.9's create preconditions apply only to a list with validators;
-    scoped-rbac's lists have none yet (#62), so a create is unchanged.
+  - scrudful 0.9 evaluates a create's preconditions against the list's
+    validators, which scoped-rbac's lists now have (#62, below).
+
+* **Breaking:** create preconditions (#62). Every ``AccessControlledModelViewSet``
+  and ``crud_router`` list sends ``ETag`` and ``Last-Modified`` (the
+  requester's: of every row the list shows them, the same values from both front
+  ends) and answers ``If-None-Match`` with 304. A POST to the list evaluates
+  ``If-Match``, ``If-None-Match`` and ``If-Unmodified-Since`` against them,
+  after the authorization and before the body's validation: a POST carrying a
+  stray one can now be a 412 or a 400 (it was a 201). A precondition needing the
+  validators locks the collection in a transaction held until the create
+  commits, so two creates carrying one ``If-Match`` give one 201 and one 412.
+  Migration ``0008_collectionlock`` adds the lock's table: run ``migrate``. A
+  list page that is a 400 or 404 ignores the preconditions (DRF; ninja answers a
+  page past the last with ``If-None-Match`` 304, a known difference until
+  scrudful slices the page first). DRF: ``list`` and ``dispatch`` are
+  overridden; an override must keep them (``rbac_list_rows``,
+  ``rbac_list_page``).
 
 
 * The contexts a body writes are read from any sequence, not only a ``list`` or

@@ -44,6 +44,22 @@ test:
   after_script:
     - uv cache prune --ci
 
+# Conditional creates serialize through a row lock (#62), which only a database
+# with row locks shows: the postgres-marked tests, on PostgreSQL 14.
+test-postgres:
+  stage: test
+  services:
+    - name: postgres:14
+      alias: postgres
+  variables:
+    POSTGRES_HOST_AUTH_METHOD: trust
+    SCOPED_RBAC_TEST_PG_HOST: postgres
+  script:
+    - uv sync --locked
+    - uv run pytest --no-cov -m postgres
+  after_script:
+    - uv cache prune --ci
+
 pages:
   stage: deploy
   script:

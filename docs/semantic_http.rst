@@ -136,6 +136,24 @@ The contract
        ``If-Unmodified-Since`` (428 without). The default validators are the
        model's ``etag`` and ``modified_at``. A conditional request never
        distinguishes a hidden object from a missing one.
+   * - List validators and conditional creates
+     - A list sends ``ETag`` and ``Last-Modified`` and answers ``If-None-Match``
+       with 304. They are the requester's: of every row the list shows them (not
+       only the page; the same values from both front ends,
+       ``scoped_rbac.conditional``): ``ETag`` hashes each row's primary key and
+       entity-tag, ``Last-Modified`` is the newest row's (a deleted row doesn't
+       change it: compare entity-tags). A POST to the list evaluates its
+       ``If-Match`` (strong; ``*`` passes), ``If-None-Match`` (``*`` fails: the
+       list exists) and ``If-Unmodified-Since`` against them: 412
+       ``precondition_failed``, 400 ``malformed_precondition``, after the
+       authorization and before the body's validation, never a 428 or a 403 (a
+       requester who may create but not list gets an empty list's validators).
+       A POST whose precondition needs the validators locks the collection
+       (``CollectionLock``) in a transaction held until the create commits, so
+       two creates carrying one ``If-Match`` give one 201 and one 412; ``*`` and
+       a malformed header read no row and take no lock. Only conditional creates
+       take the lock: an unconditional create or an update may still change the
+       list between another create's check and its save.
    * - Lists
      - The scrud list envelope (:ref:`Paging`) with ``page`` and ``page_size``, of
        the objects the user may read: filtered to the contexts granting the list
@@ -316,6 +334,10 @@ that delegate to Django's defaults outside it:
 Known differences
 =================
 
+* **A list page past the last with a precondition** (``?page=99`` with
+  ``If-None-Match: *``) is a 404 on DRF and a 304 on ninja, whose scrudful list
+  evaluates its preconditions before slicing the page (RFC 9110 §13.2.1 says the
+  404). Bad page parameters are a 400 on both.
 * **Format-suffix URLs** of a project's DRF router (``things/1.json``) are DRF's,
   and out of the contract; ninja does not serve them. A suffix no renderer has
   (``things/1.api``) is a 404 on DRF. scoped-rbac's own routes have none (and no

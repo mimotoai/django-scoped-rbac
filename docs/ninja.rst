@@ -191,7 +191,11 @@ JSON-LD context, JSON Schema
 Validators
    ``etag_func`` and ``last_modified_func``, with the object; they default to the
    model's ``etag`` and ``modified_at``. PUT, PATCH and DELETE need a precondition
-   (428 without) when there are validators.
+   (428 without) when there are validators. The list's validators are computed
+   from them (:ref:`Semantic HTTP`, "List validators and conditional creates"):
+   ``crud_router`` gives ``scrudful_list`` and ``scrudful_create`` (``list_load``)
+   ``scoped_rbac.conditional``'s, and runs a POST carrying a precondition in a
+   transaction (an operation decorator of its router).
 
 Queryset
    ``queryset=`` (default: the model's default manager) is what the list shows,

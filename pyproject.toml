@@ -47,6 +47,7 @@ dev = [
     "pytest>=8",
     "pytest-cov>=6",
     "pytest-django>=4.9",
+    "psycopg[binary]>=3.2",
     "ruff>=0.15",
     "safetydance>=0.5,<0.6",
     "safetydance-django>=0.1,<0.2",
@@ -73,6 +74,9 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--cov=scoped_rbac", "--cov-report=term-missing"]
+markers = [
+    "postgres: needs PostgreSQL as the default database (SCOPED_RBAC_TEST_PG_HOST)",
+]
 
 [tool.coverage.run]
 branch = true
