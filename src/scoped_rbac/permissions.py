@@ -146,8 +146,9 @@ class IsAuthorized(permissions.BasePermission):
     DRF's 401 or 403 then carries (:func:`scoped_rbac.rest.exception_handler`).
     They are computed only then, so a refusal that another permission
     overrules costs nothing more. `AccessControlledAPIView` clears the record
-    before each of its permissions and after they all pass, so an answer
-    carries only the reasons of the check that refused it.
+    before its checks and after they pass, so an answer carries the reasons of
+    the checks that refused it (with one known limitation, see
+    `AccessControlledAPIView.check_permissions`).
     """
 
     def contexts_for(self, obj):

@@ -29,8 +29,13 @@ are unchanged.
   ``IsAuthorized`` still returns ``False``, so ``|`` composition works, and
   records the reasons on the request (``access.record_reasons``,
   ``access.recorded_reasons``). ``AccessControlledAPIView`` clears that record
-  before each of its permissions and after they all pass, so an answer carries
-  only the reasons of the permission that refused it.
+  before its permission and object permission checks (cooperative: ``super()``
+  runs, and so do the checks of a mixin after it in the bases) and after each
+  passes, so a refusal by the view's own code after the checks carries none.
+* Known limitation: in ``[IsAuthorized | X, Y]``, where ``X`` overrules
+  ``IsAuthorized``'s refusal and ``Y`` then refuses without reasons of its own,
+  the 403 carries ``IsAuthorized``'s reasons (the requester's own policy's
+  messages, never another user's).
 * Reasons are deferred: ``reasons`` (of ``AccessDenied`` and of
   ``record_reasons``) may be a function of no arguments, called when they are
   first read, and every refusal of a policy decision gives one. They are computed

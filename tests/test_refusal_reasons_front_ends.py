@@ -223,8 +223,8 @@ def test_composed_permission_still_ors(user, other):
     assert other.name == user_link(user)
 
 
-# Only the check that refused says why (DRF): the record of an IsAuthorized
-# check that another permission overruled is cleared.
+# The record is cleared around DRF's checks (DRF), so a refusal after them
+# carries none; within a check, a known limitation (see the first test).
 
 
 def call_with_record(viewset, user, method, data, pk, stale=()):
@@ -239,13 +239,18 @@ def call_with_record(viewset, user, method, data, pk, stale=()):
     return viewset.as_view({method: action})(request, pk=str(pk)).render()
 
 
-def test_a_later_permission_refusing_carries_no_reasons(user, other):
+def test_a_later_permission_refusing_carries_the_overruled_reasons(user, other):
+    # The documented known limitation: the record is cleared around DRF's
+    # whole check (cooperative, through super()), not before each permission,
+    # so a later permission refusing without reasons of its own, after
+    # AllowAny overruled IsAuthorized, answers with IsAuthorized's reasons:
+    # the requester's own policy's messages.
     grant_named_put(user)
     view = with_permissions(NamedModelViewSet, IsAuthorized | AllowAny, DenyAll)
     body = {"rbac_context": "A", "name": "zzz"}
     refused = call_with_record(view, user, "put", body, other.pk)
     assert refused.status_code == 403, refused.content
-    assert "reasons" not in problem_body(refused)
+    assert problem_body(refused)["reasons"] == [MESSAGE]
 
 
 class RefusedUpdate(NamedModelViewSet):

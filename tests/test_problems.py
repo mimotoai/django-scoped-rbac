@@ -200,3 +200,25 @@ def test_problem_titles_are_rfc_9110s_on_every_python(status, title):
     # Python 3.13 renamed these HTTPStatus phrases: the title must not change
     # with the interpreter.
     assert problems.problem(status, code="x")["title"] == title
+
+
+def test_drf_problem_for_keeps_its_two_parameters():
+    # scrud-django's AuthenticatorError calls the private
+    # rest._problem_for(exc, response) and pins its parameters; a refusal's
+    # reasons are added by rest.exception_handler instead.
+    import inspect
+    import types
+
+    from rest_framework.exceptions import NotAuthenticated
+
+    from scoped_rbac import rest
+
+    assert list(inspect.signature(rest._problem_for).parameters) == [
+        "exc",
+        "response",
+    ]
+    response = types.SimpleNamespace(data={"detail": "x"}, status_code=401)
+    assert rest._problem_for(NotAuthenticated(), response) == (
+        401,
+        problems.error_problem(401),
+    )

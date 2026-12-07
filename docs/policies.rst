@@ -407,10 +407,20 @@ On DRF, ``IsAuthorized`` still returns ``False``, so ``|`` composition of
 permission classes works; it records the reasons on the request, deferred
 (``access.record_reasons`` and ``access.recorded_reasons``), and the problem reads
 them. ``AccessControlledAPIView`` (and so every viewset of scoped-rbac) clears the
-record before each of its permissions and after they all pass, so a 401 or 403
-carries only the reasons of the permission that refused it: none when another
-permission refuses, or when the view's own code refuses after the checks passed. A
-view that is not an ``AccessControlledAPIView`` does not clear it.
+record before DRF's permission check and object permission check and after each
+passes, calling ``super()`` so that a mixin after it in the bases has its own
+checks run. A 401 or 403 carries the reasons an ``IsAuthorized`` of the refusing
+check recorded, and none when the view's own code refuses after the checks
+passed. A view that is not an ``AccessControlledAPIView`` does not clear it.
+
+A known limitation: the record is cleared around the whole check, not before each
+permission. With ``permission_classes = [IsAuthorized | X, Y]``, where ``X``
+overrules ``IsAuthorized``'s refusal and ``Y`` then refuses without recording
+reasons of its own, the 403 carries ``IsAuthorized``'s reasons. They are the
+messages of the requester's own policy, never another user's. Clearing before
+each permission would need DRF's loop reimplemented, which cuts off the
+``super()`` chain of mixins after the view, or proxies around the permissions,
+which break code that recognises ``IsAuthorized`` with ``isinstance``.
 
 
 Conditional grants in lists and on the front ends

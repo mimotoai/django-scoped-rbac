@@ -346,7 +346,9 @@ def exception_handler(exc, context):
         if response.status_code in (401, 403) and isinstance(response.data, dict):
             response.data = {**response.data, **problems.reasons_member(reasons)}
         return response
-    status_code, body = _problem_for(exc, response, reasons)
+    status_code, body = _problem_for(exc, response)
+    if isinstance(exc, _REFUSALS_WITH_REASONS):
+        body = {**body, **problems.reasons_member(reasons)}
     response.status_code = status_code
     response.data = body
     response.content_type = problems.PROBLEM_JSON
@@ -357,9 +359,21 @@ def exception_handler(exc, context):
     return response
 
 
-def _problem_for(exc, response, reasons=()):
-    """The status and problem details answering `exc`: a 401 or 403 with the
-    refusal's `reasons` (:func:`_refusal_reasons`)."""
+#: The refusals whose problem :func:`exception_handler` gives the refusal's
+#: reasons, after :func:`_problem_for`.
+_REFUSALS_WITH_REASONS = (
+    NotAuthenticated,
+    AuthenticationFailed,
+    PermissionDenied,
+    DjangoPermissionDenied,
+)
+
+
+def _problem_for(exc, response):
+    """The status and problem details answering `exc`, without a refusal's
+    reasons, which :func:`exception_handler` adds (resolved before DRF marks
+    the transaction for rollback). Its two parameters and the names it uses
+    are pinned downstream (scrud-django's ``AuthenticatorError`` calls it)."""
     if isinstance(exc, AccessValidationError):
         # As the ninja front end answers it: its own code and message.
         return problems.from_access_error(exc.access_error)
@@ -376,7 +390,7 @@ def _problem_for(exc, response, reasons=()):
         return 400, problems.validation_problem(_validation_errors(detail))
     # The wording of these is shared with the ninja front end.
     if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
-        return 401, problems.error_problem(401, reasons=reasons)
+        return 401, problems.error_problem(401)
     if isinstance(exc, MethodNotAllowed):
         return 405, problems.error_problem(405)
     if isinstance(exc, ParseError):
@@ -385,12 +399,7 @@ def _problem_for(exc, response, reasons=()):
         return 404, problems.error_problem(404, detail=_detail(response))
     if isinstance(exc, (PermissionDenied, DjangoPermissionDenied)):
         code = _code(exc, "permission_denied")
-        return 403, problems.error_problem(
-            403,
-            code=code,
-            detail=_detail(response),
-            reasons=reasons,
-        )
+        return 403, problems.error_problem(403, code=code, detail=_detail(response))
     status_code = response.status_code
     return status_code, problems.problem(
         status_code, code=_code(exc, "error"), detail=_detail(response)
@@ -402,15 +411,9 @@ def _is_refusal(exc) -> bool:
     reasons: DRF's ``NotAuthenticated``, ``AuthenticationFailed`` or
     ``PermissionDenied``, Django's ``PermissionDenied``, or another API error
     with one of those statuses."""
-    return isinstance(
-        exc,
-        (
-            NotAuthenticated,
-            AuthenticationFailed,
-            PermissionDenied,
-            DjangoPermissionDenied,
-        ),
-    ) or (isinstance(exc, APIException) and exc.status_code in (401, 403))
+    return isinstance(exc, _REFUSALS_WITH_REASONS) or (
+        isinstance(exc, APIException) and exc.status_code in (401, 403)
+    )
 
 
 def _refusal_reasons(exc, request) -> tuple[str, ...]:
@@ -418,8 +421,8 @@ def _refusal_reasons(exc, request) -> tuple[str, ...]:
     it has them (:func:`drf_error`'s, the post-save check's), else those an
     `IsAuthorized` check recorded on `request`
     (:func:`access.recorded_reasons`), computed now. The record is cleared
-    before each of `AccessControlledAPIView`'s permissions and after they all
-    pass, so it holds only the reasons of the check that refused."""
+    before `AccessControlledAPIView`'s checks and after each passes (see its
+    `check_permissions` for the one known limitation)."""
     reasons = getattr(exc, "reasons", None)
     if reasons is not None:
         return tuple(reasons)
@@ -710,31 +713,38 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
 
     def check_permissions(self, request):
         """
-        DRF's permission check, each permission of `get_permissions()` in
-        turn, except that the request's record of refusal reasons
-        (:func:`access.record_reasons`) is cleared before each and after they
-        all pass: a 403 or 401 carries the reasons of the permission that
-        refused it, and none that another permission overruled (e.g.
-        `IsAuthorized`'s in ``IsAuthorized | X`` that X allowed).
+        DRF's permission check (``super()``, so a mixin after this class in
+        the bases has its own check run), with the request's record of refusal
+        reasons (:func:`access.record_reasons`) cleared before it and after it
+        passes: a 403 or 401 carries the reasons an `IsAuthorized` of this
+        check recorded, and a refusal raised once the checks all passed (e.g.
+        by the view's own code) carries none.
+
+        Known limitation: the record is cleared once, not before each
+        permission. In ``[IsAuthorized | X, Y]``, where ``X`` overrules
+        `IsAuthorized`'s refusal and ``Y`` then refuses without recording
+        reasons of its own, the 403 carries `IsAuthorized`'s reasons: the
+        requester's own policy's messages, never another user's. Clearing
+        before each permission would need DRF's loop reimplemented, which cuts
+        off the ``super()`` chain of a mixin after this class, or proxies
+        around the permissions, which break ``isinstance(p, IsAuthorized)``.
         """
-        for permission in self.get_permissions():
-            access.record_reasons(request, ())
-            if not permission.has_permission(request, self):
-                self.permission_denied(
-                    request,
-                    message=getattr(permission, "message", None),
-                    code=getattr(permission, "code", None),
-                )
+        access.record_reasons(request, ())
+        super().check_permissions(request)
         access.record_reasons(request, ())
 
     def check_object_permissions(self, request, obj):
         """
-        DRF's object permission check, except that a denial of an object the user
-        cannot read (see `is_readable`) is a 404, for every method and every user:
-        a 403 (or, for the anonymous user, a 401 `NotAuthenticated`) would reveal
-        that the object exists. A readable object's denial stays 403 / 401. As
-        `check_permissions` does, it clears the record of refusal reasons before
-        each permission and after they all pass.
+        DRF's object permission check (``super()``, so a mixin after this
+        class in the bases has its own check run), except that a denial of an
+        object the user cannot read (see `is_readable`) is a 404, for every
+        method and every user: a 403 (or, for the anonymous user, a 401
+        `NotAuthenticated`) would reveal that the object exists. A readable
+        object's denial stays 403 / 401. As `check_permissions` does, it
+        clears the record of refusal reasons before the check and after it
+        passes, with the same known limitation: in ``[IsAuthorized | X, Y]``,
+        a refusal by ``Y`` without reasons of its own, after ``X`` overruled
+        `IsAuthorized`, carries `IsAuthorized`'s reasons.
 
         First, an object stored in a context reserved once normalised (a write
         that bypassed the API stored it; the queryset excludes the plain forms)
@@ -743,14 +753,8 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         if access.stored_in_reserved_context(obj):
             raise Http404
         try:
-            for permission in self.get_permissions():
-                access.record_reasons(request, ())
-                if not permission.has_object_permission(request, self, obj):
-                    self.permission_denied(
-                        request,
-                        message=getattr(permission, "message", None),
-                        code=getattr(permission, "code", None),
-                    )
+            access.record_reasons(request, ())
+            super().check_object_permissions(request, obj)
             access.record_reasons(request, ())
         except (PermissionDenied, NotAuthenticated):
             if not self.is_readable(request, obj):
