@@ -34,12 +34,19 @@ class AccessError(Exception):
     code: str = "permission_denied"
     default_message: str = "You do not have permission to perform this action."
 
-    def __init__(self, message: str | None = None):
+    def __init__(self, message: str | None = None, *, reasons: Sequence[str] = ()):
         self.message = message if message is not None else self.default_message
+        #: Why it was refused: see `AccessDenied`. Empty for any other error.
+        self.reasons: tuple[str, ...] = tuple(reasons)
         super().__init__(self.message)
 
 
 class AccessDenied(AccessError):
+    """A refusal (403, or 401 for the anonymous user). One made on a policy
+    decision carries its `reasons` (:func:`refusal_reasons`): the messages of
+    the requester's conditions that did not allow it, empty when there are
+    none."""
+
     code = "permission_denied"
     default_message = "You do not have permission to perform this action."
 
@@ -532,6 +539,61 @@ def cel_resource(request, resource):
     return resource
 
 
+def refusal_reasons(
+    request, permission: Permission, contexts: Iterable, resource
+) -> tuple[str, ...]:
+    """
+    Why `permission` is refused in `contexts` on `resource`: the message of
+    each condition the requester's policy (:func:`policy_for`) evaluates
+    there (:meth:`RootPolicy.explain`, context by context, each read as
+    :func:`context_name` reads it) that did not allow, in that order, each
+    message once. Conditions without a message add nothing. `resource` is
+    what the refused check read (:func:`cel_resource` for an object's).
+
+    It evaluates every condition again, so it is called only when refusing:
+    an allowed request never explains.
+    """
+    return _reasons(request, permission, ((c, resource) for c in contexts))
+
+
+def _reasons(request, permission, decided: Iterable[tuple]) -> tuple[str, ...]:
+    """:func:`refusal_reasons` of each (context, resource) of `decided`. Like
+    the checks, each ``str`` name is explained once, and of the names of no
+    context (`_Unnamed`, decided alike) only the first."""
+    effective_policy = policy_for(request)
+    reasons = {}  # Insertion-ordered: each message once, where first seen.
+    unnamed_read = False
+    read = set()
+    for context, resource in decided:
+        name = context_name(context)
+        if type(name) is _Unnamed:
+            if unnamed_read:
+                continue
+            unnamed_read = True
+        elif name in read:
+            continue
+        else:
+            read.add(name)
+        explanation = effective_policy.explain(permission, name, resource)
+        for result in explanation.conditions:
+            if (
+                result.decision is not policy.Decision.ALLOWED
+                and result.message is not None
+            ):
+                reasons.setdefault(result.message, None)
+    return tuple(reasons)
+
+
+def _object_refusal(request, permission: Permission, obj, contexts) -> AccessDenied:
+    """The `AccessDenied` of `permission` refused on `obj` in `contexts` (as
+    :func:`may_act_on` reads them), with its reasons."""
+    return AccessDenied(
+        reasons=refusal_reasons(
+            request, permission, usable_contexts(contexts), cel_resource(request, obj)
+        )
+    )
+
+
 def cel_mapping(request, obj) -> Mapping:
     """The fields a condition reads for `obj` (:func:`cel_resource`), as a
     mapping: ``{}`` for an object that gives none."""
@@ -921,7 +983,7 @@ def check_object_access(
     if may_act_on(request, permission, obj, contexts):
         return
     if may_read(request, permission.resource_type, obj, contexts):
-        raise AccessDenied()
+        raise _object_refusal(request, permission, obj, contexts)
     raise ObjectNotFound()
 
 
@@ -1015,7 +1077,9 @@ def authorize_request(
         if not _may_request_in(
             request, permission, names, resource, allow_undetermined=list_request
         ):
-            raise AccessDenied()
+            raise AccessDenied(
+                reasons=refusal_reasons(request, permission, names, resource)
+            )
         return
     # By type: isinstance would read a lazy object's __class__, evaluating it.
     if any(
@@ -1034,6 +1098,7 @@ def authorize_request(
 
     unnamed_read = False
     read = set()
+    decided = []
     for name in names:
         if type(name) is _Unnamed:
             if unnamed_read:
@@ -1053,7 +1118,10 @@ def authorize_request(
             allow_undetermined=list_request,
         ):
             return
-    raise AccessDenied()
+        decided.append((name, name_resource))
+    raise AccessDenied(
+        reasons=_reasons(request, permission, ((n, r()) for n, r in decided))
+    )
 
 
 def check_column_not_reserved(content) -> None:
@@ -1103,7 +1171,9 @@ def _check_each_value(request, permission, column, resource) -> dict:
             value_resource,
             allow_undetermined=False,
         ):
-            raise AccessDenied()
+            raise AccessDenied(
+                reasons=refusal_reasons(request, permission, [name], value_resource())
+            )
     return resources
 
 
@@ -1263,11 +1333,15 @@ def recheck_saved(
     ``rbac_context``, whatever `contexts` says).
     """
     if not may_act_on(request, permission, obj, contexts):
-        raise AccessDenied()
+        raise _object_refusal(request, permission, obj, contexts)
     if new_rbac_context is not None and not may_act_in(
         request, permission, new_rbac_context, obj
     ):
-        raise AccessDenied()
+        raise AccessDenied(
+            reasons=refusal_reasons(
+                request, permission, [new_rbac_context], cel_resource(request, obj)
+            )
+        )
 
 
 _CANDIDATE_CHUNK_SIZE = 2000

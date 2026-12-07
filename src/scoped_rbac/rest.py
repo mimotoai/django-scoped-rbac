@@ -61,6 +61,7 @@ from .permissions import (
     custom_contexts_for,
     drf_error,
     policy_for,
+    view_permission,
 )
 from .policy import ANY
 from .serializers import (
@@ -1108,23 +1109,49 @@ class AccessControlledModelViewSet(AccessControlledAPIView, ModelViewSet):
         then also allow the request in that context, whatever `contexts_for`
         reports (e.g. `rbac_contexts` or an override), because `RbacFilter` lists
         objects by `rbac_context`.
+
+        The DRF exception of a refusal carries its ``reasons``
+        (:meth:`_deny_saved`).
         """
         for permission in self.get_post_save_permissions():
-            allowed = permission.has_object_permission(request, self, obj)
-            if allowed and new_rbac_context is not None:
+            if not permission.has_object_permission(request, self, obj):
+                self._deny_saved(request, permission, obj, None)
+            elif new_rbac_context is not None:
                 has_context_permission = getattr(
                     permission, "has_context_permission", None
                 )
-                if has_context_permission is not None:
-                    allowed = has_context_permission(
-                        request, self, obj, new_rbac_context
-                    )
-            if not allowed:
-                self.permission_denied(
-                    request,
-                    message=getattr(permission, "message", None),
-                    code=getattr(permission, "code", None),
-                )
+                if has_context_permission is not None and not has_context_permission(
+                    request, self, obj, new_rbac_context
+                ):
+                    self._deny_saved(request, permission, obj, new_rbac_context)
+
+    def _deny_saved(self, request, permission, obj, new_rbac_context):
+        """Deny (`permission_denied`) the saved `obj`, refused by `permission`
+        in `new_rbac_context`, or (``None``) in its ``contexts_for(obj)``. The
+        refusal's ``reasons`` are on the exception: an `IsAuthorized`'s
+        (:func:`access.refusal_reasons`), else none."""
+        reasons = ()
+        if isinstance(permission, IsAuthorized):
+            contexts = (
+                access.usable_contexts(permission.contexts_for(obj))
+                if new_rbac_context is None
+                else [new_rbac_context]
+            )
+            reasons = access.refusal_reasons(
+                request,
+                view_permission(request, self),
+                contexts,
+                access.cel_resource(request, obj),
+            )
+        try:
+            self.permission_denied(
+                request,
+                message=getattr(permission, "message", None),
+                code=getattr(permission, "code", None),
+            )
+        except APIException as exc:
+            exc.reasons = reasons
+            raise
 
     def _persisted_instance(self, instance, db):
         """
