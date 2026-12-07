@@ -58,7 +58,8 @@ def drf_error(exc, request=None):
     """The DRF exception equivalent to the access core's `exc`, same code: as
     the ninja front end answers it. An ``AccessDenied`` of an unauthenticated
     `request` (a DRF ``Request``) is ``NotAuthenticated``, as DRF's
-    ``permission_denied`` decides it."""
+    ``permission_denied`` decides it; either carries its ``reasons``, which the
+    exception handler answers (:func:`scoped_rbac.rest.exception_handler`)."""
     if isinstance(exc, (access.ReservedContext, access.PrimaryKeyChanged)):
         return AccessValidationError(exc.message, exc, code=exc.code)
     if isinstance(exc, access.InvalidContext):
@@ -76,8 +77,11 @@ def drf_error(exc, request=None):
             and request.authenticators
             and not request.successful_authenticator
         ):
-            return NotAuthenticated()
-        return PermissionDenied(exc.message, code=exc.code)
+            error = NotAuthenticated()
+        else:
+            error = PermissionDenied(exc.message, code=exc.code)
+        error.reasons = exc.reasons
+        return error
     return AccessAPIError(exc)
 
 
@@ -135,6 +139,11 @@ def _deny_unconfigured(request, view) -> bool:
 class IsAuthorized(permissions.BasePermission):
     """
     Custom permission handling using the `rbac` model.
+
+    Its checks answer ``True`` or ``False``, as DRF's composition (``|``,
+    ``&``, ``~``) needs. Each first clears the request's record of reasons
+    (:func:`access.record_reasons`); a refusal records its own, which DRF's
+    401 or 403 then carries (:func:`scoped_rbac.rest.exception_handler`).
     """
 
     def contexts_for(self, obj):
@@ -164,8 +173,10 @@ class IsAuthorized(permissions.BasePermission):
 
     def has_object_permission(self, request, view, obj):
         """
-        Requires that the object is `AccessControlled`.
+        Requires that the object is `AccessControlled`. A refusal records the
+        reasons each of its contexts recorded (`has_context_permission`).
         """
+        access.record_reasons(request, ())
         if not hasattr(view, "resource_type_iri_for"):
             return _deny_unconfigured(request, view)
         contexts = access.usable_contexts(self.contexts_for(obj))
@@ -173,19 +184,33 @@ class IsAuthorized(permissions.BasePermission):
             # An object with no contexts is granted by no role; only superusers
             # may act on it (access.may_act_on: a None user is anonymous).
             return access.may_act_on(request, view_permission(request, view), obj, [])
-        return any(
-            self.has_context_permission(request, view, obj, context)
-            for context in contexts
-        )
+        reasons = {}  # Insertion-ordered: each message once, where first seen.
+        for context in contexts:
+            if self.has_context_permission(request, view, obj, context):
+                return True
+            reasons.update(dict.fromkeys(access.recorded_reasons(request)))
+        access.record_reasons(request, tuple(reasons))
+        return False
 
     def has_context_permission(self, request, view, obj, context):
         """
         True if the request's action on `obj`'s resource type is allowed in
-        `context`, with `obj` as the resource for any condition.
+        `context`, with `obj` as the resource for any condition. A refusal
+        records its reasons (:func:`access.refusal_reasons`).
         """
+        access.record_reasons(request, ())
         if not hasattr(view, "resource_type_iri_for"):
             return _deny_unconfigured(request, view)
-        return access.may_act_in(request, view_permission(request, view), context, obj)
+        permission = view_permission(request, view)
+        if access.may_act_in(request, permission, context, obj):
+            return True
+        access.record_reasons(
+            request,
+            access.refusal_reasons(
+                request, permission, [context], access.cel_resource(request, obj)
+            ),
+        )
+        return False
 
     def has_permission(self, request, view):
         """
@@ -194,7 +219,9 @@ class IsAuthorized(permissions.BasePermission):
         scrudful (0.10) builds an OPTIONS's ``Allow`` by calling this for each
         method, on a copy of the request with that method: a PUT or POST is
         then checked without its (absent) body (:func:`access.checks_allow`).
+        A refusal records its reasons (`AccessDenied.reasons`).
         """
+        access.record_reasons(request, ())
         if not hasattr(view, "resource_type_iri_for"):
             return _deny_unconfigured(request, view)
         if request.method == "OPTIONS":
@@ -246,7 +273,8 @@ class IsAuthorized(permissions.BasePermission):
                 ),
                 written=written,
             )
-        except access.AccessDenied:
+        except access.AccessDenied as exc:
+            access.record_reasons(request, exc.reasons)
             return False
         except access.AccessError as exc:
             # E.g. a body naming a reserved context (400): a DRF exception, so

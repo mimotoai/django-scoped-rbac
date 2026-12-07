@@ -3,7 +3,7 @@ RFC 9457 problem details shared by the DRF and django-ninja front ends, so both
 answer errors with identical bodies. It imports neither framework.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from scrudful._adapter import reason_phrase
@@ -24,7 +24,9 @@ __all__ = [
     "problem_entity",
     "problem",
     "error_problem",
+    "reasons_member",
     "from_access_error",
+    "access_error_reasons",
     "validation_problem",
     "drf_error_code",
     "pydantic_error_code",
@@ -92,7 +94,11 @@ def problem(
 
 
 def error_problem(
-    status: int, *, code: str | None = None, detail: str | None = None
+    status: int,
+    *,
+    code: str | None = None,
+    detail: str | None = None,
+    reasons: Sequence[str] = (),
 ) -> dict:
     """
     The problem details of a framework error (DRF's exceptions, ninja's errors),
@@ -103,9 +109,13 @@ def error_problem(
     - 404 ``not_found`` and 403 (`code`, else ``permission_denied``): `detail`,
       the exception's message (e.g. ``"Not found."``, ``"Invalid page."``);
     - any other status: `code` (else ``"error"``) and `detail`.
+
+    A 401 or 403 with `reasons` (the refusal's,
+    :attr:`~scoped_rbac.access.AccessError.reasons`) has them as its
+    ``reasons`` member, a list; no other problem has one.
     """
     if status == 401:
-        return problem(401, code="not_authenticated")
+        return problem(401, code="not_authenticated", **reasons_member(reasons))
     if status == 405:
         return problem(405, code="method_not_allowed")
     if code == "parse_error":
@@ -113,8 +123,20 @@ def error_problem(
     if status == 404:
         return problem(404, code="not_found", detail=detail)
     if status == 403:
-        return problem(403, code=code or "permission_denied", detail=detail)
+        return problem(
+            403,
+            code=code or "permission_denied",
+            detail=detail,
+            **reasons_member(reasons),
+        )
     return problem(status, code=code or "error", detail=detail)
+
+
+def reasons_member(reasons: Sequence[str]) -> dict:
+    """``{"reasons": [...]}`` for a refusal with `reasons`, else ``{}``: the
+    member a 401 or 403 body (a problem, or a front end's own body with
+    uniform errors off) has only when there are reasons."""
+    return {"reasons": list(reasons)} if reasons else {}
 
 
 #: The answer to a body over ``DATA_UPLOAD_MAX_MEMORY_SIZE`` (Django's
@@ -147,7 +169,9 @@ def from_access_error(exc: access.AccessError) -> tuple[int, dict]:
     """The status and problem details of an :class:`~scoped_rbac.access.AccessError`:
     for :class:`~scoped_rbac.access.InvalidContext`, a validation problem naming
     its field (by class: an error of your own with a ``field`` answers as its
-    class does)."""
+    class does). An :class:`~scoped_rbac.access.AccessDenied` with
+    :attr:`~scoped_rbac.access.AccessError.reasons` has them as its
+    ``reasons`` member (:func:`reasons_member`)."""
     if isinstance(exc, access.InvalidContext):
         return 400, validation_problem({exc.field: [(exc.code, exc.message)]})
     status = 403
@@ -155,7 +179,18 @@ def from_access_error(exc: access.AccessError) -> tuple[int, dict]:
         if cls in _ACCESS_ERROR_STATUSES:
             status = _ACCESS_ERROR_STATUSES[cls]
             break
-    return status, problem(status, code=exc.code, detail=exc.message)
+    return status, problem(
+        status, code=exc.code, detail=exc.message, **access_error_reasons(exc)
+    )
+
+
+def access_error_reasons(exc: access.AccessError) -> dict:
+    """The ``reasons`` member of `exc`'s answer (:func:`reasons_member`): an
+    ``AccessDenied``'s reasons; no other error has one (an
+    ``ObjectNotFound`` never says why)."""
+    if isinstance(exc, access.AccessDenied):
+        return reasons_member(exc.reasons)
+    return {}
 
 
 def validation_problem(errors: Mapping[str, list[tuple[str, str | None]]]) -> dict:

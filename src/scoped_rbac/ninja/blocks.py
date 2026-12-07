@@ -1046,7 +1046,8 @@ def install_error_handlers(api: NinjaAPI) -> None:
     - ``access.AccessError``: :func:`problems.from_access_error` (403, 404 or
       400), except an ``AccessDenied`` of the anonymous user, which is 401
       ``not_authenticated``, as DRF answers it (``NotAuthenticated``); an object
-      it may not read is a 404, as for anyone;
+      it may not read is a 404, as for anyone. The 403 and the 401 carry the
+      refusal's ``reasons`` when it has any (``AccessDenied.reasons``);
     - ``ninja.errors.ValidationError``: 400 :func:`problems.validation_problem`,
       ``errors`` keyed by dotted field path (without the ``body`` / payload name or
       ``query`` / ``path`` prefix) with the canonical codes and wording, not
@@ -1079,7 +1080,8 @@ def install_error_handlers(api: NinjaAPI) -> None:
     patterns).
 
     With uniform errors off it registers only the ``AccessError`` handler, which
-    answers ninja's native ``{"detail": message}`` with the same statuses.
+    answers ninja's native ``{"detail": message}`` with the same statuses (and
+    a refusal's ``reasons``, as above).
 
     Either way, `api`'s JSON is then sent as DRF sends it (when `api` uses
     ninja's ``JSONRenderer`` without ``json_dumps_params`` of its own): as
@@ -1134,7 +1136,8 @@ def install_error_handlers(api: NinjaAPI) -> None:
 
     def access_error(request, exc):
         if _denies_anonymous(request, exc):
-            return respond(request, 401, problems.error_problem(401))
+            body = problems.error_problem(401, reasons=exc.reasons)
+            return respond(request, 401, body)
         return respond(request, *problems.from_access_error(exc))
 
     def validation_error(request, exc):
@@ -1331,14 +1334,17 @@ def _with_challenge(handler):
 
 def _native_access_error(api):
     def access_error(request, exc):
+        reasons = problems.access_error_reasons(exc)
         if _denies_anonymous(request, exc):
             response = api.create_response(
-                request, {"detail": "Unauthorized"}, status=401
+                request, {"detail": "Unauthorized", **reasons}, status=401
             )
             _add_challenge(request, response)
             return response
         status, _ = problems.from_access_error(exc)
-        return api.create_response(request, {"detail": exc.message}, status=status)
+        return api.create_response(
+            request, {"detail": exc.message, **reasons}, status=status
+        )
 
     return access_error
 

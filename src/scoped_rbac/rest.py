@@ -333,26 +333,32 @@ def exception_handler(exc, context):
     response = scrudful_exception_handler(exc, context)
     if response is None:
         return response
+    request = context.get("request")
     if not problems.uniform_errors("drf"):
         if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
             # The status stays the decided one (DRF would answer 403 without an
             # authenticator's WWW-Authenticate); the body is DRF's.
             response.status_code = 401
+        if response.status_code in (401, 403) and isinstance(response.data, dict):
+            response.data = {
+                **response.data,
+                **problems.reasons_member(_refusal_reasons(exc, request)),
+            }
         return response
-    status_code, body = _problem_for(exc, response)
+    status_code, body = _problem_for(exc, response, request)
     response.status_code = status_code
     response.data = body
     response.content_type = problems.PROBLEM_JSON
     if "Link" not in response:
         response["Link"] = PROBLEM_LINKS
-    request = context.get("request")
     if isinstance(request, Request):
         _render_as_json(request, context.get("view"))
     return response
 
 
-def _problem_for(exc, response):
-    """The status and problem details answering `exc`."""
+def _problem_for(exc, response, request=None):
+    """The status and problem details answering `exc`: a 401 or 403 with the
+    refusal's reasons (:func:`_refusal_reasons`)."""
     if isinstance(exc, AccessValidationError):
         # As the ninja front end answers it: its own code and message.
         return problems.from_access_error(exc.access_error)
@@ -369,7 +375,8 @@ def _problem_for(exc, response):
         return 400, problems.validation_problem(_validation_errors(detail))
     # The wording of these is shared with the ninja front end.
     if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
-        return 401, problems.error_problem(401)
+        reasons = _refusal_reasons(exc, request)
+        return 401, problems.error_problem(401, reasons=reasons)
     if isinstance(exc, MethodNotAllowed):
         return 405, problems.error_problem(405)
     if isinstance(exc, ParseError):
@@ -378,11 +385,27 @@ def _problem_for(exc, response):
         return 404, problems.error_problem(404, detail=_detail(response))
     if isinstance(exc, (PermissionDenied, DjangoPermissionDenied)):
         code = _code(exc, "permission_denied")
-        return 403, problems.error_problem(403, code=code, detail=_detail(response))
+        return 403, problems.error_problem(
+            403,
+            code=code,
+            detail=_detail(response),
+            reasons=_refusal_reasons(exc, request),
+        )
     status_code = response.status_code
     return status_code, problems.problem(
         status_code, code=_code(exc, "error"), detail=_detail(response)
     )
+
+
+def _refusal_reasons(exc, request) -> tuple[str, ...]:
+    """The reasons of the refusal `exc` (a 401 or 403): its ``reasons`` when
+    it has them (:func:`drf_error`'s, the post-save check's), else those an
+    `IsAuthorized` check recorded on `request`
+    (:func:`access.recorded_reasons`)."""
+    reasons = getattr(exc, "reasons", None)
+    if reasons is not None:
+        return tuple(reasons)
+    return access.recorded_reasons(request)
 
 
 def _detail(response):

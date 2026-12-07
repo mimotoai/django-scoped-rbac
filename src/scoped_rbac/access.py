@@ -584,6 +584,31 @@ def _reasons(request, permission, decided: Iterable[tuple]) -> tuple[str, ...]:
     return tuple(reasons)
 
 
+#: The `HttpRequest` attribute holding the reasons of its last refusal.
+_RECORDED_REASONS = "_scoped_rbac_refusal_reasons"
+
+
+def _http_request(request):
+    """`request`'s ``HttpRequest``: the one a DRF ``Request`` wraps, else
+    `request` itself."""
+    return getattr(request, "_request", request)
+
+
+def record_reasons(request, reasons: Sequence[str]) -> None:
+    """Record `reasons` as those of `request`'s last refusal (``()``: clear
+    them), for a check that answers with a ``bool`` rather than raising
+    `AccessDenied` (DRF's permission classes). It is held on the
+    ``HttpRequest``, so a DRF ``Request`` and its ``HttpRequest`` read the same
+    record (:func:`recorded_reasons`)."""
+    setattr(_http_request(request), _RECORDED_REASONS, tuple(reasons))
+
+
+def recorded_reasons(request) -> tuple[str, ...]:
+    """The reasons :func:`record_reasons` last recorded for `request`, else
+    ``()``."""
+    return getattr(_http_request(request), _RECORDED_REASONS, ())
+
+
 def _object_refusal(request, permission: Permission, obj, contexts) -> AccessDenied:
     """The `AccessDenied` of `permission` refused on `obj` in `contexts` (as
     :func:`may_act_on` reads them), with its reasons."""
