@@ -307,13 +307,7 @@ Conditions:
   ``false``. An evaluation error (such as a missing variable, which includes any
   variable when there is no resource) or a non-boolean result is ``UNDETERMINED``.
   The resource's top-level members are the expression's variables. For a
-  request (``scoped_rbac.access.policy_for``), so are the fields of the
-  ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook (a callable
-  ``(request, *, permission, context, resource) -> Mapping`` or its dotted path;
-  by default ``scoped_rbac.access.default_request_fields``, which gives
-  ``requester``: ``{"iri": ...}``, the ``USER_IRI`` setting's IRI, or ``null``
-  for an anonymous request). They win over the resource's members of the same
-  name, and are there even without a resource.
+  request (``scoped_rbac.access.policy_for``), so are the request's fields, below.
 - An operator function is called with the resource and its configuration. A result
   of ``None`` is ``UNDETERMINED``; otherwise a truthy result is ``ALLOWED`` and a
   falsy one ``DENIED``. An operator can return ``None`` when it cannot tell, e.g.
@@ -339,6 +333,64 @@ with its own decision and message:
 
 Merging policies (``sum_with``) is a logical OR and never changes the policies
 merged.
+
+
+Conditions that read the requester
+----------------------------------
+
+A condition may read who is asking. Evaluated for a request
+(``scoped_rbac.access.policy_for(request)``, which every check of both front ends
+uses), a condition's variables include the **request fields**, besides the
+resource's members. By default there is one, ``requester``: ``{"iri": ...}``, the
+``USER_IRI`` setting's IRI of the user, or ``null`` for an anonymous request.
+
+.. code-block:: python
+
+   {"http.PUT": "owner == requester.iri"}   # a grant condition
+
+The fields come from ``SCOPED_RBAC["REQUEST_FIELDS"]``, a callable or its dotted
+path, called as ``hook(request, *, permission, context, resource) -> Mapping``. To
+add fields, call the default and extend what it returns:
+
+.. code-block:: python
+
+   from scoped_rbac.access import default_request_fields
+
+   def request_fields(request, *, permission, context, resource):
+       fields = default_request_fields(
+           request, permission=permission, context=context, resource=resource
+       )
+       fields["tenant"] = {"id": request.tenant.pk}
+       return fields
+
+   SCOPED_RBAC = {"REQUEST_FIELDS": "myapp.access.request_fields"}
+
+- The hook's fields **win** over the resource's members of the same name and over
+  any field of the request body, and are there even without a resource. A field
+  named ``requester`` in a resource or a body is therefore shadowed. A hook that
+  does not return ``requester`` (one that drops the default's fields) leaves
+  ``requester`` readable from the resource or the body, so an application's hook
+  should call the default and extend its result.
+- ``context`` is the context checked, or a non-string sentinel when the check
+  names none or any: list and create checks pass ``SOME_CONTEXT``. A hook must not
+  assume a ``str``.
+- The hook is called lazily, at most once per resource and context evaluated, so
+  a policy with no condition never calls it.
+- A hook that raises, or returns something that is not a mapping, is logged at
+  ``ERROR`` on the ``scoped_rbac.access`` logger. Its conditions are then
+  ``UNDETERMINED``, so the request is refused (failing closed).
+
+When a request is refused, the ``message`` of each condition that did not allow
+it is the refusal's **reasons**: ``AccessDenied(message=None, *, reasons=())`` has
+``.reasons``, and ``scoped_rbac.access.refusal_reasons(request, permission,
+contexts, resource)`` computes them. The 401 and 403 problems of both front ends
+carry a ``reasons`` member, a list of strings, only when it is not empty. With
+``UNIFORM_ERRORS`` off, it is added where the framework's body is a mapping. A 404
+(``ObjectNotFound``) never carries reasons, as they would show that the object
+exists. On DRF, ``IsAuthorized`` still returns ``False``, so ``|`` composition of
+permission classes works; it records the reasons on the request
+(``access.record_reasons`` and ``access.recorded_reasons``), and the problem
+reads them.
 
 
 Conditional grants in lists and on the front ends
@@ -649,6 +701,11 @@ condition keeps both on the server but reads back as one base condition.
 
 Policies are immutable, so copies of them are the policies themselves; they can be
 pickled.
+
+A condition may read ``requester``, which the wire format does not carry: a client
+evaluating conditions itself supplies ``requester`` (and any other request field
+the server's hook gives) from its own IRI, as ``{"iri": <the user's IRI>}``, or
+``null`` when anonymous. The format of ``/policy`` is unchanged.
 
 ``/policy`` is available to every user, and shows them their policy in full,
 including the configuration of every operator condition in it: do not put secrets

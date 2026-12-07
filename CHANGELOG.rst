@@ -4,6 +4,45 @@ scoped_rbac Change Log
 
 .. current developments
 
+v0.13.0
+====================
+
+Grant conditions read the requester, and refusals carry their conditions'
+``reasons`` (#73). ``scoped_rbac.cel``'s public API and the ``/policy`` wire format
+are unchanged.
+
+**Added:**
+
+* ``SCOPED_RBAC["REQUEST_FIELDS"]``: a hook (a callable, or its dotted path)
+  ``(request, *, permission, context, resource) -> Mapping`` whose fields are
+  variables of grant conditions, with the resource's members. The default,
+  ``scoped_rbac.access.default_request_fields``, gives ``requester``:
+  ``{"iri": ...}``, or ``None`` when anonymous. An application's hook calls it and
+  extends its result. It is called lazily, at most once per resource and context
+  evaluated; one that raises or returns a non-mapping is logged at ERROR on
+  ``scoped_rbac.access`` and its conditions are ``UNDETERMINED``.
+* ``scoped_rbac.access.policy_for(request)`` returns a ``RequestPolicy`` bound to
+  the request, so every evaluation sees the fields.
+* ``AccessDenied(message=None, *, reasons=())`` with ``.reasons``, and
+  ``access.refusal_reasons``. The 401 and 403 problems of both front ends carry a
+  ``reasons`` member (a list of strings) when it is not empty (with
+  ``UNIFORM_ERRORS`` off, where the framework's body is a mapping). A 404 never
+  does. DRF's ``IsAuthorized`` still returns ``False``, so ``|`` composition
+  works, and records the reasons on the request (``access.record_reasons``,
+  ``access.recorded_reasons``).
+
+**Changed:**
+
+* **Breaking:** the request fields **win** over the resource's members and over any
+  body field in conditions: a field named ``requester``, or any field an
+  application's hook supplies, is now shadowed. Rename such a field, or read it
+  another way. A hook that does not return ``requester`` leaves it readable from
+  the resource or the body: call ``default_request_fields`` and extend its result.
+
+**Docs:**
+
+* Policies, "Conditions that read the requester", and the ``/policy`` note.
+
 v0.12.1
 ====================
 
