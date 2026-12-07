@@ -330,22 +330,23 @@ def exception_handler(exc, context):
             header = get_header(request) if get_header and request else None
             if header:
                 exc.auth_header = header
+    request = context.get("request")
+    # A refusal's reasons, computed (they may query: a REQUEST_FIELDS hook, a
+    # model's to_cel) before DRF's handler marks the request's transaction for
+    # rollback (ATOMIC_REQUESTS), after which no query can run.
+    reasons = _refusal_reasons(exc, request) if _is_refusal(exc) else ()
     response = scrudful_exception_handler(exc, context)
     if response is None:
         return response
-    request = context.get("request")
     if not problems.uniform_errors("drf"):
         if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
             # The status stays the decided one (DRF would answer 403 without an
             # authenticator's WWW-Authenticate); the body is DRF's.
             response.status_code = 401
         if response.status_code in (401, 403) and isinstance(response.data, dict):
-            response.data = {
-                **response.data,
-                **problems.reasons_member(_refusal_reasons(exc, request)),
-            }
+            response.data = {**response.data, **problems.reasons_member(reasons)}
         return response
-    status_code, body = _problem_for(exc, response, request)
+    status_code, body = _problem_for(exc, response, reasons)
     response.status_code = status_code
     response.data = body
     response.content_type = problems.PROBLEM_JSON
@@ -356,9 +357,9 @@ def exception_handler(exc, context):
     return response
 
 
-def _problem_for(exc, response, request=None):
+def _problem_for(exc, response, reasons=()):
     """The status and problem details answering `exc`: a 401 or 403 with the
-    refusal's reasons (:func:`_refusal_reasons`)."""
+    refusal's `reasons` (:func:`_refusal_reasons`)."""
     if isinstance(exc, AccessValidationError):
         # As the ninja front end answers it: its own code and message.
         return problems.from_access_error(exc.access_error)
@@ -375,7 +376,6 @@ def _problem_for(exc, response, request=None):
         return 400, problems.validation_problem(_validation_errors(detail))
     # The wording of these is shared with the ninja front end.
     if isinstance(exc, (NotAuthenticated, AuthenticationFailed)):
-        reasons = _refusal_reasons(exc, request)
         return 401, problems.error_problem(401, reasons=reasons)
     if isinstance(exc, MethodNotAllowed):
         return 405, problems.error_problem(405)
@@ -389,12 +389,28 @@ def _problem_for(exc, response, request=None):
             403,
             code=code,
             detail=_detail(response),
-            reasons=_refusal_reasons(exc, request),
+            reasons=reasons,
         )
     status_code = response.status_code
     return status_code, problems.problem(
         status_code, code=_code(exc, "error"), detail=_detail(response)
     )
+
+
+def _is_refusal(exc) -> bool:
+    """Whether `exc` is answered as a refusal, 401 or 403, which may carry
+    reasons: DRF's ``NotAuthenticated``, ``AuthenticationFailed`` or
+    ``PermissionDenied``, Django's ``PermissionDenied``, or another API error
+    with one of those statuses."""
+    return isinstance(
+        exc,
+        (
+            NotAuthenticated,
+            AuthenticationFailed,
+            PermissionDenied,
+            DjangoPermissionDenied,
+        ),
+    ) or (isinstance(exc, APIException) and exc.status_code in (401, 403))
 
 
 def _refusal_reasons(exc, request) -> tuple[str, ...]:

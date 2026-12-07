@@ -5,11 +5,14 @@ A hidden object's 404 carries none, and a refusal without messages answers as
 before.
 """
 
+import logging
 import sys
 import types
 
 import pytest
-from django.test import override_settings
+from django.contrib.auth import get_user_model
+from django.db import connection
+from django.test import Client, override_settings
 from django.urls import include, path
 from ninja import NinjaAPI
 from rest_framework.exceptions import PermissionDenied
@@ -343,3 +346,52 @@ def test_a_conditional_list_explains_none(front_end, user, other, explains):
     assert got.status == 200, got
     assert len(got.body["content"]) == 1
     assert explains == []
+
+
+# The reasons of a refusal are computed before DRF marks the request's
+# transaction for rollback (ATOMIC_REQUESTS): computing them may query.
+
+
+@pytest.fixture
+def atomic_requests(monkeypatch):
+    """The default database with ``ATOMIC_REQUESTS``, for this test only."""
+    monkeypatch.setitem(connection.settings_dict, "ATOMIC_REQUESTS", True)
+
+
+def querying_hook(request, *, permission, context, resource):
+    """An application's hook reading the database (e.g. memberships)."""
+    get_user_model().objects.filter(pk=request.user.pk).exists()
+    return access.default_request_fields(
+        request, permission=permission, context=context, resource=resource
+    )
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_querying_to_cel_refusal_carries_reasons_under_atomic_requests(
+    front_end, user, other, atomic_requests, monkeypatch
+):
+    def to_cel(self):
+        # E.g. a field read through a relation.
+        ExampleAccessControlledModel.objects.filter(pk=self.pk).exists()
+        return {"name": self.name}
+
+    monkeypatch.setattr(ExampleAccessControlledModel, "to_cel", to_cel, raising=False)
+    grant_named_put(user)
+    client = Client(raise_request_exception=False)
+    got = put(front_end, user, other, user_link(user), client=client)
+    assert got.status == 403, got
+    assert got.body["reasons"] == [MESSAGE]
+
+
+@pytest.mark.parametrize("whose", BODY_NAMES)
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_querying_hook_refusal_logs_no_error_under_atomic_requests(
+    front_end, whose, user, other, settings, atomic_requests, caplog
+):
+    settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "REQUEST_FIELDS": querying_hook}
+    grant_named_put(user)
+    caplog.set_level(logging.ERROR)
+    got = put(front_end, user, other, body_name(user, whose))
+    assert got.status == 403, got
+    assert got.body["reasons"] == [MESSAGE]
+    assert [r for r in caplog.records if r.levelno >= logging.ERROR] == []
