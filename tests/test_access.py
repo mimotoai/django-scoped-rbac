@@ -694,11 +694,12 @@ def test_role_assignment_iris_are_computed_once_per_request(user, monkeypatch):
     for _ in range(5):
         assign(other, role, "A")
     grant(user, {"http.GET": {f"{RA}/list": {"condition": "user != ''"}}}, "A")
-    calls = {"user": 0, "role": 0}
+    calls = {"role": 0}
+    user_calls = []
     user_iri, role_iri = iris.user_iri, iris.role_iri
 
     def counting_user_iri(request, value):
-        calls["user"] += 1
+        user_calls.append(value.pk)
         return user_iri(request, value)
 
     def counting_role_iri(request, pk):
@@ -717,7 +718,9 @@ def test_role_assignment_iris_are_computed_once_per_request(user, monkeypatch):
     )
 
     assert rows.count() == 5
-    assert calls == {"user": 1, "role": 1}
+    # The requester's IRI is now computed too, for the `requester` field.
+    assert sorted(user_calls) == sorted([user.pk, other.pk])
+    assert calls["role"] == 1
 
 
 def _is_own_assignment(resource, configuration):

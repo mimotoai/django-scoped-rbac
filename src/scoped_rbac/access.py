@@ -15,14 +15,15 @@ from django.db import models, transaction
 from django.db.models import Q, QuerySet
 from django.utils.functional import LazyObject, Promise
 
-from . import bodies, policy
+from . import bodies, iris, policy
 from .conf import (
     conditional_list_max_rows,
     policy_for_authenticated,
     policy_for_staff,
     policy_for_unauthenticated,
+    request_fields_hook,
 )
-from .models import RoleAssignment, checked_policy
+from .models import RoleAssignment, _cel_iri_cache, checked_policy
 from .policy import Permission, RootPolicy
 from .rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
 
@@ -132,9 +133,139 @@ def build_policy(defaults, assignments):
 _POLICY_CACHE_ATTR = "_scoped_rbac_policy"
 
 
+def default_request_fields(request, *, permission, context, resource) -> dict:
+    """The default ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook: ``requester``, the
+    requester's IRI (the ``USER_IRI`` setting's) as ``{"iri": ...}``, or
+    ``None`` for an anonymous request (or one without a user). The IRI is
+    computed once per user in a request, as ``RoleAssignment.cel_resource``
+    computes it. An application's hook calls this and extends what it
+    returns."""
+    user = request_user(request)
+    if user is None or user.is_anonymous:
+        return {"requester": None}
+    cache = _cel_iri_cache(request)
+    key = ("user", user.pk)
+    if key not in cache:
+        cache[key] = iris.user_iri(request, user)
+    return {"requester": {"iri": cache[key]}}
+
+
+_UNCOMPUTED = object()
+
+
+class RequestFieldsResource(policy.RequestResource):
+    """
+    `resource` as a condition evaluated for `request` reads it: its fields (its
+    ``to_cel()``, the resource itself when it is a mapping, else none) with the
+    ``REQUEST_FIELDS`` hook's over them, so that neither the resource nor a
+    request body can set a hook field. They are computed when a condition first
+    reads them, so the hook is called only when a condition is evaluated, and
+    at most once. An operator still gets the object itself (`instance`).
+
+    When the hook raises or returns something other than a mapping, the failure
+    is logged and the fields are ``None``: every condition reading a field is
+    then undetermined.
+    """
+
+    __slots__ = ("request", "permission", "context", "resource", "_fields")
+
+    def __init__(self, request, permission, context, resource):
+        self.instance = (
+            resource.instance
+            if isinstance(resource, policy.RequestResource)
+            else resource
+        )
+        self.request = request
+        self.permission = permission
+        self.context = context
+        self.resource = resource
+        self._fields = _UNCOMPUTED
+
+    @property
+    def fields(self):
+        if self._fields is _UNCOMPUTED:
+            self._fields = self._computed_fields()
+        return self._fields
+
+    def _computed_fields(self):
+        hook = request_fields_hook()
+        try:
+            request_fields = hook(
+                self.request,
+                permission=self.permission,
+                context=self.context,
+                resource=self.resource,
+            )
+        except Exception:
+            logger.exception(
+                "The REQUEST_FIELDS hook %r failed for %s in %r; conditions reading "
+                "fields are undetermined.",
+                hook,
+                self.permission,
+                self.context,
+            )
+            return None
+        if not isinstance(request_fields, Mapping):
+            logger.error(
+                "The REQUEST_FIELDS hook %r returned %s, not a mapping, for %s in "
+                "%r; conditions reading fields are undetermined.",
+                hook,
+                type(request_fields).__name__,
+                self.permission,
+                self.context,
+            )
+            return None
+        resource = self.resource
+        if hasattr(resource, "to_cel"):
+            base = resource.to_cel()
+        elif isinstance(resource, Mapping):
+            base = resource
+        else:
+            base = {}
+        if base is None:  # No fields of its own, as CEL reads ``None``.
+            base = {}
+        return {**base, **request_fields}
+
+
+class RequestPolicy(RootPolicy):
+    """
+    A `RootPolicy` bound to the request it was computed for (what
+    :func:`policy_for` returns): it shares `root`'s node, and its conditions
+    read each resource with the ``REQUEST_FIELDS`` hook's fields
+    (:class:`RequestFieldsResource`).
+    """
+
+    __slots__ = ("request",)
+
+    def __init__(self, root: RootPolicy, request):
+        self.policy = root.policy
+        self.request = request
+
+    def _resource(self, permission, context_id, resource):
+        return RequestFieldsResource(self.request, permission, context_id, resource)
+
+    def evaluate(self, permission, context_id, resource=None):
+        return super().evaluate(
+            permission, context_id, self._resource(permission, context_id, resource)
+        )
+
+    def should_allow(self, permission, context_id, resource=None):
+        # Through `evaluate`, which binds `resource`: once.
+        return (
+            self.evaluate(permission, context_id, resource) is policy.Decision.ALLOWED
+        )
+
+    def explain(self, permission, context_id, resource=None):
+        return super().explain(
+            permission, context_id, self._resource(permission, context_id, resource)
+        )
+
+
 def policy_for(request):
     """
-    Return the effective `RootPolicy` for `request.user`.
+    Return the effective policy for `request.user`: a :class:`RequestPolicy`,
+    whose conditions also read the ``REQUEST_FIELDS`` hook's fields for
+    `request`.
 
     It is computed once per request and cached on the request, so every check made
     while handling a request uses the grants the user had when it was first
@@ -146,7 +277,7 @@ def policy_for(request):
     cached = getattr(request, _POLICY_CACHE_ATTR, None)
     if cached is not None and cached[0] is user:
         return cached[1]
-    effective_policy = _build_policy_for(request)
+    effective_policy = RequestPolicy(_build_policy_for(request), request)
     try:
         setattr(request, _POLICY_CACHE_ATTR, (user, effective_policy))
     except AttributeError:

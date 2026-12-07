@@ -306,7 +306,14 @@ Conditions:
 - A CEL expression is ``ALLOWED`` when it evaluates to ``true`` and ``DENIED`` when
   ``false``. An evaluation error (such as a missing variable, which includes any
   variable when there is no resource) or a non-boolean result is ``UNDETERMINED``.
-  The resource's top-level members are the expression's variables.
+  The resource's top-level members are the expression's variables. For a
+  request (``scoped_rbac.access.policy_for``), so are the fields of the
+  ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook (a callable
+  ``(request, *, permission, context, resource) -> Mapping`` or its dotted path;
+  by default ``scoped_rbac.access.default_request_fields``, which gives
+  ``requester``: ``{"iri": ...}``, the ``USER_IRI`` setting's IRI, or ``null``
+  for an anonymous request). They win over the resource's members of the same
+  name, and are there even without a resource.
 - An operator function is called with the resource and its configuration. A result
   of ``None`` is ``UNDETERMINED``; otherwise a truthy result is ``ALLOWED`` and a
   falsy one ``DENIED``. An operator can return ``None`` when it cannot tell, e.g.
