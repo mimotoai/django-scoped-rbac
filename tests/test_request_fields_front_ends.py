@@ -98,6 +98,13 @@ def test_a_body_cannot_set_the_requester(front_end, user):
     got = call(front_end, user, "POST", PATH, json=body)
     assert got.status == 403, got
     assert not ExampleAccessControlledModel.objects.exists()
+    # The control: the same body is created for a grant on the requester it
+    # does not name.
+    own = {"condition": f"requester.iri == '{user_link(user)}'"}
+    grant(user, {"http.POST": [{EXAMPLE: own}]}, "A")
+    got = call(front_end, user, "POST", PATH, json=body)
+    assert got.status == 201, got
+    assert ExampleAccessControlledModel.objects.get().name == "x"
 
 
 @pytest.mark.parametrize("front_end", FRONT_ENDS)

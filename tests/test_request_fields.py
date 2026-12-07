@@ -2,6 +2,7 @@
 policy ``access.policy_for`` binds to the request (issue #73)."""
 
 import logging
+import pickle
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
@@ -46,6 +47,43 @@ def test_policy_for_returns_a_request_policy(user):
     assert isinstance(bound, RootPolicy)
     assert bound.request is request
     assert access.policy_for(request) is bound
+
+
+@pytest.mark.django_db
+def test_a_pickled_request_policy_is_its_root_policy(user):
+    """A pickle holds the policy, not the request: read back, it is a
+    `RootPolicy` of the same node, evaluated without request fields."""
+    grant(
+        user,
+        {
+            "http.GET": [
+                {EXAMPLE: {"condition": "name == 'x'"}},
+                {EXAMPLE: {"condition": "requester.iri == name"}},
+            ]
+        },
+        "A",
+    )
+    bound = access.policy_for(request_by(user))
+    pickled = pickle.loads(pickle.dumps(bound))
+    assert type(pickled) is RootPolicy
+    assert pickled.policy == bound.policy
+    assert pickled.to_json() == bound.to_json()
+    for resource in ({"name": "x"}, {"name": "y"}, None):
+        assert pickled.evaluate(P, "A", resource) == RootPolicy.evaluate(
+            bound, P, "A", resource
+        )
+    mine = {"name": user_link(user)}
+    assert bound.should_allow(P, "A", mine) is True
+    assert pickled.evaluate(P, "A", mine) is Decision.UNDETERMINED
+
+
+@pytest.mark.django_db
+def test_request_policy_from_json_is_a_root_policy(user):
+    grant(user, {"http.GET": [{EXAMPLE: {"condition": "requester.iri == name"}}]}, "A")
+    wire = access.policy_for(request_by(user)).to_json()
+    read = access.RequestPolicy.from_json(wire)
+    assert type(read) is RootPolicy
+    assert read.to_json() == wire
 
 
 @pytest.mark.django_db

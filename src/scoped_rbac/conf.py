@@ -174,7 +174,15 @@ def request_fields_hook():
     would read without it: a mapping, a ``RequestResource``, an object with
     ``to_cel()``, or ``None``. The default,
     :func:`scoped_rbac.access.default_request_fields`, gives ``requester``. An
-    application's hook calls it and extends what it returns. For example:
+    application's hook calls it and extends what it returns.
+
+    A hook relies on `permission`, not on ``request.method``: `request` is
+    whichever first built the request's cached policy, a DRF ``Request`` or
+    the ``HttpRequest`` it wraps, or the copy of an OPTIONS on which scrudful
+    checks another method for ``Allow``. `context` is a ``str`` name
+    (``SOME_CONTEXT`` for a check naming no specific context), or a
+    placeholder that is not a ``str`` for a context value that is not one.
+    For example:
 
     .. code-block:: python
 

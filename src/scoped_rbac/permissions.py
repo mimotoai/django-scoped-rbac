@@ -142,8 +142,12 @@ class IsAuthorized(permissions.BasePermission):
 
     Its checks answer ``True`` or ``False``, as DRF's composition (``|``,
     ``&``, ``~``) needs. Each first clears the request's record of reasons
-    (:func:`access.record_reasons`); a refusal records its own, which DRF's
-    401 or 403 then carries (:func:`scoped_rbac.rest.exception_handler`).
+    (:func:`access.record_reasons`); a refusal records its own, deferred, which
+    DRF's 401 or 403 then carries (:func:`scoped_rbac.rest.exception_handler`).
+    They are computed only then, so a refusal that another permission
+    overrules costs nothing more. `AccessControlledAPIView` clears the record
+    before each of its permissions and after they all pass, so an answer
+    carries only the reasons of the check that refused it.
     """
 
     def contexts_for(self, obj):
@@ -174,7 +178,8 @@ class IsAuthorized(permissions.BasePermission):
     def has_object_permission(self, request, view, obj):
         """
         Requires that the object is `AccessControlled`. A refusal records the
-        reasons each of its contexts recorded (`has_context_permission`).
+        reasons each of its contexts recorded (`has_context_permission`): one
+        deferred record of them all, in order, each message once.
         """
         access.record_reasons(request, ())
         if not hasattr(view, "resource_type_iri_for"):
@@ -184,19 +189,19 @@ class IsAuthorized(permissions.BasePermission):
             # An object with no contexts is granted by no role; only superusers
             # may act on it (access.may_act_on: a None user is anonymous).
             return access.may_act_on(request, view_permission(request, view), obj, [])
-        reasons = {}  # Insertion-ordered: each message once, where first seen.
+        refused = []  # What each context recorded, deferred.
         for context in contexts:
             if self.has_context_permission(request, view, obj, context):
                 return True
-            reasons.update(dict.fromkeys(access.recorded_reasons(request)))
-        access.record_reasons(request, tuple(reasons))
+            refused.append(access._recorded(request))
+        access.record_reasons(request, lambda: access._union_of_reasons(refused))
         return False
 
     def has_context_permission(self, request, view, obj, context):
         """
         True if the request's action on `obj`'s resource type is allowed in
         `context`, with `obj` as the resource for any condition. A refusal
-        records its reasons (:func:`access.refusal_reasons`).
+        records its reasons (:func:`access.refusal_reasons`), deferred.
         """
         access.record_reasons(request, ())
         if not hasattr(view, "resource_type_iri_for"):
@@ -206,7 +211,7 @@ class IsAuthorized(permissions.BasePermission):
             return True
         access.record_reasons(
             request,
-            access.refusal_reasons(
+            lambda: access.refusal_reasons(
                 request, permission, [context], access.cel_resource(request, obj)
             ),
         )
@@ -274,7 +279,8 @@ class IsAuthorized(permissions.BasePermission):
                 written=written,
             )
         except access.AccessDenied as exc:
-            access.record_reasons(request, exc.reasons)
+            refusal = exc  # `exc` is unbound when the except clause ends.
+            access.record_reasons(request, lambda: refusal.reasons)
             return False
         except access.AccessError as exc:
             # E.g. a body naming a reserved context (400): a DRF exception, so

@@ -21,18 +21,29 @@ are unchanged.
   extends its result. It is called lazily, at most once per resource and context
   evaluated; one that raises or returns a non-mapping is logged at ERROR on
   ``scoped_rbac.access`` and its conditions are ``UNDETERMINED``.
-* ``scoped_rbac.access.policy_for(request)`` returns a ``RequestPolicy`` bound to
-  the request, so every evaluation sees the fields.
 * ``AccessDenied(message=None, *, reasons=())`` with ``.reasons``, and
   ``access.refusal_reasons``. The 401 and 403 problems of both front ends carry a
   ``reasons`` member (a list of strings) when it is not empty (with
   ``UNIFORM_ERRORS`` off, where the framework's body is a mapping). A 404 never
-  does. DRF's ``IsAuthorized`` still returns ``False``, so ``|`` composition
-  works, and records the reasons on the request (``access.record_reasons``,
-  ``access.recorded_reasons``).
+  does, nor an ``AccessDenied`` of a class answering another status. DRF's
+  ``IsAuthorized`` still returns ``False``, so ``|`` composition works, and
+  records the reasons on the request (``access.record_reasons``,
+  ``access.recorded_reasons``). ``AccessControlledAPIView`` clears that record
+  before each of its permissions and after they all pass, so an answer carries
+  only the reasons of the permission that refused it.
+* Reasons are deferred: ``reasons`` (of ``AccessDenied`` and of
+  ``record_reasons``) may be a function of no arguments, called when they are
+  first read, and every refusal of a policy decision gives one. They are computed
+  only for an error answer, so an allowed request costs nothing more, even where
+  a check on its way refused (a context of a multi-context object, a permission
+  composed with ``|``, a method an OPTIONS's ``Allow`` leaves out).
 
 **Changed:**
 
+* ``scoped_rbac.access.policy_for(request)`` returns a ``RequestPolicy``, a
+  ``RootPolicy`` subclass bound to the request, so every evaluation sees the
+  request fields. It pickles as a plain ``RootPolicy`` of the same node (without
+  the request), and ``RequestPolicy.from_json`` returns a ``RootPolicy``.
 * **Breaking:** the request fields **win** over the resource's members and over any
   body field in conditions: a field named ``requester``, or any field an
   application's hook supplies, is now shadowed. Rename such a field, or read it

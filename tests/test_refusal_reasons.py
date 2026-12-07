@@ -7,6 +7,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from scoped_rbac import access
+from scoped_rbac.permissions import IsAuthorized
 from scoped_rbac.policy import Permission, RootPolicy
 
 from .helpers import EXAMPLE, NamedModelViewSet, grant
@@ -172,3 +173,128 @@ def test_an_allowed_request_never_explains(user, monkeypatch):
     access.authorize_request(request, P, ["A"], {"name": "y"}, list_request=False)
     access.check_object_access(request, P, obj, ["A"])
     access.recheck_saved(request, P, obj, ["A"], "A")
+
+
+@pytest.fixture
+def explains(monkeypatch):
+    """The calls of `access.refusal_reasons` and `RootPolicy.explain`, counted
+    (each still answers)."""
+    calls = []
+    refusal_reasons = access.refusal_reasons
+    explain = RootPolicy.explain
+
+    def counted_reasons(*args, **kwargs):
+        calls.append("refusal_reasons")
+        return refusal_reasons(*args, **kwargs)
+
+    def counted_explain(self, *args, **kwargs):
+        calls.append("explain")
+        return explain(self, *args, **kwargs)
+
+    monkeypatch.setattr(access, "refusal_reasons", counted_reasons)
+    monkeypatch.setattr(RootPolicy, "explain", counted_explain)
+    return calls
+
+
+def test_reasons_may_be_deferred():
+    calls = []
+
+    def reasons():
+        calls.append(None)
+        return ["a", "b"]
+
+    refusal = access.AccessDenied(reasons=reasons)
+    assert calls == []
+    assert refusal.reasons == ("a", "b")
+    assert refusal.reasons == ("a", "b")
+    assert len(calls) == 1
+
+
+def test_recorded_reasons_may_be_deferred():
+    calls = []
+
+    def reasons():
+        calls.append(None)
+        return ["a"]
+
+    request = RequestFactory().get("/")
+    access.record_reasons(request, reasons)
+    assert calls == []
+    assert access.recorded_reasons(request) == ("a",)
+    assert access.recorded_reasons(request) == ("a",)
+    assert len(calls) == 1
+    access.record_reasons(request, ())
+    assert access.recorded_reasons(request) == ()
+
+
+@pytest.mark.django_db
+def test_a_refusal_explains_only_when_its_reasons_are_read(user, explains):
+    x_or_y(user, "A")
+    obj = ExampleAccessControlledModel.objects.create(name="z", rbac_context="A")
+    grant(user, {"http.GET": [EXAMPLE]}, "A")
+    request = request_by(user)
+    refusals = []
+    for check in (
+        lambda: access.authorize_request(
+            request, P, ["A"], {"name": "z"}, list_request=False
+        ),
+        lambda: access.authorize_request(
+            request, P, ["A", "B"], {"name": "z"}, list_request=False
+        ),
+        lambda: access.authorize_request(
+            request, P, ["A"], {"rbac_context": ["A"], "name": "z"}, list_request=False
+        ),
+        lambda: access.check_object_access(request, P, obj, ["A"]),
+        lambda: access.recheck_saved(request, P, obj, ["A"], None),
+    ):
+        with pytest.raises(access.AccessDenied) as refused:
+            check()
+        refusals.append(refused.value)
+    assert explains == []
+    for refusal in refusals:
+        assert refusal.reasons == ("Only x.", "Only y.")
+    assert explains
+
+
+class TwoContexts(IsAuthorized):
+    def contexts_for(self, obj):
+        return ["A", "B"]
+
+
+@pytest.mark.django_db
+def test_has_object_permission_records_its_refusal_unexplained(user, explains):
+    """Contexts ``A`` and ``B`` refuse: one deferred record, their messages in
+    order, each once, explained only when read."""
+    grant(user, conditional("name == 'x'", "Only x."), "A")
+    grant(user, conditional("name == 'y'", "Only y."), "B")
+    grant(user, conditional("name == 'x'", "Only x."), "B")
+    obj = ExampleAccessControlledModel.objects.create(name="z", rbac_context="A")
+    request = APIRequestFactory().put("/", {}, format="json")
+    force_authenticate(request, user=user)
+    view = NamedModelViewSet(action_map={"put": "update"})
+    view.request = view.initialize_request(request)
+    assert not TwoContexts().has_object_permission(view.request, view, obj)
+    assert explains == []
+    assert access.recorded_reasons(view.request) == ("Only x.", "Only y.")
+
+
+@pytest.mark.django_db
+def test_a_post_save_refusal_is_explained_before_the_rollback(user, explains):
+    """The save is checked in its transaction, and the reasons of its refusal
+    read the object as saved there, not as the rollback leaves it."""
+    x_or_y(user, "A")
+    obj = ExampleAccessControlledModel.objects.create(name="z", rbac_context="A")
+    request = request_by(user)
+    check = access.SaveCheck(
+        request,
+        written_contexts=access.object_contexts,
+        recheck=lambda saved, column: access.recheck_saved(
+            request, P, saved, ["A"], column
+        ),
+    )
+    with pytest.raises(access.AccessDenied) as refused:
+        check.update(obj, obj.save, db="default")
+    assert "explain" in explains
+    explained = len(explains)
+    assert refused.value.reasons == ("Only x.", "Only y.")
+    assert len(explains) == explained

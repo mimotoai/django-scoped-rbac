@@ -169,26 +169,33 @@ def from_access_error(exc: access.AccessError) -> tuple[int, dict]:
     """The status and problem details of an :class:`~scoped_rbac.access.AccessError`:
     for :class:`~scoped_rbac.access.InvalidContext`, a validation problem naming
     its field (by class: an error of your own with a ``field`` answers as its
-    class does). An :class:`~scoped_rbac.access.AccessDenied` with
-    :attr:`~scoped_rbac.access.AccessError.reasons` has them as its
-    ``reasons`` member (:func:`reasons_member`)."""
+    class does). An :class:`~scoped_rbac.access.AccessDenied` answered 403
+    with :attr:`~scoped_rbac.access.AccessError.reasons` has them as its
+    ``reasons`` member (:func:`access_error_reasons`)."""
     if isinstance(exc, access.InvalidContext):
         return 400, validation_problem({exc.field: [(exc.code, exc.message)]})
-    status = 403
-    for cls in type(exc).__mro__:
-        if cls in _ACCESS_ERROR_STATUSES:
-            status = _ACCESS_ERROR_STATUSES[cls]
-            break
+    status = _access_error_status(exc)
     return status, problem(
         status, code=exc.code, detail=exc.message, **access_error_reasons(exc)
     )
 
 
+def _access_error_status(exc: access.AccessError) -> int:
+    """The status answering `exc`: its nearest class's in
+    `_ACCESS_ERROR_STATUSES`, else 403."""
+    for cls in type(exc).__mro__:
+        if cls in _ACCESS_ERROR_STATUSES:
+            return _ACCESS_ERROR_STATUSES[cls]
+    return 403
+
+
 def access_error_reasons(exc: access.AccessError) -> dict:
     """The ``reasons`` member of `exc`'s answer (:func:`reasons_member`): an
-    ``AccessDenied``'s reasons; no other error has one (an
-    ``ObjectNotFound`` never says why)."""
-    if isinstance(exc, access.AccessDenied):
+    ``AccessDenied``'s reasons, when it answers 403 (or 401, for the
+    anonymous user, which a front end decides); no other error has one (an
+    ``ObjectNotFound`` never says why), nor an ``AccessDenied`` of a class
+    answering another status."""
+    if isinstance(exc, access.AccessDenied) and _access_error_status(exc) == 403:
         return reasons_member(exc.reasons)
     return {}
 

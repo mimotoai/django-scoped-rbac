@@ -401,7 +401,9 @@ def _refusal_reasons(exc, request) -> tuple[str, ...]:
     """The reasons of the refusal `exc` (a 401 or 403): its ``reasons`` when
     it has them (:func:`drf_error`'s, the post-save check's), else those an
     `IsAuthorized` check recorded on `request`
-    (:func:`access.recorded_reasons`)."""
+    (:func:`access.recorded_reasons`), computed now. The record is cleared
+    before each of `AccessControlledAPIView`'s permissions and after they all
+    pass, so it holds only the reasons of the check that refused."""
     reasons = getattr(exc, "reasons", None)
     if reasons is not None:
         return tuple(reasons)
@@ -690,12 +692,33 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         finally:
             self._rbac_one_object = previous
 
+    def check_permissions(self, request):
+        """
+        DRF's permission check, each permission of `get_permissions()` in
+        turn, except that the request's record of refusal reasons
+        (:func:`access.record_reasons`) is cleared before each and after they
+        all pass: a 403 or 401 carries the reasons of the permission that
+        refused it, and none that another permission overruled (e.g.
+        `IsAuthorized`'s in ``IsAuthorized | X`` that X allowed).
+        """
+        for permission in self.get_permissions():
+            access.record_reasons(request, ())
+            if not permission.has_permission(request, self):
+                self.permission_denied(
+                    request,
+                    message=getattr(permission, "message", None),
+                    code=getattr(permission, "code", None),
+                )
+        access.record_reasons(request, ())
+
     def check_object_permissions(self, request, obj):
         """
         DRF's object permission check, except that a denial of an object the user
         cannot read (see `is_readable`) is a 404, for every method and every user:
         a 403 (or, for the anonymous user, a 401 `NotAuthenticated`) would reveal
-        that the object exists. A readable object's denial stays 403 / 401.
+        that the object exists. A readable object's denial stays 403 / 401. As
+        `check_permissions` does, it clears the record of refusal reasons before
+        each permission and after they all pass.
 
         First, an object stored in a context reserved once normalised (a write
         that bypassed the API stored it; the queryset excludes the plain forms)
@@ -704,7 +727,15 @@ class AccessControlledAPIView(SemanticHTTPHeaders):
         if access.stored_in_reserved_context(obj):
             raise Http404
         try:
-            super().check_object_permissions(request, obj)
+            for permission in self.get_permissions():
+                access.record_reasons(request, ())
+                if not permission.has_object_permission(request, self, obj):
+                    self.permission_denied(
+                        request,
+                        message=getattr(permission, "message", None),
+                        code=getattr(permission, "code", None),
+                    )
+            access.record_reasons(request, ())
         except (PermissionDenied, NotAuthenticated):
             if not self.is_readable(request, obj):
                 raise Http404 from None

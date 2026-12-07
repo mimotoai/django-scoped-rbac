@@ -48,6 +48,19 @@ def test_from_access_error_statuses(exc, status):
     assert body["detail"] == exc.message
 
 
+class _ReservedRefusal(access.ReservedContext, access.AccessDenied):
+    """An ``AccessDenied`` that answers 400, as a ``ReservedContext``."""
+
+
+def test_from_access_error_reasons_only_on_a_refusal_status():
+    refused = access.AccessDenied(reasons=["Why."])
+    assert problems.from_access_error(refused)[1]["reasons"] == ["Why."]
+    status, body = problems.from_access_error(_ReservedRefusal(reasons=["Why."]))
+    assert status == 400
+    assert "reasons" not in body
+    assert problems.access_error_reasons(_ReservedRefusal(reasons=["Why."])) == {}
+
+
 def test_validation_problem_shape():
     body = problems.validation_problem(
         {"name": [("required", None)], "": [("invalid", "Custom.")]}

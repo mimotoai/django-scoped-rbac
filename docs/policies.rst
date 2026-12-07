@@ -371,9 +371,15 @@ add fields, call the default and extend what it returns:
   does not return ``requester`` (one that drops the default's fields) leaves
   ``requester`` readable from the resource or the body, so an application's hook
   should call the default and extend its result.
-- ``context`` is the context checked, or a non-string sentinel when the check
-  names none or any: list and create checks pass ``SOME_CONTEXT``. A hook must not
-  assume a ``str``.
+- ``context`` is the context checked, as a policy looks it up: its name, a
+  ``str`` (a create's, those its body writes); ``SOME_CONTEXT`` (also a ``str``,
+  ``"__SOME_CONTEXT__"``) for a check that names no specific context, such as a
+  list's or a read's; or a non-``str`` placeholder for a context value that is not
+  a ``str``. A hook must not assume a ``str``.
+- ``permission`` is the permission checked. Rely on it, not on ``request.method``:
+  the request is whichever first built the request's cached policy, a DRF
+  ``Request`` or the ``HttpRequest`` it wraps, or the copy of an OPTIONS on which
+  scrudful checks another method for ``Allow``.
 - The hook is called lazily, at most once per resource and context evaluated, so
   a policy with no condition never calls it.
 - A hook that raises, or returns something that is not a mapping, is logged at
@@ -387,10 +393,24 @@ contexts, resource)`` computes them. The 401 and 403 problems of both front ends
 carry a ``reasons`` member, a list of strings, only when it is not empty. With
 ``UNIFORM_ERRORS`` off, it is added where the framework's body is a mapping. A 404
 (``ObjectNotFound``) never carries reasons, as they would show that the object
-exists. On DRF, ``IsAuthorized`` still returns ``False``, so ``|`` composition of
-permission classes works; it records the reasons on the request
-(``access.record_reasons`` and ``access.recorded_reasons``), and the problem
-reads them.
+exists.
+
+Computing reasons evaluates the conditions again, so it is deferred: a refusal
+holds a function computing them (``reasons`` may be a function of no arguments),
+called when ``.reasons`` is first read, as an error answer reads it. A refusal
+that the request gets past costs nothing more: a context refusing an object
+another of its contexts allows, a permission another overrules on DRF, a method
+refused in an OPTIONS's ``Allow``. A refusal of the post-save check computes its
+reasons before the save is rolled back, so they read the object as saved.
+
+On DRF, ``IsAuthorized`` still returns ``False``, so ``|`` composition of
+permission classes works; it records the reasons on the request, deferred
+(``access.record_reasons`` and ``access.recorded_reasons``), and the problem reads
+them. ``AccessControlledAPIView`` (and so every viewset of scoped-rbac) clears the
+record before each of its permissions and after they all pass, so a 401 or 403
+carries only the reasons of the permission that refused it: none when another
+permission refuses, or when the view's own code refuses after the checks passed. A
+view that is not an ``AccessControlledAPIView`` does not clear it.
 
 
 Conditional grants in lists and on the front ends
@@ -700,7 +720,10 @@ request as the original does (and raises where the original raises), and
 condition keeps both on the server but reads back as one base condition.
 
 Policies are immutable, so copies of them are the policies themselves; they can be
-pickled.
+pickled. The policy ``policy_for(request)`` returns, a ``RequestPolicy`` bound to
+the request, pickles as a plain ``RootPolicy`` of the same grants, without the
+request: read back, its conditions do not get the request fields. Its
+``from_json`` likewise returns a ``RootPolicy``.
 
 A condition may read ``requester``, which the wire format does not carry: a client
 evaluating conditions itself supplies ``requester`` (and any other request field

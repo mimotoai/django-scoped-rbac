@@ -12,22 +12,28 @@ import pytest
 from django.test import override_settings
 from django.urls import include, path
 from ninja import NinjaAPI
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import AllowAny
+from rest_framework.test import APIRequestFactory, force_authenticate
 from scrudful.ninja import ScrudfulRouter
 from scrudful.rest_framework import hsr_urls
 
-from scoped_rbac import conf
+from scoped_rbac import access, conf
 from scoped_rbac.ninja import install_error_handlers
 from scoped_rbac.permissions import IsAuthorized
+from scoped_rbac.policy import RootPolicy
 
 from . import urls as test_urls
 from . import worked_example
 from .helpers import (
     EXAMPLE,
+    MULTI,
     PERMISSION_DENIED,
+    DenyAll,
     NamedModelViewSet,
     call_view,
     grant,
+    multi,
     problem_body,
     user_link,
     with_permissions,
@@ -212,3 +218,128 @@ def test_composed_permission_still_ors(user, other):
     assert allowed.status_code == 200, allowed.content
     other.refresh_from_db()
     assert other.name == user_link(user)
+
+
+# Only the check that refused says why (DRF): the record of an IsAuthorized
+# check that another permission overruled is cleared.
+
+
+def call_with_record(viewset, user, method, data, pk, stale=()):
+    """`call_view`, on a request whose record of reasons is `stale` before the
+    view runs."""
+    request = getattr(APIRequestFactory(), method)(
+        "/", data, format="json", HTTP_IF_MATCH="*"
+    )
+    force_authenticate(request, user=user)
+    access.record_reasons(request, stale)
+    action = {"put": "update", "delete": "destroy"}[method]
+    return viewset.as_view({method: action})(request, pk=str(pk)).render()
+
+
+def test_a_later_permission_refusing_carries_no_reasons(user, other):
+    grant_named_put(user)
+    view = with_permissions(NamedModelViewSet, IsAuthorized | AllowAny, DenyAll)
+    body = {"rbac_context": "A", "name": "zzz"}
+    refused = call_with_record(view, user, "put", body, other.pk)
+    assert refused.status_code == 403, refused.content
+    assert "reasons" not in problem_body(refused)
+
+
+class RefusedUpdate(NamedModelViewSet):
+    permission_classes = [IsAuthorized | AllowAny]
+
+    def perform_update(self, serializer, **save_kwargs):
+        raise PermissionDenied()
+
+
+def test_a_refusal_after_the_checks_carries_no_reasons(user, other):
+    grant_named_put(user)
+    body = {"rbac_context": "A", "name": "zzz"}
+    refused = call_with_record(RefusedUpdate, user, "put", body, other.pk)
+    assert refused.status_code == 403, refused.content
+    assert "reasons" not in problem_body(refused)
+    other.refresh_from_db()
+    assert other.name == "other"
+
+
+def test_each_permission_starts_without_reasons(user, other):
+    view = with_permissions(NamedModelViewSet, DenyAll)
+    refused = call_with_record(view, user, "put", {}, other.pk, stale=("Stale.",))
+    assert refused.status_code == 403, refused.content
+    assert "reasons" not in problem_body(refused)
+
+
+# An allowed request never explains: the reasons of a refusal it overcame
+# are not computed (#73's anti-goal, "no cost on an allowed request").
+
+
+@pytest.fixture
+def explains(monkeypatch):
+    """The calls of `access.refusal_reasons` and `RootPolicy.explain`, counted
+    (each still answers)."""
+    calls = []
+    refusal_reasons = access.refusal_reasons
+    explain = RootPolicy.explain
+
+    def counted_reasons(*args, **kwargs):
+        calls.append("refusal_reasons")
+        return refusal_reasons(*args, **kwargs)
+
+    def counted_explain(self, *args, **kwargs):
+        calls.append("explain")
+        return explain(self, *args, **kwargs)
+
+    monkeypatch.setattr(access, "refusal_reasons", counted_reasons)
+    monkeypatch.setattr(RootPolicy, "explain", counted_explain)
+    return calls
+
+
+REFUSING = {"condition": "requester.iri == 'nobody'", "message": MESSAGE}
+MULTI_PATH = "example/example-with-multiple-contexts/"
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_context_allowing_an_object_explains_none(front_end, user, explains):
+    """Context ``A`` of the object refuses, ``B`` allows: before the save,
+    after it, and for a read."""
+    grant(user, {"http.GET": [MULTI], "http.PATCH": {MULTI: REFUSING}}, "A")
+    grant(user, {"http.GET": [MULTI], "http.PATCH": [MULTI]}, "B")
+    obj = multi("A", "B")
+    got = call(
+        front_end,
+        user,
+        "PATCH",
+        f"{MULTI_PATH}{obj.pk}/",
+        json={"context_1": "A"},
+        headers=ANY_IF_MATCH,
+    )
+    assert got.status == 200, got
+    assert call(front_end, user, "GET", f"{MULTI_PATH}{obj.pk}/").status == 200
+    assert explains == []
+
+
+def test_an_overruled_is_authorized_explains_none(user, other, explains):
+    grant(user, {"http.GET": [EXAMPLE], "http.DELETE": {EXAMPLE: NAMED_ONLY}}, "A")
+    view = with_permissions(NamedModelViewSet, IsAuthorized | AllowAny)
+    allowed = call_with_record(view, user, "delete", None, other.pk)
+    assert allowed.status_code == 204, allowed.content
+    assert explains == []
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_options_probes_explain_none(front_end, user, other, explains):
+    grant(user, {"http.GET": [EXAMPLE], "http.DELETE": {EXAMPLE: NAMED_ONLY}}, "A")
+    got = call(front_end, user, "OPTIONS", detail(other))
+    assert got.status == 204, got
+    assert "DELETE" not in got.headers["Allow"], got
+    assert explains == []
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+def test_a_conditional_list_explains_none(front_end, user, other, explains):
+    make(user_link(user))
+    grant(user, {"http.GET": {EXAMPLE: NAMED_ONLY, EXAMPLE + "/list": NAMED_ONLY}}, "A")
+    got = call(front_end, user, "GET", PATH)
+    assert got.status == 200, got
+    assert len(got.body["content"]) == 1
+    assert explains == []
