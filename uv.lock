@@ -438,7 +438,7 @@ wheels = [
 
 [[package]]
 name = "django-scoped-rbac"
-version = "0.13.0"
+version = "0.13.1"
 source = { editable = "." }
 dependencies = [
     { name = "cel-expr-python" },
