@@ -14,6 +14,7 @@ DEFAULTS = {
     "UNIFORM_ERRORS": True,
     "USER_IRI": "scoped_rbac.iris.default_user_iri",
     "USER_FROM_IRI": "scoped_rbac.iris.default_user_from_iri",
+    "REQUEST_FIELDS": "scoped_rbac.access.default_request_fields",
     "NINJA_USER": None,
     "CONDITIONAL_LIST_MAX_ROWS": 10_000,
 }
@@ -162,6 +163,34 @@ def user_from_iri_hook():
     callable or the dotted path of one. The default parses
     ``urn:scoped-rbac:user:<pk>``. Set it together with ``USER_IRI``."""
     return scoped_rbac_settings().hook("USER_FROM_IRI")
+
+
+def request_fields_hook():
+    """The function ``(request, *, permission, context, resource) -> Mapping``
+    giving the fields a grant's condition reads beside the resource's own when
+    it is evaluated for `request`: ``SCOPED_RBAC["REQUEST_FIELDS"]``, a callable
+    or the dotted path of one. Its fields win over the resource's (and so over
+    any request body field) of the same name. `resource` is what the condition
+    would read without it: a mapping, a ``RequestResource``, an object with
+    ``to_cel()``, or ``None``. The default,
+    :func:`scoped_rbac.access.default_request_fields`, gives ``requester``. An
+    application's hook calls it and extends what it returns.
+
+    A hook relies on `permission`, not on ``request.method``: `request` is
+    whichever first built the request's cached policy, a DRF ``Request`` or
+    the ``HttpRequest`` it wraps, or the copy of an OPTIONS on which scrudful
+    checks another method for ``Allow``. `context` is a ``str`` name
+    (``SOME_CONTEXT`` for a check naming no specific context), or a
+    placeholder that is not a ``str`` for a context value that is not one.
+    For example:
+
+    .. code-block:: python
+
+       SCOPED_RBAC = {
+           "REQUEST_FIELDS": "myapp.access.request_fields",
+       }
+    """
+    return scoped_rbac_settings().hook("REQUEST_FIELDS")
 
 
 def ninja_user_hook():

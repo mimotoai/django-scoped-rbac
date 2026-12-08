@@ -1,6 +1,6 @@
 [project]
 name = "django-scoped-rbac"
-version = "0.12.1"
+version = "0.13.0"
 description = "Role-based access control within distinct access-control scopes for Django, serving Semantic HTTP from Django REST framework and django-ninja front ends."
 readme = "README.rst"
 authors = [{ name = "David Charboneau", email = "david@adadabase.com" }]

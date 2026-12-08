@@ -48,6 +48,19 @@ def test_from_access_error_statuses(exc, status):
     assert body["detail"] == exc.message
 
 
+class _ReservedRefusal(access.ReservedContext, access.AccessDenied):
+    """An ``AccessDenied`` that answers 400, as a ``ReservedContext``."""
+
+
+def test_from_access_error_reasons_only_on_a_refusal_status():
+    refused = access.AccessDenied(reasons=["Why."])
+    assert problems.from_access_error(refused)[1]["reasons"] == ["Why."]
+    status, body = problems.from_access_error(_ReservedRefusal(reasons=["Why."]))
+    assert status == 400
+    assert "reasons" not in body
+    assert problems.access_error_reasons(_ReservedRefusal(reasons=["Why."])) == {}
+
+
 def test_validation_problem_shape():
     body = problems.validation_problem(
         {"name": [("required", None)], "": [("invalid", "Custom.")]}
@@ -187,3 +200,25 @@ def test_problem_titles_are_rfc_9110s_on_every_python(status, title):
     # Python 3.13 renamed these HTTPStatus phrases: the title must not change
     # with the interpreter.
     assert problems.problem(status, code="x")["title"] == title
+
+
+def test_drf_problem_for_keeps_its_two_parameters():
+    # scrud-django's AuthenticatorError calls the private
+    # rest._problem_for(exc, response) and pins its parameters; a refusal's
+    # reasons are added by rest.exception_handler instead.
+    import inspect
+    import types
+
+    from rest_framework.exceptions import NotAuthenticated
+
+    from scoped_rbac import rest
+
+    assert list(inspect.signature(rest._problem_for).parameters) == [
+        "exc",
+        "response",
+    ]
+    response = types.SimpleNamespace(data={"detail": "x"}, status_code=401)
+    assert rest._problem_for(NotAuthenticated(), response) == (
+        401,
+        problems.error_problem(401),
+    )

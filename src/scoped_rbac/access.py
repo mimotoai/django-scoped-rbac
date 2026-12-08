@@ -15,30 +15,70 @@ from django.db import models, transaction
 from django.db.models import Q, QuerySet
 from django.utils.functional import LazyObject, Promise
 
-from . import bodies, policy
+from . import bodies, iris, policy
 from .conf import (
     conditional_list_max_rows,
     policy_for_authenticated,
     policy_for_staff,
     policy_for_unauthenticated,
+    request_fields_hook,
 )
-from .models import RoleAssignment, checked_policy
+from .models import RoleAssignment, _cel_iri_cache, checked_policy
 from .policy import Permission, RootPolicy
 from .rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
 
 logger = logging.getLogger(__name__)
 
 
+#: A refusal's reasons: the messages themselves, or a function of no
+#: arguments computing them, called only when they are read.
+Reasons = Sequence[str] | Callable[[], Sequence[str]]
+
+
+def _deferred(reasons: Reasons) -> tuple[str, ...] | Callable[[], Sequence[str]]:
+    """`reasons` as held until read: a function as it is, messages as a
+    tuple."""
+    return reasons if callable(reasons) else tuple(reasons)
+
+
+def _resolved(reasons) -> tuple[str, ...]:
+    """The messages of `reasons` as `_deferred` holds them."""
+    return tuple(reasons()) if callable(reasons) else reasons
+
+
 class AccessError(Exception):
     code: str = "permission_denied"
     default_message: str = "You do not have permission to perform this action."
 
-    def __init__(self, message: str | None = None):
+    def __init__(self, message: str | None = None, *, reasons: Reasons = ()):
         self.message = message if message is not None else self.default_message
+        self._reasons = _deferred(reasons)
         super().__init__(self.message)
+
+    @property
+    def reasons(self) -> tuple[str, ...]:
+        """Why it was refused: see `AccessDenied`. Empty for any other
+        error. Given as a function, they are computed when first read, then
+        kept."""
+        if callable(self._reasons):
+            self._reasons = _resolved(self._reasons)
+        return self._reasons
 
 
 class AccessDenied(AccessError):
+    """A refusal (403, or 401 for the anonymous user). One made on a policy
+    decision carries its `reasons` (:func:`refusal_reasons`): the messages of
+    the requester's conditions that did not allow it, empty when there are
+    none.
+
+    `reasons` may be given as a function of no arguments, as every refusal
+    of a policy decision gives them: they are computed (each condition
+    evaluated again, by :meth:`~scoped_rbac.policy.RootPolicy.explain`) only
+    when read, as an error answer reads them. A refusal that something else
+    overrules, so that the request is allowed (a DRF permission composed
+    with ``|``, a method scrudful checks for an OPTIONS's ``Allow``), never
+    computes them."""
+
     code = "permission_denied"
     default_message = "You do not have permission to perform this action."
 
@@ -132,9 +172,157 @@ def build_policy(defaults, assignments):
 _POLICY_CACHE_ATTR = "_scoped_rbac_policy"
 
 
+def default_request_fields(request, *, permission, context, resource) -> dict:
+    """The default ``SCOPED_RBAC["REQUEST_FIELDS"]`` hook: ``requester``, the
+    requester's IRI (the ``USER_IRI`` setting's) as ``{"iri": ...}``, or
+    ``None`` for an anonymous request (or one without a user). The IRI is
+    computed once per user in a request, as ``RoleAssignment.cel_resource``
+    computes it. An application's hook calls this and extends what it
+    returns."""
+    user = request_user(request)
+    if user is None or user.is_anonymous:
+        return {"requester": None}
+    cache = _cel_iri_cache(request)
+    key = ("user", user.pk)
+    if key not in cache:
+        cache[key] = iris.user_iri(request, user)
+    return {"requester": {"iri": cache[key]}}
+
+
+_UNCOMPUTED = object()
+
+
+class RequestFieldsResource(policy.RequestResource):
+    """
+    `resource` as a condition evaluated for `request` reads it: its fields (its
+    ``to_cel()``, the resource itself when it is a mapping, else none) with the
+    ``REQUEST_FIELDS`` hook's over them, so that neither the resource nor a
+    request body can set a hook field. They are computed when a condition first
+    reads them, so the hook is called only when a condition is evaluated, and
+    at most once. An operator still gets the object itself (`instance`).
+
+    When the hook raises or returns something other than a mapping, the failure
+    is logged and the fields are ``None``: every condition reading a field is
+    then undetermined.
+    """
+
+    __slots__ = ("request", "permission", "context", "resource", "_fields")
+
+    def __init__(self, request, permission, context, resource):
+        self.instance = (
+            resource.instance
+            if isinstance(resource, policy.RequestResource)
+            else resource
+        )
+        self.request = request
+        self.permission = permission
+        self.context = context
+        self.resource = resource
+        self._fields = _UNCOMPUTED
+
+    @property
+    def fields(self):
+        if self._fields is _UNCOMPUTED:
+            self._fields = self._computed_fields()
+        return self._fields
+
+    def _computed_fields(self):
+        hook = request_fields_hook()
+        try:
+            request_fields = hook(
+                self.request,
+                permission=self.permission,
+                context=self.context,
+                resource=self.resource,
+            )
+        except Exception:
+            logger.exception(
+                "The REQUEST_FIELDS hook %r failed for %s in %r; conditions reading "
+                "fields are undetermined.",
+                hook,
+                self.permission,
+                self.context,
+            )
+            return None
+        if not isinstance(request_fields, Mapping):
+            logger.error(
+                "The REQUEST_FIELDS hook %r returned %s, not a mapping, for %s in "
+                "%r; conditions reading fields are undetermined.",
+                hook,
+                type(request_fields).__name__,
+                self.permission,
+                self.context,
+            )
+            return None
+        resource = self.resource
+        if hasattr(resource, "to_cel"):
+            base = resource.to_cel()
+        elif isinstance(resource, Mapping):
+            base = resource
+        else:
+            base = {}
+        if base is None:  # No fields of its own, as CEL reads ``None``.
+            base = {}
+        return {**base, **request_fields}
+
+
+class RequestPolicy(RootPolicy):
+    """
+    A `RootPolicy` bound to the request it was computed for (what
+    :func:`policy_for` returns): it shares `root`'s node, and its conditions
+    read each resource with the ``REQUEST_FIELDS`` hook's fields
+    (:class:`RequestFieldsResource`).
+    """
+
+    __slots__ = ("request",)
+
+    def __init__(self, root: RootPolicy, request):
+        self.policy = root.policy
+        self.request = request
+
+    def __reduce__(self):
+        # A request does not pickle: the pickle is the policy, read back as a
+        # `RootPolicy` of the same node, evaluated without request fields.
+        return _root_policy, (self.policy,)
+
+    @classmethod
+    def from_json(cls, wire):
+        """:meth:`RootPolicy.from_json`: a `RootPolicy`, bound to no
+        request."""
+        return RootPolicy.from_json(wire)
+
+    def _resource(self, permission, context_id, resource):
+        return RequestFieldsResource(self.request, permission, context_id, resource)
+
+    def evaluate(self, permission, context_id, resource=None):
+        return super().evaluate(
+            permission, context_id, self._resource(permission, context_id, resource)
+        )
+
+    def should_allow(self, permission, context_id, resource=None):
+        # Through `evaluate`, which binds `resource`: once.
+        return (
+            self.evaluate(permission, context_id, resource) is policy.Decision.ALLOWED
+        )
+
+    def explain(self, permission, context_id, resource=None):
+        return super().explain(
+            permission, context_id, self._resource(permission, context_id, resource)
+        )
+
+
+def _root_policy(node) -> RootPolicy:
+    """The `RootPolicy` of `node` (how a `RequestPolicy` is unpickled)."""
+    root = RootPolicy()
+    root.policy = node
+    return root
+
+
 def policy_for(request):
     """
-    Return the effective `RootPolicy` for `request.user`.
+    Return the effective policy for `request.user`: a :class:`RequestPolicy`,
+    whose conditions also read the ``REQUEST_FIELDS`` hook's fields for
+    `request`.
 
     It is computed once per request and cached on the request, so every check made
     while handling a request uses the grants the user had when it was first
@@ -146,7 +334,7 @@ def policy_for(request):
     cached = getattr(request, _POLICY_CACHE_ATTR, None)
     if cached is not None and cached[0] is user:
         return cached[1]
-    effective_policy = _build_policy_for(request)
+    effective_policy = RequestPolicy(_build_policy_for(request), request)
     try:
         setattr(request, _POLICY_CACHE_ATTR, (user, effective_policy))
     except AttributeError:
@@ -399,6 +587,108 @@ def cel_resource(request, resource):
         # CEL reads the fields; operator functions still get the object.
         return policy.RequestResource(resource, resource.cel_resource(request))
     return resource
+
+
+def refusal_reasons(
+    request, permission: Permission, contexts: Iterable, resource
+) -> tuple[str, ...]:
+    """
+    Why `permission` is refused in `contexts` on `resource`: the message of
+    each condition the requester's policy (:func:`policy_for`) evaluates
+    there (:meth:`RootPolicy.explain`, context by context, each read as
+    :func:`context_name` reads it) that did not allow, in that order, each
+    message once. Conditions without a message add nothing. `resource` is
+    what the refused check read (:func:`cel_resource` for an object's).
+
+    It evaluates every condition again, so the checks' refusals defer it:
+    they give a function calling it as the `reasons` of their
+    `AccessDenied` (or to :func:`record_reasons`), called only when an error
+    answer reads them. An allowed request never calls it.
+    """
+    return _reasons(request, permission, ((c, resource) for c in contexts))
+
+
+def _reasons(request, permission, decided: Iterable[tuple]) -> tuple[str, ...]:
+    """:func:`refusal_reasons` of each (context, resource) of `decided`. Like
+    the checks, each ``str`` name is explained once, and of the names of no
+    context (`_Unnamed`, decided alike) only the first."""
+    effective_policy = policy_for(request)
+    reasons = {}  # Insertion-ordered: each message once, where first seen.
+    unnamed_read = False
+    read = set()
+    for context, resource in decided:
+        name = context_name(context)
+        if type(name) is _Unnamed:
+            if unnamed_read:
+                continue
+            unnamed_read = True
+        elif name in read:
+            continue
+        else:
+            read.add(name)
+        explanation = effective_policy.explain(permission, name, resource)
+        for result in explanation.conditions:
+            if (
+                result.decision is not policy.Decision.ALLOWED
+                and result.message is not None
+            ):
+                reasons.setdefault(result.message, None)
+    return tuple(reasons)
+
+
+#: The `HttpRequest` attribute holding the reasons of its last refusal.
+_RECORDED_REASONS = "_scoped_rbac_refusal_reasons"
+
+
+def _http_request(request):
+    """`request`'s ``HttpRequest``: the one a DRF ``Request`` wraps, else
+    `request` itself."""
+    return getattr(request, "_request", request)
+
+
+def record_reasons(request, reasons: Reasons) -> None:
+    """Record `reasons` as those of `request`'s last refusal (``()``: clear
+    them), for a check that answers with a ``bool`` rather than raising
+    `AccessDenied` (DRF's permission classes). As `AccessDenied`'s, they may
+    be a function of no arguments, called only when
+    :func:`recorded_reasons` reads them. It is held on the ``HttpRequest``,
+    so a DRF ``Request`` and its ``HttpRequest`` read the same record."""
+    setattr(_http_request(request), _RECORDED_REASONS, _deferred(reasons))
+
+
+def recorded_reasons(request) -> tuple[str, ...]:
+    """The reasons :func:`record_reasons` last recorded for `request`, else
+    ``()``; recorded as a function, computed now (once: then kept)."""
+    reasons = _recorded(request)
+    if callable(reasons):
+        reasons = _resolved(reasons)
+        setattr(_http_request(request), _RECORDED_REASONS, reasons)
+    return reasons
+
+
+def _recorded(request):
+    """What :func:`record_reasons` last recorded for `request`, as it holds
+    it (a function not yet called), else ``()``."""
+    return getattr(_http_request(request), _RECORDED_REASONS, ())
+
+
+def _union_of_reasons(recorded: Iterable) -> tuple[str, ...]:
+    """The messages of each of `recorded` (as :func:`record_reasons` holds
+    them), in order, each once."""
+    reasons = {}  # Insertion-ordered: each message once, where first seen.
+    for each in recorded:
+        reasons.update(dict.fromkeys(_resolved(each)))
+    return tuple(reasons)
+
+
+def _object_refusal(request, permission: Permission, obj, contexts) -> AccessDenied:
+    """The `AccessDenied` of `permission` refused on `obj` in `contexts` (as
+    :func:`may_act_on` reads them), with its reasons, deferred."""
+    return AccessDenied(
+        reasons=lambda: refusal_reasons(
+            request, permission, usable_contexts(contexts), cel_resource(request, obj)
+        )
+    )
 
 
 def cel_mapping(request, obj) -> Mapping:
@@ -790,7 +1080,7 @@ def check_object_access(
     if may_act_on(request, permission, obj, contexts):
         return
     if may_read(request, permission.resource_type, obj, contexts):
-        raise AccessDenied()
+        raise _object_refusal(request, permission, obj, contexts)
     raise ObjectNotFound()
 
 
@@ -884,7 +1174,9 @@ def authorize_request(
         if not _may_request_in(
             request, permission, names, resource, allow_undetermined=list_request
         ):
-            raise AccessDenied()
+            raise AccessDenied(
+                reasons=lambda: refusal_reasons(request, permission, names, resource)
+            )
         return
     # By type: isinstance would read a lazy object's __class__, evaluating it.
     if any(
@@ -903,6 +1195,7 @@ def authorize_request(
 
     unnamed_read = False
     read = set()
+    decided = []
     for name in names:
         if type(name) is _Unnamed:
             if unnamed_read:
@@ -922,7 +1215,10 @@ def authorize_request(
             allow_undetermined=list_request,
         ):
             return
-    raise AccessDenied()
+        decided.append((name, name_resource))
+    raise AccessDenied(
+        reasons=lambda: _reasons(request, permission, ((n, r()) for n, r in decided))
+    )
 
 
 def check_column_not_reserved(content) -> None:
@@ -972,8 +1268,18 @@ def _check_each_value(request, permission, column, resource) -> dict:
             value_resource,
             allow_undetermined=False,
         ):
-            raise AccessDenied()
+            raise AccessDenied(
+                reasons=functools.partial(
+                    _value_reasons, request, permission, name, value_resource
+                )
+            )
     return resources
+
+
+def _value_reasons(request, permission, name, value_resource) -> tuple[str, ...]:
+    """The reasons of `permission` refused in the value `name` of a list
+    column, on the object written there (`value_resource()`)."""
+    return refusal_reasons(request, permission, [name], value_resource())
 
 
 #: The JSON scalars that are not strings: one of each value is checked.
@@ -1132,11 +1438,15 @@ def recheck_saved(
     ``rbac_context``, whatever `contexts` says).
     """
     if not may_act_on(request, permission, obj, contexts):
-        raise AccessDenied()
+        raise _object_refusal(request, permission, obj, contexts)
     if new_rbac_context is not None and not may_act_in(
         request, permission, new_rbac_context, obj
     ):
-        raise AccessDenied()
+        raise AccessDenied(
+            reasons=lambda: refusal_reasons(
+                request, permission, [new_rbac_context], cel_resource(request, obj)
+            )
+        )
 
 
 _CANDIDATE_CHUNK_SIZE = 2000
@@ -1553,7 +1863,7 @@ class SaveCheck:
                     # rbac_context column (written by the create, as by an
                     # update that moves it), which objects are listed by.
                     column = getattr(persisted, "rbac_context", None)
-                    self.recheck(persisted, column)
+                    self._recheck(persisted, column)
         return checked[0] if isinstance(result, models.Model) else checked
 
     def update(
@@ -1584,8 +1894,18 @@ class SaveCheck:
                 column_before, column_after
             )
             self._check_reserved(persisted)
-            self.recheck(persisted, column_after if moved_column else None)
+            self._recheck(persisted, column_after if moved_column else None)
         return persisted
+
+    def _recheck(self, persisted: models.Model, column) -> None:
+        """`recheck`, whose refusal reads its reasons at once: in the
+        transaction, so they are those of the object as saved, not as the
+        rollback leaves the database."""
+        try:
+            self.recheck(persisted, column)
+        except AccessDenied as exc:
+            exc.reasons  # noqa: B018 (computed and kept)
+            raise
 
     def persisted(self, instance: models.Model, db: str) -> models.Model:
         """:func:`persisted_copy` of `instance` through `queryset`."""

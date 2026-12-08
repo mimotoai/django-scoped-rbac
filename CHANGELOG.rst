@@ -4,6 +4,61 @@ scoped_rbac Change Log
 
 .. current developments
 
+v0.13.0
+====================
+
+Grant conditions read the requester, and refusals carry their conditions'
+``reasons`` (#73). ``scoped_rbac.cel``'s public API and the ``/policy`` wire format
+are unchanged.
+
+**Added:**
+
+* ``SCOPED_RBAC["REQUEST_FIELDS"]``: a hook (a callable, or its dotted path)
+  ``(request, *, permission, context, resource) -> Mapping`` whose fields are
+  variables of grant conditions, with the resource's members. The default,
+  ``scoped_rbac.access.default_request_fields``, gives ``requester``:
+  ``{"iri": ...}``, or ``None`` when anonymous. An application's hook calls it and
+  extends its result. It is called lazily, at most once per resource and context
+  evaluated; one that raises or returns a non-mapping is logged at ERROR on
+  ``scoped_rbac.access`` and its conditions are ``UNDETERMINED``.
+* ``AccessDenied(message=None, *, reasons=())`` with ``.reasons``, and
+  ``access.refusal_reasons``. The 401 and 403 problems of both front ends carry a
+  ``reasons`` member (a list of strings) when it is not empty (with
+  ``UNIFORM_ERRORS`` off, where the framework's body is a mapping). A 404 never
+  does, nor an ``AccessDenied`` of a class answering another status. DRF's
+  ``IsAuthorized`` still returns ``False``, so ``|`` composition works, and
+  records the reasons on the request (``access.record_reasons``,
+  ``access.recorded_reasons``). ``AccessControlledAPIView`` clears that record
+  before its permission and object permission checks (cooperative: ``super()``
+  runs, and so do the checks of a mixin after it in the bases) and after each
+  passes, so a refusal by the view's own code after the checks carries none.
+* Known limitation: in ``[IsAuthorized | X, Y]``, where ``X`` overrules
+  ``IsAuthorized``'s refusal and ``Y`` then refuses without reasons of its own,
+  the 403 carries ``IsAuthorized``'s reasons (the requester's own policy's
+  messages, never another user's).
+* Reasons are deferred: ``reasons`` (of ``AccessDenied`` and of
+  ``record_reasons``) may be a function of no arguments, called when they are
+  first read, and every refusal of a policy decision gives one. They are computed
+  only for an error answer, so an allowed request costs nothing more, even where
+  a check on its way refused (a context of a multi-context object, a permission
+  composed with ``|``, a method an OPTIONS's ``Allow`` leaves out).
+
+**Changed:**
+
+* ``scoped_rbac.access.policy_for(request)`` returns a ``RequestPolicy``, a
+  ``RootPolicy`` subclass bound to the request, so every evaluation sees the
+  request fields. It pickles as a plain ``RootPolicy`` of the same node (without
+  the request), and ``RequestPolicy.from_json`` returns a ``RootPolicy``.
+* **Breaking:** the request fields **win** over the resource's members and over any
+  body field in conditions: a field named ``requester``, or any field an
+  application's hook supplies, is now shadowed. Rename such a field, or read it
+  another way. A hook that does not return ``requester`` leaves it readable from
+  the resource or the body: call ``default_request_fields`` and extend its result.
+
+**Docs:**
+
+* Policies, "Conditions that read the requester", and the ``/policy`` note.
+
 v0.12.1
 ====================
 
