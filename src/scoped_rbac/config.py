@@ -1,0 +1,349 @@
+"""Configuration of the policy engine, without Django.
+
+The settings are those of ``SCOPED_RBAC`` (see :mod:`scoped_rbac.conf`):
+:func:`configure` sets them directly, in any of the forms ``SCOPED_RBAC`` takes.
+:func:`current` is the configured :class:`Settings`; else those of the provider
+(in a Django process, :mod:`scoped_rbac.conf` provides ``settings.SCOPED_RBAC``);
+else the defaults.
+"""
+
+import importlib
+from collections.abc import Mapping
+
+
+class ConfigurationError(Exception):
+    """A setting that cannot be used. Inside a Django process, configuration
+    errors are also Django's ``ImproperlyConfigured``."""
+
+
+_error_class = ConfigurationError
+
+
+def set_configuration_error_class(cls):
+    """Raise configuration errors as instances of `cls`, a subclass of
+    :class:`ConfigurationError`."""
+    global _error_class
+    if not (isinstance(cls, type) and issubclass(cls, ConfigurationError)):
+        raise TypeError(f"{cls!r} is not a subclass of ConfigurationError")
+    _error_class = cls
+
+
+def configuration_error(message):
+    """A configuration error with `message`, of the registered class."""
+    return _error_class(message)
+
+
+def import_string(dotted_path):
+    """The attribute or class named by the last part of `dotted_path`, imported
+    from the module the rest names. ``ImportError`` if it cannot be."""
+    try:
+        module_path, class_name = dotted_path.rsplit(".", 1)
+    except ValueError as err:
+        raise ImportError(f"{dotted_path} doesn't look like a module path") from err
+
+    module = importlib.import_module(module_path)
+    try:
+        return getattr(module, class_name)
+    except AttributeError as err:
+        raise ImportError(
+            f'Module "{module_path}" does not define a "{class_name}" attribute/class'
+        ) from err
+
+
+DEFAULTS = {
+    "POLICY_FOR_AUTHENTICATED": "scoped_rbac.policy.POLICY_FALSE",
+    "POLICY_FOR_STAFF": "scoped_rbac.policy.POLICY_FALSE",
+    "POLICY_FOR_UNAUTHENTICATED": "scoped_rbac.policy.POLICY_FALSE",
+    "CEL_FUNCTIONS": None,
+    "OPERATORS": None,
+    "UNIFORM_ERRORS": True,
+    "USER_IRI": "scoped_rbac.iris.default_user_iri",
+    "USER_FROM_IRI": "scoped_rbac.iris.default_user_from_iri",
+    "REQUEST_FIELDS": "scoped_rbac.access.default_request_fields",
+    "NINJA_USER": None,
+    "CONDITIONAL_LIST_MAX_ROWS": 10_000,
+}
+
+
+class Settings:
+    """Lazy loading and resolution of `scoped_rbac` settings."""
+
+    def __init__(self, sources):
+        self._sources = sources
+        self._resolved_sources = None
+        self._policy_for_unauthenticated = None
+        self._policy_for_authenticated = None
+        self._policy_for_staff = None
+        self._cel_functions = None
+        self._cel_environment = None
+        self._operators = None
+        self._hooks = {}
+
+    @property
+    def policy_for_unauthenticated(self):
+        if self._policy_for_unauthenticated is None:
+            self._policy_for_unauthenticated = self.resolve_policy(
+                "POLICY_FOR_UNAUTHENTICATED"
+            )
+        return self._policy_for_unauthenticated
+
+    @property
+    def policy_for_authenticated(self):
+        if self._policy_for_authenticated is None:
+            self._policy_for_authenticated = self.resolve_policy(
+                "POLICY_FOR_AUTHENTICATED"
+            )
+        return self._policy_for_authenticated
+
+    @property
+    def policy_for_staff(self):
+        if self._policy_for_staff is None:
+            self._policy_for_staff = self.resolve_policy("POLICY_FOR_STAFF")
+        return self._policy_for_staff
+
+    @property
+    def cel_functions(self):
+        if self._cel_functions is None:
+            self._cel_functions = self.resolve_dict_setting("CEL_FUNCTIONS")
+            self._cel_functions.update(REGISTERED_CEL_FUNCTIONS)
+        return self._cel_functions
+
+    @property
+    def cel_environment(self):
+        if self._cel_environment is None:
+            from scoped_rbac.cel import new_environment
+
+            try:
+                self._cel_environment = new_environment(self.cel_functions)
+            except (TypeError, ValueError, ImportError) as exc:
+                raise configuration_error(
+                    f'SCOPED_RBAC["CEL_FUNCTIONS"] cannot be registered: {exc}'
+                ) from exc
+        return self._cel_environment
+
+    @property
+    def operators(self):
+        if self._operators is None:
+            self._operators = self.resolve_dict_setting("OPERATORS")
+            self._operators.update(REGISTERED_OPERATORS)
+        return self._operators
+
+    def hook(self, key):
+        """The callable of setting `key` (the last source's value, else the
+        default), with a dotted path imported."""
+        if key not in self._hooks:
+            value = DEFAULTS[key]
+            for source in self.sources:
+                value = source.get(key, value)
+            if isinstance(value, str):
+                value = import_string(value)
+            self._hooks[key] = value
+        return self._hooks[key]
+
+    def raw(self, key):
+        """The value of setting `key` as configured (the last source's, else
+        the default), a dotted path not imported."""
+        value = DEFAULTS[key]
+        for source in self.sources:
+            value = source.get(key, value)
+        return value
+
+    def conditional_list_max_rows(self):
+        value = DEFAULTS["CONDITIONAL_LIST_MAX_ROWS"]
+        for source in self.sources:
+            value = source.get("CONDITIONAL_LIST_MAX_ROWS", value)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise configuration_error(
+                'SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"] must be a positive int, '
+                f"not {value!r}"
+            )
+        return value
+
+    def uniform_errors(self, front_end):
+        value = True
+        for source in self.sources:
+            value = source.get("UNIFORM_ERRORS", value)
+        if isinstance(value, dict):
+            return bool(value.get(front_end, True))
+        return bool(value)
+
+    @property
+    def sources(self):
+        if self._resolved_sources is None:
+            self._resolved_sources = [
+                self.resolve_source(source) for source in self._sources
+            ]
+        return self._resolved_sources
+
+    def resolve_source(self, source):
+        if isinstance(source, str):
+            source = import_string(source)
+        if callable(source):
+            source = source()
+        return source
+
+    def resolve_policy(self, policy_key):
+        from scoped_rbac.policy import (
+            POLICY_FALSE,
+            Policy,
+            RootPolicy,
+            policy_from_json,
+        )
+
+        result = POLICY_FALSE
+        for source in self.sources:
+            value = source.get(policy_key, POLICY_FALSE)
+            if isinstance(value, str):
+                value = import_string(value)
+            if callable(value):
+                value = value()
+            if not isinstance(value, Policy):
+                value = policy_from_json(value)
+
+            if isinstance(value, RootPolicy):
+                result = result.sum_with(value.policy)
+            else:
+                result = result.sum_with(value)
+        return result
+
+    def resolve_dict_setting(self, setting_key):
+        result = {}
+        for source in self.sources:
+            value = source.get(setting_key, {})
+            if isinstance(value, str):
+                try:
+                    value = import_string(value)
+                except ImportError as exc:
+                    raise configuration_error(
+                        f'SCOPED_RBAC["{setting_key}"] names {value!r}, which '
+                        f"cannot be imported: {exc}"
+                    ) from exc
+            if callable(value):
+                value = value()
+            if not isinstance(value, Mapping):
+                raise configuration_error(
+                    f'SCOPED_RBAC["{setting_key}"] must be a mapping (or the dotted '
+                    f"path of one, or a callable returning one), not {value!r}"
+                )
+            result.update(value)
+        return result
+
+
+REGISTERED_CEL_FUNCTIONS = {}
+
+
+def register_cel_function(name, func):
+    global REGISTERED_CEL_FUNCTIONS
+    REGISTERED_CEL_FUNCTIONS[name] = func
+
+
+REGISTERED_OPERATORS = {}
+
+
+def register_operator(name, func):
+    global REGISTERED_OPERATORS
+    REGISTERED_OPERATORS[name] = func
+
+
+#: The :class:`Settings` set by :func:`configure`, until :func:`reset`.
+_configured = None
+#: The settings without configuration or provider, built when first needed.
+_default = None
+#: A callable returning the :class:`Settings` when none are configured (in a
+#: Django process, :func:`scoped_rbac.conf.scoped_rbac_settings`), or ``None``.
+_provider = None
+
+
+def configure(sources):
+    """Configure the engine with `sources`, in the forms of ``SCOPED_RBAC``: a
+    mapping of settings, the dotted path of one, a callable returning one, or a
+    list of these (merged in order, the last winning). A dotted path or callable
+    at the top may also give such a list. Returns the :class:`Settings`, which
+    :func:`current` returns until :func:`reset` (or :func:`configure` again).
+    Nothing is resolved until it is read."""
+    global _configured
+    if isinstance(sources, str):
+        sources = import_string(sources)
+    if callable(sources):
+        sources = sources()
+    sources = list(sources) if isinstance(sources, list) else [sources]
+    _configured = Settings(sources)
+    return _configured
+
+
+def reset():
+    """Forget the configured settings (and the defaults built so far):
+    :func:`current` is then the provider's settings, or the defaults."""
+    global _configured, _default
+    _configured = None
+    _default = None
+
+
+def set_provider(provider):
+    """`provider`, a callable returning a :class:`Settings`, gives
+    :func:`current` when nothing is configured; ``None`` for none."""
+    global _provider
+    _provider = provider
+
+
+def current():
+    """The :class:`Settings` in use: those configured (:func:`configure`), else
+    the provider's (:func:`set_provider`), else the defaults."""
+    global _default
+    if _configured is not None:
+        return _configured
+    if _provider is not None:
+        return _provider()
+    if _default is None:
+        _default = Settings([{}])
+    return _default
+
+
+def operators():
+    """The policy operators, by name: the ``OPERATORS`` setting, with those of
+    :func:`register_operator`."""
+    return current().operators
+
+
+def cel_functions():
+    """The CEL extension functions, by name: the ``CEL_FUNCTIONS`` setting,
+    with those of :func:`register_cel_function`."""
+    return current().cel_functions
+
+
+def cel_environment():
+    """The CEL environment, with :func:`cel_functions` registered, in which
+    policy expressions are compiled."""
+    return current().cel_environment
+
+
+def policy_for_unauthenticated():
+    """The policy of every unauthenticated user (``POLICY_FOR_UNAUTHENTICATED``)."""
+    return current().policy_for_unauthenticated
+
+
+def policy_for_authenticated():
+    """The base policy of every authenticated user (``POLICY_FOR_AUTHENTICATED``)."""
+    return current().policy_for_authenticated
+
+
+def policy_for_staff():
+    """The policy of staff users (``POLICY_FOR_STAFF``)."""
+    return current().policy_for_staff
+
+
+def conditional_list_max_rows():
+    """The most objects a list evaluates a conditional grant on, one by one
+    (``CONDITIONAL_LIST_MAX_ROWS``, a positive ``int``)."""
+    return current().conditional_list_max_rows()
+
+
+def request_fields_hook():
+    """The function giving the fields a grant's condition reads beside the
+    resource's own (``REQUEST_FIELDS``)."""
+    return current().hook("REQUEST_FIELDS")
+
+
+def user_iri_hook():
+    """The function giving a user's IRI (``USER_IRI``)."""
+    return current().hook("USER_IRI")
