@@ -396,6 +396,13 @@ and for every method; a readable object whose method is not permitted is a 403 (
 for the anonymous user). A 304, 412 or 428 is decided after both checks, so it never
 distinguishes a hidden object from a missing one (see :ref:`Semantic HTTP`).
 
+A 401 or 403 problem carries a ``reasons`` member, a list of strings, when the
+refusal has reasons (the messages of the conditions that did not allow it), and
+none otherwise. A 404 never does. ``IsAuthorized`` still returns ``False``
+(``|`` composition works) and records them on the request. With ``UNIFORM_ERRORS``
+off for ``"drf"``, the member is added where the body is a mapping. See
+:ref:`Policies`.
+
 Lists
 =====
 

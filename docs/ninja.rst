@@ -250,8 +250,13 @@ update, the saved instance or ``None`` (``save=obj.save``: the instance); for a
 create, the created instance, or a non-empty list, tuple or ``QuerySet`` of
 them, which is all it can check: any other result (``None``, an empty one, a
 str, bytes, mapping, iterator or generator) is rolled back with a
-``TypeError``. Handlers
-must be ``def``, not ``async def``.
+``TypeError``. The blocks are synchronous functions (the access core does
+synchronous database work), so an ``async def`` handler calls one it uses itself
+(``authorized_list``, ``authorize_write``, ``save_checked``) through
+``sync_to_async``; the ones given to scrudful as hooks (``rbac_load``,
+``item_check``, ``list_check``) run in a thread there, so such an operation may be
+``async def``. A refusal's ``reasons`` are then worked out in the check, in that
+thread, not in the error handler (which ninja runs on the event loop).
 
 The body a PUT's ``rbac_load`` (and ``authorize_write`` given
 ``request_content(request)``) authorizes is the body the operation's parameters
@@ -498,6 +503,10 @@ type (including ``+json`` types) as 415 ``unsupported_media_type``, and ninja's 
 for a method no operation of a path serves as DRF's 405, ``Allow`` included
 (ninja's own 405, or on a ``ScrudfulRouter`` path scrudful's; not on its HSR
 routes, public as scrudful serves them).
+
+A 401 or 403 problem carries a ``reasons`` member, a list of strings, when the
+refusal has reasons, and none otherwise; a 404 never does. The member is identical
+on DRF.
 
 ``UNIFORM_ERRORS``
 ------------------

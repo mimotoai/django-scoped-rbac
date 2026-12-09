@@ -1134,6 +1134,42 @@ def test_an_access_error_with_a_field_answers_as_its_class(
     assert "errors" not in response.json()
 
 
+class NoSuperDenied(access.AccessDenied):
+    def __init__(self):  # Does not call super().__init__.
+        self.message = "Not yours."
+
+
+class NoSuperNoMessageDenied(access.AccessDenied):
+    def __init__(self):  # Neither calls super().__init__ nor sets a message.
+        pass
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize(
+    "error, detail",
+    [
+        (NoSuperDenied, "Not yours."),
+        (NoSuperNoMessageDenied, access.AccessDenied.default_message),
+    ],
+)
+def test_an_access_error_that_skips_init_answers_without_reasons(
+    user, hook, front_end, error, detail
+):
+    grant(user, {"http.POST": [EXAMPLE]}, "A")
+
+    def contexts_from(body):
+        raise error()
+
+    hook(contexts_from)
+
+    response = send(user, "POST", HOOKED[front_end], {"rbac_context": "A", "name": "x"})
+
+    assert response.status_code == 403, response.content
+    assert response.json()["code"] == "permission_denied"
+    assert response.json()["detail"] == detail
+    assert "reasons" not in response.json()
+
+
 # A PATCH into a reserved context is refused (400) alike on both front ends:
 # after the save on DRF and crud_router (rolled back), before it with
 # rbac_load alone.

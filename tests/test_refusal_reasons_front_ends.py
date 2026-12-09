@@ -224,7 +224,7 @@ def test_composed_permission_still_ors(user, other):
 
 
 # The record is cleared around DRF's checks (DRF), so a refusal after them
-# carries none; within a check, a known limitation (see the first test).
+# carries none; within a check, a known limitation (see the xfail test).
 
 
 def call_with_record(viewset, user, method, data, pk, stale=()):
@@ -239,18 +239,23 @@ def call_with_record(viewset, user, method, data, pk, stale=()):
     return viewset.as_view({method: action})(request, pk=str(pk)).render()
 
 
-def test_a_later_permission_refusing_carries_the_overruled_reasons(user, other):
-    # The documented known limitation: the record is cleared around DRF's
-    # whole check (cooperative, through super()), not before each permission,
-    # so a later permission refusing without reasons of its own, after
-    # AllowAny overruled IsAuthorized, answers with IsAuthorized's reasons:
-    # the requester's own policy's messages.
+@pytest.mark.xfail(
+    strict=True,
+    reason="known limitation (#78): the record of reasons is cleared around DRF's "
+    "whole check, not before each permission, so a later permission refusing "
+    "without reasons of its own, after AllowAny overruled IsAuthorized, carries "
+    "IsAuthorized's overruled reasons",
+)
+def test_a_later_permission_refusing_carries_no_overruled_reasons(user, other):
+    # The correct answer: DenyAll refuses without reasons of its own, so the
+    # 403 carries none, not the requester's own policy's messages that
+    # AllowAny overruled.
     grant_named_put(user)
     view = with_permissions(NamedModelViewSet, IsAuthorized | AllowAny, DenyAll)
     body = {"rbac_context": "A", "name": "zzz"}
     refused = call_with_record(view, user, "put", body, other.pk)
     assert refused.status_code == 403, refused.content
-    assert problem_body(refused)["reasons"] == [MESSAGE]
+    assert "reasons" not in problem_body(refused)
 
 
 class RefusedUpdate(NamedModelViewSet):

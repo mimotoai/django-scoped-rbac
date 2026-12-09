@@ -1,6 +1,7 @@
 """Grant conditions read the requester: the ``REQUEST_FIELDS`` hook and the
 policy ``access.policy_for`` binds to the request (issue #73)."""
 
+import copy
 import logging
 import pickle
 
@@ -238,3 +239,28 @@ def test_anonymous_requester_is_null(settings):
     effective = access.policy_for(request_by(AnonymousUser()))
     assert effective.should_allow(P, "A", {}) is True
     assert effective.should_allow(Permission("http.PUT", EXAMPLE), "A", {}) is False
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("duplicate", [copy.copy, copy.deepcopy])
+def test_a_copy_of_a_bound_policy_is_bound_to_the_same_request(user, duplicate):
+    grant(user, {"http.GET": [{EXAMPLE: {"condition": "requester.iri == name"}}]}, "A")
+    request = request_by(user)
+    bound = access.policy_for(request)
+    duplicated = duplicate(bound)
+    assert isinstance(duplicated, access.RequestPolicy)
+    assert duplicated is not bound
+    assert duplicated.request is request
+    resource = {"name": user_link(user)}
+    assert duplicated.evaluate(P, "A", resource) is Decision.ALLOWED
+    assert duplicated.evaluate(P, "A", {"name": "x"}) is Decision.DENIED
+    assert duplicated.should_allow(P, "A", resource) is True
+
+
+@pytest.mark.django_db
+def test_a_deep_copy_keeps_one_copy_of_a_shared_bound_policy(user):
+    bound = access.policy_for(request_by(user))
+    first, second = copy.deepcopy([bound, bound])
+    assert first is second
+    assert first is not bound
+    assert isinstance(first, access.RequestPolicy)

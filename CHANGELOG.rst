@@ -4,7 +4,59 @@ scoped_rbac Change Log
 
 .. current developments
 
-v0.13.0
+v0.13.2
+====================
+
+**Added:**
+
+* The public names 0.13.1's entry left out: ``scoped_rbac.access.RequestFieldsResource``
+  (what a condition reads for a request: the resource's fields with the
+  ``REQUEST_FIELDS`` hook's), ``conf.DEFAULTS["REQUEST_FIELDS"]`` (the default hook,
+  ``scoped_rbac.access.default_request_fields``), the ``scoped_rbac.problems``
+  helpers ``reasons_member`` and ``access_error_reasons`` (the ``reasons`` member
+  of a 401 or 403), and the ``reasons=`` keyword of ``problems.error_problem``
+  and of ``AccessDenied``.
+* Documentation: ``docs/policies.rst`` describes the misconfigured hook and the
+  copies of a bound policy; ``docs/semantic_http.rst``, ``docs/drf.rst`` and
+  ``docs/ninja.rst`` describe the optional ``reasons`` member of 401 and 403
+  problems (absent when there are none, never on a 404); the README has an
+  "Upgrading from 0.12" section (a resource field named ``requester`` is shadowed
+  by the request field).
+
+**Fixed:**
+
+* The first example of "Conditions that read the requester" in
+  ``docs/policies.rst`` granted nothing (a string value in the dict form is a
+  resource type IRI); it is now in the list form, and a test checks it (#75).
+* The docs overstated two things of ``REQUEST_FIELDS`` (#78): a failing hook
+  makes undetermined every condition that reads a variable (a request field or
+  a member of the resource; ``true`` and operators still decide), and the hook
+  is not cached: it runs on every evaluation (three times on one refused object
+  check), not "at most once per resource and context".
+* An ``async def`` ninja operation's 401 or 403 computes its ``reasons`` in the
+  check, in the thread it runs in, not in the error handler, which ninja calls
+  on the event loop (#74). A model whose ``to_cel()`` queries no longer turns a
+  refusal into a 500 (``SynchronousOnlyOperation``), and a ``REQUEST_FIELDS``
+  hook that queries no longer logs a false "hook failed" ERROR on
+  ``scoped_rbac.access``. Covered: ``item_check``, ``rbac_load``,
+  ``list_check``, ``authorized_list`` and ``authorize_write`` (called through
+  ``sync_to_async``); ``save_checked`` already computed them in its
+  transaction. A sync operation still computes them only for an error answer,
+  and an OPTIONS's ``Allow`` checks never do. The docs also no longer say the
+  ninja blocks need ``def`` handlers: an ``async def`` operation is supported.
+* A ``SCOPED_RBAC["REQUEST_FIELDS"]`` that is a dotted path that does not import
+  no longer raises on every condition check (a 500): it is handled as a hook
+  that raises, logged at ERROR on ``scoped_rbac.access`` naming the setting's
+  value, conditions reading a variable undetermined, conditions reading none still
+  decided. A ``None`` or non-callable value was already handled so (#78).
+* An ``AccessError`` subclass whose ``__init__`` does not call
+  ``super().__init__`` answers with no ``reasons`` instead of a 500, and, when it
+  sets no ``message`` either, with its class's ``default_message`` (#78).
+* ``copy.copy`` and ``copy.deepcopy`` of the policy ``policy_for`` returns give a
+  policy bound to the same request, evaluating alike; it used to lose the
+  request, so conditions reading ``requester`` came out undetermined (#78).
+
+v0.13.1
 ====================
 
 Grant conditions read the requester, and refusals carry their conditions'

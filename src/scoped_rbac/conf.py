@@ -176,6 +176,13 @@ def request_fields_hook():
     :func:`scoped_rbac.access.default_request_fields`, gives ``requester``. An
     application's hook calls it and extends what it returns.
 
+    The hook is called when a condition reads a field, on every evaluation (it
+    is not cached). One that raises or returns a non-mapping, or a setting that
+    does not resolve to a callable (``None``, a non-callable, a dotted path that
+    does not import), is logged at ERROR on ``scoped_rbac.access``: conditions
+    that read a variable (a request field or a member of the resource) are then
+    undetermined, those that read none still decide.
+
     A hook relies on `permission`, not on ``request.method``: `request` is
     whichever first built the request's cached policy, a DRF ``Request`` or
     the ``HttpRequest`` it wraps, or the copy of an OPTIONS on which scrudful
@@ -191,6 +198,11 @@ def request_fields_hook():
        }
     """
     return scoped_rbac_settings().hook("REQUEST_FIELDS")
+
+
+def request_fields_setting():
+    """``SCOPED_RBAC["REQUEST_FIELDS"]`` as configured, not resolved."""
+    return scoped_rbac_settings().raw("REQUEST_FIELDS")
 
 
 def ninja_user_hook():
@@ -277,6 +289,14 @@ class Settings:
                 value = import_string(value)
             self._hooks[key] = value
         return self._hooks[key]
+
+    def raw(self, key):
+        """The value of setting `key` as configured (the last source's, else
+        the default), a dotted path not imported."""
+        value = DEFAULTS[key]
+        for source in self.sources:
+            value = source.get(key, value)
+        return value
 
     def conditional_list_max_rows(self):
         value = DEFAULTS["CONDITIONAL_LIST_MAX_ROWS"]

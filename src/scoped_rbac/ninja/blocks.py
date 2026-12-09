@@ -481,6 +481,24 @@ def _item_request(
     return permission, [SOME_CONTEXT], None, False
 
 
+#: The request attribute marking a request an ``async def`` view serves (a
+#: path with an async operation, :func:`_wrap_view`): its error handlers run on
+#: the event loop.
+_ASYNC_VIEW_ATTR = "_scoped_rbac_async_view"
+
+
+def _read_reasons_off_the_loop(request, exc: access.AccessError) -> None:
+    """Compute `exc`'s reasons now, in the check that raises it, when an async
+    view serves `request`: computing them evaluates the refused conditions
+    again, which may query (a model's ``to_cel()``, the ``REQUEST_FIELDS``
+    hook), and the error handler reading them runs on the event loop. The
+    check runs in a thread (scrudful runs a sync hook through
+    ``sync_to_async``, as a handler runs a sync block). On a sync view they
+    stay deferred, read only when an error answer reads them."""
+    if getattr(request, _ASYNC_VIEW_ATTR, False):
+        exc.reasons  # noqa: B018 (computed and kept)
+
+
 def _options_denials(hook: Callable[..., Any]) -> Callable[..., Any]:
     """`hook` (a ``before`` or ``load`` given to scrudful) raising, while
     scrudful checks a method for an OPTIONS's ``Allow`` (scrudful 0.10), the
@@ -489,7 +507,8 @@ def _options_denials(hook: Callable[..., Any]) -> Callable[..., Any]:
     :class:`access.ObjectNotFound` (hidden == missing: the OPTIONS's 404, or
     the method left out). scrudful checks each method on a copy of the request
     with that method, whose ``META["REQUEST_METHOD"]`` stays ``"OPTIONS"``.
-    Any other request raises the ``AccessError`` family, as before."""
+    Any other request raises the ``AccessError`` family, as before (on an
+    async view, with its reasons computed: :func:`_read_reasons_off_the_loop`)."""
 
     @functools.wraps(hook)
     def checked(request, *args, **kwargs):
@@ -497,6 +516,7 @@ def _options_denials(hook: Callable[..., Any]) -> Callable[..., Any]:
             return hook(request, *args, **kwargs)
         except (access.AccessDenied, access.ObjectNotFound) as exc:
             if request.META.get("REQUEST_METHOD") != "OPTIONS":
+                _read_reasons_off_the_loop(request, exc)
                 raise
             if isinstance(exc, access.ObjectNotFound):
                 raise Http404(exc.message) from exc
@@ -738,14 +758,19 @@ def authorized_list(
     (403 without the permission anywhere): :func:`access.authorized_list`.
     A list operation makes it in its ``after_throttles`` (:func:`list_check`),
     so that it comes after the throttles and before the page parameters, as in
-    DRF."""
+    DRF. On an async view its refusal's reasons are computed before it is
+    raised (:func:`_read_reasons_off_the_loop`)."""
     resolve_user(request)
-    return access.authorized_list(
-        request,
-        queryset,
-        _permission(request, f"{iri}/list"),
-        contexts_for=contexts_for,
-    )
+    try:
+        return access.authorized_list(
+            request,
+            queryset,
+            _permission(request, f"{iri}/list"),
+            contexts_for=contexts_for,
+        )
+    except access.AccessDenied as exc:
+        _read_reasons_off_the_loop(request, exc)
+        raise
 
 
 _LIST_ROWS_ATTR = "_scoped_rbac_list_rows"
@@ -841,21 +866,27 @@ def authorize_write(
     the default ``""`` for a POST or a PUT, ``SOME_CONTEXT`` for a PATCH, see
     :func:`access.request_contexts`), for `resource`: pass the raw body,
     ``request_content(request)``, as DRF's ``IsAuthorized`` does, not a validated
-    payload (whose defaults would decide conditions on fields the body omits)."""
+    payload (whose defaults would decide conditions on fields the body omits).
+    On an async view (called through ``sync_to_async``) its refusal's reasons
+    are computed before it is raised (:func:`_read_reasons_off_the_loop`)."""
     resolve_user(request)
     contexts, default_resource, written = access.request_contexts(
         request.method, resource, contexts, put_keeps_context=False
     )
     # Contexts the body writes are refused if reserved, whatever `resource` is
     # (a mapping, a list, a payload); the library's SOME_CONTEXT is not.
-    access.authorize_request(
-        request,
-        _permission(request, iri),
-        contexts,
-        resource if written else default_resource,
-        list_request=False,
-        written=written,
-    )
+    try:
+        access.authorize_request(
+            request,
+            _permission(request, iri),
+            contexts,
+            resource if written else default_resource,
+            list_request=False,
+            written=written,
+        )
+    except access.AccessDenied as exc:
+        _read_reasons_off_the_loop(request, exc)
+        raise
 
 
 def _written_contexts(contexts_for):
@@ -1638,6 +1669,7 @@ def _wrap_view(api, callback, mark):
 
             @functools.wraps(callback)
             async def view(request, *args, **kwargs):
+                setattr(request, _ASYNC_VIEW_ATTR, True)
                 if access.checks_allow(request):
                     return await sync_to_async(_rewritten_options)(api, request)
                 try:
