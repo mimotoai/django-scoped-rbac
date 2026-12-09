@@ -162,9 +162,12 @@ Each phase ships on its own and leaves every existing suite green unchanged.
   - Engine-level settings: `DEFAULT_*` policies, `CEL_FUNCTIONS`, `OPERATORS`,
     `REQUEST_FIELDS`, `CONDITIONAL_LIST_MAX_ROWS`, `USER_IRI`.
   - Web-level settings: `UNIFORM_ERRORS`, `NINJA_USER`, `USER_FROM_IRI`.
-- **CEL errors:** `cel.py` raises `ConfigurationError`, which subclasses
-  `ImproperlyConfigured` when Django is importable, so existing `except` clauses
-  still match. Use `importlib` instead of `import_string`.
+- **Configuration errors:** `config.ConfigurationError` is neutral and has a
+  registered error class: `config.configuration_error()` builds an instance of the
+  class set with `config.set_configuration_error_class()`. Importing `conf`
+  registers `DjangoConfigurationError(ConfigurationError, ImproperlyConfigured)`,
+  so under Django existing `except ImproperlyConfigured` clauses still match.
+  `config` uses `importlib` instead of Django's `import_string`.
 - **Definitions:** move the role-definition checker out of `models.py`.
 - **Layering:** fix the `iris.role_iri` inversion; it currently reaches up into
   the DRF and ninja modules.
@@ -182,7 +185,7 @@ Each phase ships on its own and leaves every existing suite green unchanged.
   `scoped_rbac_core/` directory from the Django dist: moving it to the core
   dist later would trigger the pip deletion hazard. The rule: a file the Django
   dist has ever shipped stays in the Django dist, as a shim if necessary.
-- **Release:** 0.14.0, with no public API change.
+- **Release:** 0.14.0, with no breaking change to the existing public API.
 
 ### Phase 2: ports and engine extraction (still one dist)
 
@@ -212,6 +215,17 @@ Each phase ships on its own and leaves every existing suite green unchanged.
 - **Tests and guards:** the wheel-file-list test, the import-linter contract, the
   import-blocking test re-pointed at `scoped_rbac_core`, and the clean-venv
   core-only install job.
+- **Gates the phase 1 review found:**
+  - `config.DEFAULTS` names Django-side functions by dotted path
+    (`scoped_rbac.access.default_request_fields`, `scoped_rbac.iris.default_user_iri`,
+    `default_user_from_iri`); import-linter cannot see strings, so a test must
+    check that the neutral defaults import nothing Django-side, or the defaults
+    must move out of the neutral module.
+  - Web-level settings (`UNIFORM_ERRORS`, `NINJA_USER`, `USER_FROM_IRI`) are still
+    in the core `DEFAULTS` and `Settings`; they belong to the Django side.
+  - One shared sources normalizer for `conf` and `configure()`: today a
+    `SCOPED_RBAC` list holds only dotted paths, while `configure()` also accepts
+    mappings and callables in a list.
 - **Release:** first lockstep release of both dists (0.15.0).
 - **Downstream check:** scrud-django's suite must pass unchanged against it.
 

@@ -14,6 +14,7 @@ uv sync                                   # .venv with dev deps (default group)
 uv run pytest                             # tests + coverage
 uv run pytest --no-cov "tests/test_rest.py::test_put_permissions"
 uv run ruff check && uv run ruff format --check
+uv run lint-imports                       # the engine imports no Django-side module
 uv run --group docs make -C docs html     # docs → build/sphinx/html
 uv lock                                   # after any pyproject.toml dependency change
 SCOPED_RBAC_BUILD_TESTS=1 uv run pytest --no-cov tests/test_semantic.py -k wheel  # real `uv build`
@@ -36,13 +37,15 @@ A PostToolUse hook ruff-formats Python files after each edit.
   `PolicySet` / `PolicyDict` / `ExpressionList` / `CompoundPolicy` are deprecated
   functions returning nodes.
 - Framework-neutral modules (no `django`, `rest_framework`, `ninja`, `scrudful`, nor
-  Django-side `scoped_rbac` modules; import-linter enforces it, and the `test-core`
-  CI job runs `tests/core` with Django absent): `__init__`, `bodies`, `cel`,
+  Django-side `scoped_rbac` modules; import-linter enforces it for the modules
+  listed here except `__init__` (which imports only `importlib.metadata`), and the
+  `test-core` CI job runs `tests/core` with Django absent): `__init__`, `bodies`, `cel`,
   `config` (`configure`/`current`/`reset`, `ConfigurationError`; `conf` installs
   the Django provider), `contexts`, `definitions`, `engine` (`build_policy`,
   `sum_policies`, `ALLOWED`, `NOT_ALLOWED`), `errors`, `policy`, `rbac_contexts`,
-  `registry`. See `docs/engine.rst`. Never add `scoped_rbac_core/` to this dist.
-- `access.py` — framework-neutral authorization core (no web framework imports):
+  `registry`. See `docs/engine.rst`. Never add `scoped_rbac_core/` to this dist:
+  pip deletes files that moved between dists on upgrade.
+- `access.py` — front-end-neutral (no DRF or ninja) authorization core; needs Django (ORM):
   `policy_for`, the `AccessError` family, `authorize_request`/`authorized_list`/
   `authorized_object`, `SaveCheck`, `scope_by_context`, `body_contexts`. Both
   front ends call it, in the same order of checks. Writes: the request check is
@@ -92,8 +95,11 @@ A PostToolUse hook ruff-formats Python files after each edit.
   `__`-prefixed context are rejected. Overrides must call `super()`.
 - `filters.py` — `RbacFilter` restricts querysets to `rbac_context__in` the user's
   contexts.
-- `conf.py` — lazy resolution of the `SCOPED_RBAC` setting (dict, dotted path,
-  callable, or list of these, merged). Cached in the global `RESOLVED_SETTINGS`.
+- `conf.py` — the Django adapter of `config`: provides `settings.SCOPED_RBAC` to
+  `config.current()` (dict, dotted path, callable, or list of dotted paths, merged),
+  cached in `RESOLVED_SETTINGS`, which resets on `setting_changed`; registers
+  `DjangoConfigurationError` (also `ImproperlyConfigured`) as the error class and
+  Django's lazy types as one-context values.
 - `cel.py` — **public API** over Google's `cel-expr-python`: `compile_expression`,
   `is_true`, `new_environment`, `function_decl`, `InvalidExpression`. Used by
   `policy.Expression` and by the downstream `scrud-django` project — keep these
@@ -113,6 +119,9 @@ A PostToolUse hook ruff-formats Python files after each edit.
 
 ## Testing gotchas
 
+- `tests/core` must not import Django (it also runs with Django not installed); it
+  configures the engine through the `core_config` fixture (`tests/core/conftest.py`).
+  `config.configure()` warns under Django; pytest's `filterwarnings` ignores that.
 - Test Django settings live in `tests/conftest.py::pytest_configure`, not a module.
 - REST tests (`tests/test_rest.py`, `tests/test_multiple_contexts.py`) use safetydance
   0.5 scripted steps: `@test_context` (below the `pytest.mark`s), steps registered
@@ -120,7 +129,7 @@ A PostToolUse hook ruff-formats Python files after each edit.
   (`Http.response`, `Http.api_client`). `@test_context` stores fixtures and
   parametrize arguments by name, so don't add `@context_data` fields named like
   them. Steps return what they create.
-- Python 3.14 is not in the CI matrix: `bodies.decode_json` relies on `json.loads`
+- Python 3.14 is not in the Django `test` matrix (`test-core` runs it): `bodies.decode_json` relies on `json.loads`
   raising `RecursionError` for a too-deep body; 3.14 parses it and DRF 500s (the
   deep-nesting tests catch it). Fix `bodies.py` with a depth limit, not the test depth.
 - `tests/test_migrations.py` fails if a model change lacks a migration; generate

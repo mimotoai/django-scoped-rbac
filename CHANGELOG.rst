@@ -18,21 +18,30 @@ works and gives the same object (not some private helpers of ``models``:
 
 **Added:**
 
-* ``scoped_rbac.config``: ``configure(sources)`` (the forms of ``SCOPED_RBAC``),
-  ``current()``, ``reset()`` and ``ConfigurationError``. Under Django, ``conf``
-  installs a provider so ``SCOPED_RBAC`` applies.
+* ``scoped_rbac.config``: ``configure(sources)`` (the forms of ``SCOPED_RBAC``,
+  also a tuple, and mappings or callables inside a list), ``current()``,
+  ``reset()`` and ``ConfigurationError``. Under Django, ``conf`` installs a
+  provider so ``SCOPED_RBAC`` applies; ``configure()`` there overrides it (and
+  ``override_settings``) until ``reset()``, and warns with a ``RuntimeWarning``.
 * The Django-free modules ``scoped_rbac.contexts``, ``errors``, ``engine``
   (``build_policy``, ``sum_policies``, ``ALLOWED``, ``NOT_ALLOWED``) and
   ``definitions``.
-* ``contexts.register_lazy_types``, and ``iris.register_role_iri_builder``.
+* ``contexts.register_lazy_types`` (a ``TypeError`` for a non-type), and
+  ``iris.register_role_iri_builder``. ``contexts.as_contexts`` registers Django's
+  ``Promise`` and ``LazyObject`` itself if ``django.utils.functional`` is already
+  loaded and nothing is registered, so a lazy context is never iterated before
+  ``scoped_rbac.conf`` is imported.
 * A CI job, ``test-core``, running the engine's tests on Python 3.11 to 3.14 with
   Django absent.
 
 **Changed:**
 
-* Configuration errors are ``config.ConfigurationError``; under Django they are a
-  subclass that is also ``ImproperlyConfigured``, so existing handlers still catch
-  them.
+* A malformed ``OPERATORS``, ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS``
+  raises ``config.ConfigurationError`` (an unimportable dotted path in a policy
+  setting or hook raises ``ImportError``; a value that is not policy JSON, a
+  ``ValueError``). Under Django, once ``scoped_rbac.conf`` is imported, the error
+  is a subclass that is also ``ImproperlyConfigured``, so existing handlers still
+  catch it.
 * ``SCOPED_RBAC`` applies once ``scoped_rbac.conf`` is imported (installing the app
   does that): a process that imports only ``scoped_rbac.policy`` without the app
   no longer reads it.
