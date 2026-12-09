@@ -663,7 +663,7 @@ FIXTURE_FILES = {
 
 def policy_for(case):
     """The policy of a user with the case's settings defaults and role assignments
-    (as `permissions.policy_for` builds it), or of its wire input."""
+    (as `engine.build_policy` builds it), or of its wire input."""
     from scoped_rbac.engine import sum_policies
     from scoped_rbac.policy import RootPolicy, policy_from_json
 

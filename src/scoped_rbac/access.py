@@ -1,7 +1,7 @@
 """
-Framework-neutral authorization: the effective policy for a request's user, the
-checks made against it, and the save/re-check sequence. It imports no web
-framework, so the DRF classes and other front ends can share it.
+Front-end-neutral authorization core (no DRF or ninja; it needs Django, its ORM):
+the effective policy for a request's user, the checks made against it, and the
+save/re-check sequence, shared by the DRF classes and the other front ends.
 """
 
 import functools
@@ -298,7 +298,7 @@ def _build_policy_for(request):
 
 def _role_policy(role):
     """`role`'s policy, or ``None`` (logged) when its definition fails the check
-    of the front ends' writes (:func:`scoped_rbac.models.checked_policy`): a role
+    of the front ends' writes (:func:`scoped_rbac.definitions.checked_policy`): a role
     saved before definitions were checked grants nothing (fail closed), rather
     than failing the requests of its holders."""
     checked = checked_policy(role.definition)

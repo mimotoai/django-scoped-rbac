@@ -239,8 +239,9 @@ RESOLVED_SETTINGS = None
 
 def _settings_changed(setting, **kwargs):
     """Resolve the settings again when ``SCOPED_RBAC`` changes
-    (``override_settings``): a new :class:`Settings` object, which also clears
-    what is computed from it (``scoped_rbac.models.checked_policy``)."""
+    (``override_settings``): a new :class:`Settings` object. The cache of
+    :func:`scoped_rbac.definitions.checked_policy` clears itself because
+    ``config.current()`` then changes identity."""
     global RESOLVED_SETTINGS
     if setting == "SCOPED_RBAC":
         RESOLVED_SETTINGS = None
@@ -273,4 +274,6 @@ def resolve_scoped_rbac_settings(retrieved_settings):
     return retrieved_settings
 
 
+# The lambda stays: it looks scoped_rbac_settings up when called, so
+# monkeypatching conf.scoped_rbac_settings still redirects config.current().
 config.set_provider(lambda: scoped_rbac_settings())

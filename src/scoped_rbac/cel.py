@@ -92,9 +92,11 @@ def new_environment(functions):
 
 
 def compile_expression(expression, environment=None):
-    """Compile `expression` in `environment`, which defaults to the environment
-    configured by ``SCOPED_RBAC`` settings. Raises :class:`InvalidExpression` if the
-    expression cannot be compiled.
+    """Compile `expression` in `environment`, which defaults to
+    :func:`scoped_rbac.config.cel_environment` (the one
+    :func:`~scoped_rbac.config.configure` sets, else that of ``SCOPED_RBAC`` under
+    Django). Raises :class:`InvalidExpression` if the expression cannot be
+    compiled.
     """
     if environment is None:
         environment = config.cel_environment()

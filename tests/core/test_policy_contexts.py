@@ -1,5 +1,5 @@
 """The contexts a GET list is filtered to (`RootPolicy.get_contexts_for`) and the
-grants `permissions.sum_policies` copies under `SOME_CONTEXT`, for every shape of
+grants `engine.sum_policies` copies under `SOME_CONTEXT`, for every shape of
 root policy."""
 
 import pytest

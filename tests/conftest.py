@@ -4,10 +4,8 @@ import sys
 
 import pytest
 
-# Fixtures for the update-authorization tests. `.helpers` imports Django models, so
-# it is imported lazily: this module is loaded before `pytest_configure` sets up
-# Django. So is `.fixtures`, which needs faker: the tests of `tests/core` run with
-# neither Django nor faker installed.
+# `.fixtures` needs faker, and the tests of `tests/core` run with neither Django nor
+# faker installed, so it is imported lazily, inside the fixtures that use it.
 
 
 @pytest.fixture
@@ -50,7 +48,7 @@ def trace_function_is_kept():
 @pytest.fixture(autouse=True)
 def no_context_type_logged_yet():
     """Each test starts with no type of context logged as naming no context
-    (``access`` logs each type once per process), whatever ran before it."""
+    (``contexts`` logs each type once per process), whatever ran before it."""
     from scoped_rbac import contexts
 
     contexts._LOGGED_TYPES.clear()
@@ -76,6 +74,10 @@ def multipart_parses(monkeypatch):
 def user(django_user_model):
     """A user without grants; tests grant what they need."""
     return django_user_model.objects.create(username="context-a-admin")
+
+
+# `.helpers` imports Django models, so it is imported lazily, inside the fixtures
+# that use it: this module is loaded before `pytest_configure` sets up Django.
 
 
 @pytest.fixture

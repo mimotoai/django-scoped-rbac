@@ -53,7 +53,8 @@ _checked_policies_lock = threading.Lock()
 
 
 def clear_checked_policies() -> None:
-    """Forget every checked definition (done when the settings change)."""
+    """Forget every checked definition (tests; the cache clears itself when
+    ``config.current()`` changes)."""
     with _checked_policies_lock:
         _checked_policies.clear()
 

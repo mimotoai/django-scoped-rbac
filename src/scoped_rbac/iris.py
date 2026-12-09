@@ -67,12 +67,15 @@ def default_user_from_iri(request, iri: str):
 
 #: Builders of a Role's IRI, each ``(request, pk) -> str | None``: ``None`` when
 #: it does not serve `request`. Each front end adds its own with
-#: :func:`register_role_iri_builder`.
+#: :func:`register_role_iri_builder`, when ``scoped_rbac.serializers`` (DRF) or
+#: ``scoped_rbac.ninja.api`` (ninja) is imported.
 ROLE_IRI_BUILDERS: list[Callable[[Any, Any], str | None]] = []
 
 
 def register_role_iri_builder(builder: Callable[[Any, Any], str | None]) -> None:
-    """Ask `builder` for Role IRIs in :func:`role_iri`."""
+    """Ask `builder` for Role IRIs in :func:`role_iri`. A builder must return
+    ``None`` for a request it does not serve. The front ends register theirs when
+    ``scoped_rbac.serializers`` / ``scoped_rbac.ninja.api`` are imported."""
     if builder not in ROLE_IRI_BUILDERS:
         ROLE_IRI_BUILDERS.append(builder)
 
@@ -81,8 +84,8 @@ def role_iri(request, pk) -> str | None:
     """
     The IRI of the Role `pk` as the front end serving `request` writes it (its
     detail URL there, as a RoleAssignment's ``role``): the first answer of the
-    registered builders, or ``None`` when that front end has no role detail
-    route.
+    registered builders, or ``None`` when none answers (that front end has no
+    role detail route, or none is registered yet).
     """
     for builder in ROLE_IRI_BUILDERS:
         iri = builder(request, pk)

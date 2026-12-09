@@ -81,8 +81,8 @@ def test_version_is_the_distributions():
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_policy_reads_django_settings_without_importing_conf():
-    # Review focus 1: code that imports only scoped_rbac.policy, after
+def test_policy_reads_django_settings_importing_only_policy():
+    # Code that imports only scoped_rbac.policy, after
     # django.setup(), evaluates an Operator and a CEL Expression with the
     # operators and CEL functions of settings.SCOPED_RBAC.
     script = (

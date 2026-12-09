@@ -52,7 +52,7 @@ class AccessError(Exception):
 
 class AccessDenied(AccessError):
     """A refusal (403, or 401 for the anonymous user). One made on a policy
-    decision carries its `reasons` (:func:`refusal_reasons`): the messages of
+    decision carries its `reasons` (:func:`scoped_rbac.access.refusal_reasons`): the messages of
     the requester's conditions that did not allow it, empty when there are
     none.
 
