@@ -1,5 +1,10 @@
 """Contexts, errors and engine, the pure parts of ``access``."""
 
+import sys
+import types
+
+import pytest
+
 from scoped_rbac import contexts, engine
 from scoped_rbac.policy import Permission, policy_from_json
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
@@ -33,3 +38,36 @@ def test_unnamed_context_logged_once_on_access_logger(caplog):
 def test_build_policy_grants_in_some_context():
     root = engine.build_policy([], [(policy_from_json({"A": {"T": True}}), "C")])
     assert root.should_allow(Permission("A", "T"), SOME_CONTEXT)
+
+
+def test_register_lazy_types_rejects_a_non_type(monkeypatch):
+    monkeypatch.setattr(contexts, "LAZY_TYPES", ())
+    with pytest.raises(TypeError):
+        contexts.register_lazy_types("not a type")
+    assert contexts.LAZY_TYPES == ()
+
+
+def test_loaded_django_lazy_types_are_registered_on_first_use(monkeypatch):
+    # A stand-in for django.utils.functional, found in sys.modules, never imported.
+    class Promise:
+        pass
+
+    class LazyObject:
+        def __iter__(self):
+            yield "__SOME_CONTEXT__"
+
+    module = types.ModuleType("django.utils.functional")
+    module.Promise = Promise
+    module.LazyObject = LazyObject
+    monkeypatch.setitem(sys.modules, "django.utils.functional", module)
+    monkeypatch.setattr(contexts, "LAZY_TYPES", ())
+    value = LazyObject()
+    assert contexts.as_contexts(value) == [value]
+    assert contexts.LAZY_TYPES == (Promise, LazyObject)
+
+
+def test_without_django_loaded_nothing_is_registered(monkeypatch):
+    monkeypatch.setitem(sys.modules, "django.utils.functional", None)
+    monkeypatch.setattr(contexts, "LAZY_TYPES", ())
+    assert contexts.as_contexts(Lazy()) == ["a", "b"]
+    assert contexts.LAZY_TYPES == ()

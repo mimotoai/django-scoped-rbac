@@ -27,7 +27,7 @@ def test_configuration_errors_are_improperly_configured(monkeypatch):
 
 
 def test_a_cel_functions_error_is_improperly_configured(monkeypatch):
-    # Review focus 3: Settings.cel_environment's own error.
+    # Settings.cel_environment's own error.
     monkeypatch.setattr(
         conf,
         "RESOLVED_SETTINGS",
@@ -68,7 +68,7 @@ def test_a_changed_default_applies_once_resolved_again(monkeypatch):
     assert conf.request_fields_hook() is request_fields
 
 
-def test_override_settings_after_configure_and_reset(settings):  # Review Focus 4
+def test_override_settings_after_configure_and_reset(settings):
     config.configure({})
     config.reset()
     settings.SCOPED_RBAC = {"OPERATORS": {"late": lambda r, c: True}}
@@ -125,8 +125,18 @@ def test_definition_cache_follows_the_settings_in_use(settings):
     assert definitions.checked_policy(definition) is None
 
 
+def test_django_lazy_values_are_one_context_before_conf_registers_them(monkeypatch):
+    # conf registers Django's lazy types on import; used before that, as_contexts
+    # finds the loaded django.utils.functional itself.
+    from django.utils.functional import SimpleLazyObject
+
+    monkeypatch.setattr(contexts, "LAZY_TYPES", ())
+    lazy = SimpleLazyObject(lambda: ["__SOME_CONTEXT__"])
+    assert contexts.as_contexts(lazy) == [lazy]
+
+
 def test_django_lazy_values_are_one_context():
-    # Review focus 2: a lazy context straight to contexts, not through access.
+    # A lazy context straight to contexts, not through access.
     from django.utils.functional import SimpleLazyObject
     from django.utils.translation import gettext_lazy
 
@@ -137,6 +147,10 @@ def test_django_lazy_values_are_one_context():
 
 
 def test_access_reexports_are_identical():
+    assert access.InvalidContext is errors.InvalidContext
+    assert access.PrimaryKeyChanged is errors.PrimaryKeyChanged
+    assert access.Reasons is errors.Reasons
+    assert access.RESERVED_CONTEXT_PREFIX is contexts.RESERVED_CONTEXT_PREFIX
     for mod, names in (
         (
             contexts,

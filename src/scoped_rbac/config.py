@@ -8,12 +8,17 @@ else the defaults.
 """
 
 import importlib
+import warnings
 from collections.abc import Mapping
 
 
 class ConfigurationError(Exception):
-    """A setting that cannot be used. Inside a Django process, configuration
-    errors are also Django's ``ImproperlyConfigured``."""
+    """A setting that cannot be used: a malformed ``OPERATORS``,
+    ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS``. (A dotted path that cannot
+    be imported raises ``ImportError``, and a value that is not policy JSON a
+    ``ValueError``, :class:`scoped_rbac.policy.PolicyJSONError`.) Inside a Django
+    process, once ``scoped_rbac.conf`` is imported, configuration errors are also
+    Django's ``ImproperlyConfigured``."""
 
 
 _error_class = ConfigurationError
@@ -50,6 +55,13 @@ def import_string(dotted_path):
         ) from err
 
 
+#: The defaults of the hook settings (``USER_IRI``, ``USER_FROM_IRI``,
+#: ``REQUEST_FIELDS``, ``NINJA_USER``) and of ``CONDITIONAL_LIST_MAX_ROWS``, read
+#: by :meth:`Settings.hook` and :meth:`Settings.conditional_list_max_rows`. The
+#: other entries are not read from here: the policy settings default to
+#: ``POLICY_FALSE`` and ``UNIFORM_ERRORS`` to ``True`` in :class:`Settings`, and
+#: ``CEL_FUNCTIONS`` and ``OPERATORS`` to empty. Downstream code may change an
+#: entry at app-ready time.
 DEFAULTS = {
     "POLICY_FOR_AUTHENTICATED": "scoped_rbac.policy.POLICY_FALSE",
     "POLICY_FOR_STAFF": "scoped_rbac.policy.POLICY_FALSE",
@@ -104,8 +116,9 @@ class Settings:
     @property
     def cel_functions(self):
         if self._cel_functions is None:
-            self._cel_functions = self.resolve_dict_setting("CEL_FUNCTIONS")
-            self._cel_functions.update(REGISTERED_CEL_FUNCTIONS)
+            merged = self.resolve_dict_setting("CEL_FUNCTIONS")
+            merged.update(REGISTERED_CEL_FUNCTIONS)
+            self._cel_functions = merged  # assigned whole: readers see it complete
         return self._cel_functions
 
     @property
@@ -124,8 +137,9 @@ class Settings:
     @property
     def operators(self):
         if self._operators is None:
-            self._operators = self.resolve_dict_setting("OPERATORS")
-            self._operators.update(REGISTERED_OPERATORS)
+            merged = self.resolve_dict_setting("OPERATORS")
+            merged.update(REGISTERED_OPERATORS)
+            self._operators = merged  # assigned whole: readers see it complete
         return self._operators
 
     def hook(self, key):
@@ -233,7 +247,6 @@ REGISTERED_CEL_FUNCTIONS = {}
 
 
 def register_cel_function(name, func):
-    global REGISTERED_CEL_FUNCTIONS
     REGISTERED_CEL_FUNCTIONS[name] = func
 
 
@@ -241,7 +254,6 @@ REGISTERED_OPERATORS = {}
 
 
 def register_operator(name, func):
-    global REGISTERED_OPERATORS
     REGISTERED_OPERATORS[name] = func
 
 
@@ -257,8 +269,11 @@ _provider = None
 def configure(sources):
     """Configure the engine with `sources`, in the forms of ``SCOPED_RBAC``: a
     mapping of settings, the dotted path of one, a callable returning one, or a
-    list of these (merged in order, the last winning). A dotted path or callable
-    at the top may also give such a list. Returns the :class:`Settings`, which
+    list or tuple of these (merged in order, the last winning). A dotted path or
+    callable at the top may also give such a list. In a Django process (a provider
+    is installed), this replaces ``SCOPED_RBAC`` and warns with a
+    ``RuntimeWarning``: ``SCOPED_RBAC`` and ``override_settings`` are ignored until
+    :func:`reset`. Returns the :class:`Settings`, which
     :func:`current` returns until :func:`reset` (or :func:`configure` again).
     A dotted path or callable at the top is resolved at once (a path that cannot be
     imported raises the ``ImportError``, here); everything else, including the
@@ -268,7 +283,15 @@ def configure(sources):
         sources = import_string(sources)
     if callable(sources):
         sources = sources()
-    sources = list(sources) if isinstance(sources, list) else [sources]
+    sources = list(sources) if isinstance(sources, (list, tuple)) else [sources]
+    if _provider is not None:
+        warnings.warn(
+            "config.configure() replaces the SCOPED_RBAC setting: SCOPED_RBAC and "
+            "override_settings are ignored until config.reset(). Do not call it in "
+            "a Django process.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     _configured = Settings(sources)
     return _configured
 
@@ -283,7 +306,10 @@ def reset():
 
 def set_provider(provider):
     """`provider`, a callable returning a :class:`Settings`, gives
-    :func:`current` when nothing is configured; ``None`` for none."""
+    :func:`current` when nothing is configured; ``None`` for none. It must return
+    the same :class:`Settings` object until the configuration changes: the cache of
+    checked role definitions (:mod:`scoped_rbac.definitions`) is keyed on its
+    identity, and a new object clears it."""
     global _provider
     _provider = provider
 
@@ -342,10 +368,14 @@ def conditional_list_max_rows():
 
 def request_fields_hook():
     """The function giving the fields a grant's condition reads beside the
-    resource's own (``REQUEST_FIELDS``)."""
+    resource's own (``REQUEST_FIELDS``). Its default is
+    :func:`scoped_rbac.access.default_request_fields`, which needs Django: outside
+    Django, configure the setting."""
     return current().hook("REQUEST_FIELDS")
 
 
 def user_iri_hook():
-    """The function giving a user's IRI (``USER_IRI``)."""
+    """The function giving a user's IRI (``USER_IRI``). Its default is
+    :func:`scoped_rbac.iris.default_user_iri`, which needs Django: outside Django,
+    configure the setting."""
     return current().hook("USER_IRI")

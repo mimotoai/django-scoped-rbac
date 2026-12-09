@@ -4,11 +4,14 @@ end registers the lazy types it wants read as one context
 (:func:`register_lazy_types`)."""
 
 import logging
+import sys
 import unicodedata
 from collections.abc import Iterable, Sequence
 
 from . import bodies, policy
 
+# The name is kept from when this code lived in scoped_rbac.access: logging
+# configuration and caplog filters name it.
 logger = logging.getLogger("scoped_rbac.access")
 
 RESERVED_CONTEXT_PREFIX = "__"
@@ -25,10 +28,26 @@ def register_lazy_types(*types: type) -> None:
     """Have an instance of any of `types` read by :func:`as_contexts` as one
     context, never iterated. Django's lazy types (``Promise``, ``LazyObject``)
     are registered when ``scoped_rbac.conf`` is imported (installing the app does
-    that): calling :func:`as_contexts` in a Django process before then would
-    iterate a lazy value."""
+    that), and by :func:`as_contexts` itself if Django's
+    ``django.utils.functional`` is already loaded and nothing is registered yet.
+    Raises ``TypeError`` for an argument that is not a type."""
     global LAZY_TYPES
+    for each in types:
+        if not isinstance(each, type):
+            raise TypeError(f"{each!r} is not a type")
     LAZY_TYPES = tuple(dict.fromkeys((*LAZY_TYPES, *types)))
+
+
+def _register_loaded_django_lazy_types() -> None:
+    """If nothing is registered and Django's ``django.utils.functional`` is
+    already loaded (a ``sys.modules`` lookup, never an import), register its lazy
+    types: a lazy value read before ``scoped_rbac.conf`` registers them would be
+    iterated (a lazy ``"__SOME_CONTEXT__"`` into one-character contexts)."""
+    if LAZY_TYPES:
+        return
+    functional = sys.modules.get("django.utils.functional")
+    if functional is not None:
+        register_lazy_types(functional.Promise, functional.LazyObject)
 
 
 def action_iri_for(method):
@@ -181,12 +200,14 @@ def as_contexts(value):
     Django, a ``Promise``, e.g. ``gettext_lazy``, or a ``LazyObject``, e.g. a
     ``SimpleLazyObject``, even one standing for a list); and any value that
     cannot be iterated (a number, an object). It is told by `value`'s type.
-    Django's lazy types are registered when ``scoped_rbac.conf`` is imported, so
-    calling this directly in a Django process before then would iterate a lazy
-    value. A context that is not a ``str`` then names no context
+    Django's lazy types are registered when ``scoped_rbac.conf`` is imported, or
+    here at the first call if Django's ``django.utils.functional`` is already
+    loaded and nothing is registered. A context that is not a ``str`` then names no context
     (:func:`context_name`)."""
     if value is None:
         return None
+    if not LAZY_TYPES:
+        _register_loaded_django_lazy_types()
     kind = type(value)
     if issubclass(kind, LAZY_TYPES):
         return [value]

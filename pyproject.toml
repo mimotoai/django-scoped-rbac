@@ -75,6 +75,11 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--cov=scoped_rbac", "--cov-report=term-missing"]
+filterwarnings = [
+    # The tests configure the engine directly with Django set up, on purpose
+    # (tests/core runs with and without Django); test_config asserts the warning.
+    "ignore:config.configure\\(\\) replaces:RuntimeWarning",
+]
 markers = [
     "postgres: needs PostgreSQL as the default database (SCOPED_RBAC_TEST_PG_HOST)",
 ]

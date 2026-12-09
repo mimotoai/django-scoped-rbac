@@ -52,19 +52,69 @@ def test_import_string_imports_the_attribute():
 
 def test_configure_reads_the_forms_of_scoped_rbac(core_config):
     path = "tests.conformance.operators.OPERATORS"
-    for sources in (
-        {"OPERATORS": path},
-        "tests.settings_example_1.DEFAULTS_1",
-        lambda: {"OPERATORS": path},
-        ["tests.settings_example_1.DEFAULTS_1", {"OPERATORS": path}],
+    for sources, expected in (
+        ({"OPERATORS": path}, {"istrue"}),
+        ("tests.settings_example_1.DEFAULTS_1", {"operator1"}),
+        (lambda: {"OPERATORS": path}, {"istrue"}),
+        (
+            ["tests.settings_example_1.DEFAULTS_1", {"OPERATORS": path}],
+            {"operator1", "istrue"},
+        ),
     ):
         settings = config.configure(sources)
         assert config.current() is settings
-        assert config.operators()
+        assert expected <= set(config.operators())
 
     settings = core_config({"OPERATORS": {"a": None}}, {"OPERATORS": {"b": None}})
     assert config.current() is settings
     assert {"a", "b"} <= set(config.operators())
+
+
+def test_a_tuple_of_sources_is_like_a_list(core_config):
+    settings = config.configure(
+        ({"OPERATORS": {"a": None}}, {"OPERATORS": {"b": None}})
+    )
+    assert {"a", "b"} <= set(config.operators())
+    assert len(settings.sources) == 2
+
+
+def _first(request, user):
+    return "a"
+
+
+def _second(request, user):
+    return "b"
+
+
+def two_sources():
+    return [{"USER_IRI": _first}, {"USER_IRI": _second}]
+
+
+def test_a_single_source_returning_a_list_is_merged_and_the_last_wins():
+    for single in (two_sources, "tests.core.test_config.two_sources"):
+        settings = config.configure(single)
+        assert len(settings.sources) == 2
+        assert config.user_iri_hook() is _second
+
+
+def test_configure_warns_when_a_provider_is_installed(monkeypatch):
+    marker = config.Settings([{}])
+    monkeypatch.setattr(config, "_provider", lambda: marker)
+    with pytest.warns(RuntimeWarning, match="config.reset"):
+        config.configure({})
+
+
+def test_configure_does_not_warn_without_a_provider(monkeypatch, recwarn):
+    monkeypatch.setattr(config, "_provider", None)
+    config.configure({})
+    assert not [w for w in recwarn if issubclass(w.category, RuntimeWarning)]
+
+
+def test_the_error_class_must_subclass_configuration_error():
+    with pytest.raises(TypeError):
+        config.set_configuration_error_class(ValueError)
+    with pytest.raises(TypeError):
+        config.set_configuration_error_class("not a class")
 
 
 def test_accessors_read_the_current_settings(core_config):
