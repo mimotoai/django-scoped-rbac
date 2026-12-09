@@ -44,11 +44,11 @@ from scoped_rbac.policy import (
 )
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
+from .core.test_policy_merge_properties import POLICIES as POOL
+from .core.test_policy_merge_properties import TRIPLE_POLICIES
 from .deadline import deadline
 from .helpers import assign, make_role
-from .sizes import WIDE
-from .test_policy_merge_properties import POLICIES as POOL
-from .test_policy_merge_properties import TRIPLE_POLICIES
+from .sizes import WIDE, bytecodes
 
 
 @pytest.fixture
@@ -629,26 +629,6 @@ def test_condition_identities_are_not_compared_pairwise(
     # compares each with all before it (about 16 times as many at 4 times the
     # conditions). The bound allows linear growth.
     assert large <= 5 * max(small, 1)
-
-
-def bytecodes(function):
-    """The number of Python bytecodes `function()` executes."""
-    count = 0
-
-    def tracer(frame, event, arg):
-        nonlocal count
-        frame.f_trace_opcodes = True
-        if event == "opcode":
-            count += 1
-        return tracer
-
-    previous = sys.gettrace()
-    sys.settrace(tracer)
-    try:
-        function()
-    finally:
-        sys.settrace(previous)
-    return count
 
 
 def parsing(json_policy):

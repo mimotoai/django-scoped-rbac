@@ -9,8 +9,8 @@ import pickle
 
 import pytest
 
-from scoped_rbac import conf, policy
-from scoped_rbac.permissions import build_policy
+from scoped_rbac import config, policy
+from scoped_rbac.engine import build_policy
 from scoped_rbac.policy import (
     Decision,
     Expression,
@@ -38,14 +38,12 @@ def operators(monkeypatch):
     monkeypatch.setattr(policy, "operators", lambda: registered)
 
 
-def shared_default(monkeypatch):
+def shared_default(core_config):
     # At the context level of a settings default, a list under an action holds
     # its conditions.
     default = {"c": {"http.GET": [{"operator": "deny_ids", "deny": [13]}]}}
-    monkeypatch.setattr(
-        conf, "RESOLVED_SETTINGS", conf.Settings([{"POLICY_FOR_STAFF": default}])
-    )
-    return lambda: build_policy([conf.policy_for_staff()], [])
+    core_config({"POLICY_FOR_STAFF": default})
+    return lambda: build_policy([config.policy_for_staff()], [])
 
 
 def edit_every_condition(wire):
@@ -92,9 +90,9 @@ def edit_every_condition(wire):
     ],
 )
 def test_editing_what_a_policy_returns_changes_no_decision(
-    operators, monkeypatch, edit
+    operators, core_config, edit
 ):
-    policy_for_user = shared_default(monkeypatch)
+    policy_for_user = shared_default(core_config)
     before = policy_for_user()
     wire = json.dumps(before.to_json(), sort_keys=True)
     explained = json.dumps(before.explain(PERMISSION, "c", {"id": 1}).to_json())
@@ -282,9 +280,10 @@ def test_every_key_of_a_set_is_checked(where):
     good ones."""
     import warnings
 
+    pytest.importorskip("django")
     from django.utils.safestring import SafeString
 
-    from .sizes import WIDE
+    from ..sizes import WIDE
 
     good = [f"a{i}" for i in range(WIDE)]
     at = {"first": 0, "middle": 1, "last": WIDE}[where]

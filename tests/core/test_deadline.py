@@ -5,8 +5,8 @@ import time
 
 import pytest
 
-from . import deadline as module
-from .deadline import deadline
+from .. import deadline as module
+from ..deadline import deadline
 
 MODES = {
     False: (signal.ITIMER_REAL, signal.SIGALRM),
@@ -140,7 +140,7 @@ def test_a_timer_that_fires_as_it_is_cancelled_cannot_kill_the_process(mode, sec
     import sys
     from pathlib import Path
 
-    tests = str(Path(__file__).parent)
+    tests = str(Path(__file__).parent.parent)
     run = subprocess.run(
         [sys.executable, "-c", LOOP, tests, mode, str(seconds)],
         capture_output=True,
@@ -212,7 +212,7 @@ def test_nested_deadlines_leave_nothing_behind(mode):
     from pathlib import Path
 
     run = subprocess.run(
-        [sys.executable, "-c", NESTED, str(Path(__file__).parent), mode, "4"],
+        [sys.executable, "-c", NESTED, str(Path(__file__).parent.parent), mode, "4"],
         capture_output=True,
         timeout=60,
     )
@@ -362,7 +362,13 @@ def test_a_deadline_of_one_mode_in_one_of_the_other_keeps_them_apart():
     from pathlib import Path
 
     run = subprocess.run(
-        [sys.executable, "-c", MIXED, str(Path(__file__).parent), str(TIMER_ROUNDING)],
+        [
+            sys.executable,
+            "-c",
+            MIXED,
+            str(Path(__file__).parent.parent),
+            str(TIMER_ROUNDING),
+        ],
         capture_output=True,
         text=True,
         timeout=60,

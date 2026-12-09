@@ -127,3 +127,30 @@ def test_config_imports_and_configures_without_django():
         [sys.executable, "-c", script], capture_output=True, text=True, cwd=ROOT
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_the_neutral_modules_import_and_evaluate_without_any_framework():
+    script = (
+        "import sys\n"
+        "import scoped_rbac, scoped_rbac.bodies, scoped_rbac.cel, "
+        "scoped_rbac.config, scoped_rbac.contexts, scoped_rbac.definitions, "
+        "scoped_rbac.engine, scoped_rbac.errors, scoped_rbac.policy, "
+        "scoped_rbac.rbac_contexts, scoped_rbac.registry\n"
+        "from scoped_rbac import config\n"
+        "from scoped_rbac.policy import Decision, Expression, Operator\n"
+        "def istrue(resource, configuration):\n"
+        "    return resource is True\n"
+        "config.configure({'OPERATORS': {'yes': istrue}})\n"
+        "assert Operator({'operator': 'yes'}).evaluate_condition(True) == Decision.ALLOWED\n"
+        "assert Operator({'operator': 'yes'}).evaluate_condition(False) != Decision.ALLOWED\n"
+        "assert Expression('a == 1').evaluate_condition({'a': 1}) == Decision.ALLOWED\n"
+        "assert Expression('a == 1').evaluate_condition({'a': 2}) != Decision.ALLOWED\n"
+        "banned = ('django', 'rest_framework', 'ninja', 'scrudful')\n"
+        "found = [m for m in sys.modules\n"
+        "         if any(m == b or m.startswith(b + '.') for b in banned)]\n"
+        "assert not found, found\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, cwd=ROOT
+    )
+    assert result.returncode == 0, result.stderr
