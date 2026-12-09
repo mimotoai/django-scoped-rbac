@@ -176,6 +176,12 @@ def request_fields_hook():
     :func:`scoped_rbac.access.default_request_fields`, gives ``requester``. An
     application's hook calls it and extends what it returns.
 
+    The hook is called when a condition reads a field, on every evaluation (it
+    is not cached). One that raises or returns a non-mapping, or a setting that
+    does not resolve to a callable (``None``, a non-callable, a dotted path that
+    does not import), is logged at ERROR on ``scoped_rbac.access``: conditions
+    that read a field are then undetermined, those that read none still decide.
+
     A hook relies on `permission`, not on ``request.method``: `request` is
     whichever first built the request's cached policy, a DRF ``Request`` or
     the ``HttpRequest`` it wraps, or the copy of an OPTIONS on which scrudful

@@ -240,6 +240,12 @@ Statuses of authorization
      - 428 ``precondition_required``, 412 ``precondition_failed``, 400
        ``malformed_precondition``, after every authorization check.
 
+A 401 or 403 problem may carry a ``reasons`` member, a list of strings: the
+messages of the grant conditions that did not allow the request (see
+:ref:`Policies`). It is absent when there are none, and never on a 404, which
+would show that the object exists. Both front ends answer alike (the helpers are
+``scoped_rbac.problems.reasons_member`` and ``access_error_reasons``).
+
 Conditional grants
 ------------------
 
@@ -355,5 +361,9 @@ Known differences
 * **Adopters' own DRF ``ValidationError`` messages** are replaced by the canonical
   wording of their code, unless raised with the code ``scoped_rbac_invalid``, which
   keeps the message (scoped-rbac's own "Not a role of this API." uses it).
-* **The ninja building blocks are synchronous** (the access core does synchronous
-  database work): use ``def`` handlers, not ``async def``.
+* **The ninja building blocks are synchronous functions** (the access core does
+  synchronous database work). An ``async def`` operation is supported where scrudful
+  runs the block as a hook in a thread (``rbac_load``, ``item_check``,
+  ``list_check``); a block the handler calls itself (``authorized_list``,
+  ``authorize_write``, ``save_checked``) goes through ``sync_to_async``. A
+  refusal's ``reasons`` are worked out in the check, in that thread.

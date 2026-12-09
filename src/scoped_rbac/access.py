@@ -201,13 +201,16 @@ class RequestFieldsResource(policy.RequestResource):
     ``to_cel()``, the resource itself when it is a mapping, else none) with the
     ``REQUEST_FIELDS`` hook's over them, so that neither the resource nor a
     request body can set a hook field. They are computed when a condition first
-    reads them, so the hook is called only when a condition is evaluated, and
-    at most once. An operator still gets the object itself (`instance`).
+    reads them, so the hook is called only when a condition reads a field, and
+    at most once for this object. It is not a cache across evaluations: each
+    evaluation builds its own, and calls the hook again. An operator still gets
+    the object itself (`instance`).
 
     When the hook raises or returns something other than a mapping, or the
     setting does not resolve to a callable (None, a path that does not import),
     the failure is logged and the fields are ``None``: every condition reading
-    a field is then undetermined.
+    a field is then undetermined, while one reading none (``true``, an
+    operator) still decides.
     """
 
     __slots__ = ("request", "permission", "context", "resource", "_fields")

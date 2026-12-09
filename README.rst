@@ -120,6 +120,24 @@ the DRF front end, include scrudful's HSR route in the **root** URLconf:
 The guides (``docs/drf.rst``, ``docs/ninja.rst``, ``docs/semantic_http.rst``) have a
 worked ``Project`` example for each front end and the full contract.
 
+Upgrading from 0.12
+~~~~~~~~~~~~~~~~~~~
+
+0.13 lets grant conditions read the requester (``CHANGELOG.rst`` has the details):
+
+* A grant condition now sees the **request field** ``requester``
+  (``{"iri": ...}``, or ``null`` when anonymous), and it **shadows** a resource
+  member, or a request body field, of the same name. If a condition reads a member
+  named ``requester`` (``requester == 'x'``), it now reads the request field
+  instead. Rename the member (in ``to_cel()``, the resource mapping or the body),
+  or read it another way: expose it under another name in ``to_cel()``, and have
+  the condition read that name. To change the fields, set
+  ``SCOPED_RBAC["REQUEST_FIELDS"]`` to a hook that calls
+  ``scoped_rbac.access.default_request_fields`` and extends its result.
+* A 401 or 403 problem may carry a ``reasons`` member (a list of strings): the
+  messages of the conditions that did not allow the request. A client that rejects
+  unknown members of a problem must accept it.
+
 Upgrading from 0.11
 ~~~~~~~~~~~~~~~~~~~
 
