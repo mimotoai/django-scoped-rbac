@@ -22,6 +22,7 @@ from .conf import (
     policy_for_staff,
     policy_for_unauthenticated,
     request_fields_hook,
+    request_fields_setting,
 )
 from .models import RoleAssignment, _cel_iri_cache, checked_policy
 from .policy import Permission, RootPolicy
@@ -60,9 +61,11 @@ class AccessError(Exception):
         """Why it was refused: see `AccessDenied`. Empty for any other
         error. Given as a function, they are computed when first read, then
         kept."""
-        if callable(self._reasons):
-            self._reasons = _resolved(self._reasons)
-        return self._reasons
+        # A subclass whose __init__ skips ours has none.
+        reasons = getattr(self, "_reasons", ())
+        if callable(reasons):
+            reasons = self._reasons = _resolved(reasons)
+        return reasons
 
 
 class AccessDenied(AccessError):
@@ -201,8 +204,9 @@ class RequestFieldsResource(policy.RequestResource):
     reads them, so the hook is called only when a condition is evaluated, and
     at most once. An operator still gets the object itself (`instance`).
 
-    When the hook raises or returns something other than a mapping, the failure
-    is logged and the fields are ``None``: every condition reading a field is
+    When the hook raises or returns something other than a mapping, or the
+    setting does not resolve to a callable (None, a path that does not import),
+    the failure is logged and the fields are ``None``: every condition reading a field is
     then undetermined.
     """
 
@@ -227,7 +231,17 @@ class RequestFieldsResource(policy.RequestResource):
         return self._fields
 
     def _computed_fields(self):
-        hook = request_fields_hook()
+        try:
+            hook = request_fields_hook()
+        except Exception:
+            logger.exception(
+                "SCOPED_RBAC[\"REQUEST_FIELDS\"] = %r does not resolve to a hook "
+                "for %s in %r; conditions reading fields are undetermined.",
+                request_fields_setting(),
+                self.permission,
+                self.context,
+            )
+            return None
         try:
             request_fields = hook(
                 self.request,
@@ -279,6 +293,14 @@ class RequestPolicy(RootPolicy):
     def __init__(self, root: RootPolicy, request):
         self.policy = root.policy
         self.request = request
+
+    def __copy__(self):
+        return type(self)(self, self.request)
+
+    def __deepcopy__(self, memo):
+        # The nodes are immutable and a request is not copied: a deep copy is
+        # bound to the same request.
+        return type(self)(self, self.request)
 
     def __reduce__(self):
         # A request does not pickle: the pickle is the policy, read back as a

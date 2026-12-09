@@ -193,6 +193,11 @@ def request_fields_hook():
     return scoped_rbac_settings().hook("REQUEST_FIELDS")
 
 
+def request_fields_setting():
+    """``SCOPED_RBAC["REQUEST_FIELDS"]`` as configured, not resolved."""
+    return scoped_rbac_settings().raw("REQUEST_FIELDS")
+
+
 def ninja_user_hook():
     """The function ``(request) -> User`` by which the ninja front end resolves the
     request's user (e.g. from ``request.auth``): ``SCOPED_RBAC["NINJA_USER"]``, a
@@ -277,6 +282,14 @@ class Settings:
                 value = import_string(value)
             self._hooks[key] = value
         return self._hooks[key]
+
+    def raw(self, key):
+        """The value of setting `key` as configured (the last source's, else
+        the default), a dotted path not imported."""
+        value = DEFAULTS[key]
+        for source in self.sources:
+            value = source.get(key, value)
+        return value
 
     def conditional_list_max_rows(self):
         value = DEFAULTS["CONDITIONAL_LIST_MAX_ROWS"]
