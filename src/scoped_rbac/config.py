@@ -14,9 +14,11 @@ from collections.abc import Mapping
 
 class ConfigurationError(Exception):
     """A setting that cannot be used: a malformed ``OPERATORS``,
-    ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS``. (A dotted path that cannot
-    be imported raises ``ImportError``, and a value that is not policy JSON a
-    ``ValueError``, :class:`scoped_rbac.policy.PolicyJSONError`.) Inside a Django
+    ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS``, including a dotted path in
+    ``OPERATORS`` or ``CEL_FUNCTIONS`` that cannot be imported. (A dotted path
+    that cannot be imported in a ``POLICY_FOR_*`` setting or a hook raises
+    ``ImportError``, and a value that is not policy JSON a ``ValueError``,
+    :class:`scoped_rbac.policy.PolicyJSONError`.) Inside a Django
     process, once ``scoped_rbac.conf`` is imported, configuration errors are also
     Django's ``ImproperlyConfigured``."""
 

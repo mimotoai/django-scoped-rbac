@@ -6,8 +6,11 @@ from collections.abc import Iterable
 from . import policy
 from .rbac_contexts import SOME_CONTEXT
 
-#: Shared instances, returned as they are: never add policies to them.
+#: Shared instance that denies everything; returned as it is: never add policies
+#: to it.
 NOT_ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_FALSE)
+#: Shared instance that allows everything; returned as it is: never add policies
+#: to it.
 ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_TRUE)
 
 

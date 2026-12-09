@@ -214,7 +214,10 @@ def version_only(repo, version):
 def test_check_bump_rejects_a_version_only_downgrade(repo, capsys):
     version_only(repo, "0.1.0")
     assert release.main(["check-bump", "BASE", "TARGET"]) == 1
-    assert "not higher than the target" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "not higher than the target" in out
+    assert out.startswith("This merge request changes the version, but")
+    assert "changes the package" not in out
 
 
 def test_check_bump_rejects_a_version_only_bump_below_pypi(repo, capsys):
@@ -479,7 +482,8 @@ def test_gitlab_errors_include_the_body_but_not_the_token(monkeypatch, urlopen):
 # --- git ---------------------------------------------------------------------
 
 
-def test_git_failure_includes_stderr():
+def test_git_failure_includes_stderr(monkeypatch):
+    monkeypatch.chdir(Path(__file__).resolve().parents[1])
     with pytest.raises(RuntimeError) as info:
         release.git("show", "no-such-ref-for-release-test:pyproject.toml")
     assert "no-such-ref-for-release-test" in str(info.value)

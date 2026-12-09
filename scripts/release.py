@@ -179,7 +179,12 @@ def check_bump(base: str, target: str) -> int:
         return 0
     error = bump_error(version, version_of(pyproject_at(target)), released_versions())
     if error:
-        print("This merge request changes the package, so it must bump the version.")
+        if not bump_required(changed, old, new):
+            print("This merge request changes the version, but it cannot be released:")
+        else:
+            print(
+                "This merge request changes the package, so it must bump the version."
+            )
         print(error)
         print("Set the release version with e.g. `uv version --bump minor` or")
         print("`uv version 1.2.0`, and commit pyproject.toml and uv.lock.")
