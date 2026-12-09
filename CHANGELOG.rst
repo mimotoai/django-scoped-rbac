@@ -4,6 +4,22 @@ scoped_rbac Change Log
 
 .. current developments
 
+Unreleased
+====================
+
+**Fixed:**
+
+* An ``async def`` ninja operation's 401 or 403 computes its ``reasons`` in the
+  check, in the thread it runs in, not in the error handler, which ninja calls
+  on the event loop (#74). A model whose ``to_cel()`` queries no longer turns a
+  refusal into a 500 (``SynchronousOnlyOperation``), and a ``REQUEST_FIELDS``
+  hook that queries no longer logs a false "hook failed" ERROR on
+  ``scoped_rbac.access``. Covered: ``item_check``, ``rbac_load``,
+  ``list_check``, ``authorized_list`` and ``authorize_write`` (called through
+  ``sync_to_async``); ``save_checked`` already computed them in its
+  transaction. A sync operation still computes them only for an error answer,
+  and an OPTIONS's ``Allow`` checks never do.
+
 v0.13.0
 ====================
 
