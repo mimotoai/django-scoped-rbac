@@ -6,14 +6,20 @@ from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
 
 class Lazy:
-    """A stand-in for a front end's lazy type."""
+    """A stand-in for a front end's lazy type, one that is iterable."""
+
+    def __iter__(self):
+        yield "a"
+        yield "b"
 
 
 def test_registered_lazy_type_is_one_context(monkeypatch):
     monkeypatch.setattr(contexts, "LAZY_TYPES", ())
-    contexts.register_lazy_types(Lazy)
     value = Lazy()
-    assert contexts.as_contexts(value) == [value]
+    assert contexts.as_contexts(value) == ["a", "b"]  # control: iterated
+    contexts.register_lazy_types(Lazy)
+    result = contexts.as_contexts(value)
+    assert result == [value] and result[0] is value
 
 
 def test_unnamed_context_logged_once_on_access_logger(caplog):
