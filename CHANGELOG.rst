@@ -4,6 +4,34 @@ scoped_rbac Change Log
 
 .. current developments
 
+v0.14.0
+====================
+
+The policy engine runs without Django. Every import path that worked before still
+works and gives the same object, and ``scoped_rbac.cel``'s public API
+(``compile_expression``, ``evaluate``, ``is_true``, ``new_environment``,
+``function_decl``, ``InvalidExpression``) is unchanged. See ``docs/engine.rst``.
+
+**Added:**
+
+* ``scoped_rbac.config``: ``configure(sources)`` (the forms of ``SCOPED_RBAC``),
+  ``current()``, ``reset()`` and ``ConfigurationError``. Under Django, ``conf``
+  installs a provider so ``SCOPED_RBAC`` applies.
+* The Django-free modules ``scoped_rbac.contexts``, ``errors``, ``engine``
+  (``build_policy``, ``sum_policies``, ``ALLOWED``, ``NOT_ALLOWED``) and
+  ``definitions``.
+* ``contexts.register_lazy_types``, and ``iris.register_role_iri_builder``.
+* A CI job, ``test-core``, running the engine's tests on Python 3.11 to 3.14 with
+  Django absent.
+
+**Changed:**
+
+* Configuration errors are ``config.ConfigurationError``; under Django they are a
+  subclass that is also ``ImproperlyConfigured``, so existing handlers still catch
+  them.
+* The release flow is ``scripts/release.py``.
+* ``scoped_rbac.__version__`` comes from the package's metadata.
+
 v0.13.2
 ====================
 

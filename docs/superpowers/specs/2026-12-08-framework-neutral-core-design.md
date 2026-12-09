@@ -182,7 +182,7 @@ Each phase ships on its own and leaves every existing suite green unchanged.
   `scoped_rbac_core/` directory from the Django dist: moving it to the core
   dist later would trigger the pip deletion hazard. The rule: a file the Django
   dist has ever shipped stays in the Django dist, as a shim if necessary.
-- **Release:** 0.14.0, with no public API change. This also unblocks phase 5a.
+- **Release:** 0.14.0, with no public API change.
 
 ### Phase 2: ports and engine extraction (still one dist)
 
@@ -230,7 +230,8 @@ Each phase ships on its own and leaves every existing suite green unchanged.
 
 ### Phase 5: workflow authorization
 
-Depends on phase 1. 5a can run in parallel with phases 2–4.
+5a depends on phase 2 (it needs `RequestFieldsResource`, `refusal_reasons` and the
+`may_*` checks to be neutral). Phase 6 still needs only phase 1.
 
 - **5a. Extract inside scrud-django.** Create a Django-free subpackage with an
   import-blocking test.
@@ -295,8 +296,8 @@ grants, no list filtering and no workflow.
 ## 4. Sequencing
 
 ```
-P0 ─ P1 ─┬─ P2 ─ P3 ─ P4 ─ P5c
-         ├─ P5a ──────┴─ P5b (after P3)
+P0 ─ P1 ─┬─ P2 ─┬─ P3 ─ P4 ─ P5c
+         │      └─ P5a ─┴─ P5b (after P3)
          └─ P6 (JS evaluator; needs only the Django-free corpus generator)
 ```
 

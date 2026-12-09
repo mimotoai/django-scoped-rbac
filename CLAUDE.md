@@ -35,6 +35,13 @@ A PostToolUse hook ruff-formats Python files after each edit.
   `/policy` wire format (see `docs/policies.rst`, `tests/conformance/`).
   `PolicySet` / `PolicyDict` / `ExpressionList` / `CompoundPolicy` are deprecated
   functions returning nodes.
+- Framework-neutral modules (no `django`, `rest_framework`, `ninja`, `scrudful`, nor
+  Django-side `scoped_rbac` modules; import-linter enforces it, and the `test-core`
+  CI job runs `tests/core` with Django absent): `__init__`, `bodies`, `cel`,
+  `config` (`configure`/`current`/`reset`, `ConfigurationError`; `conf` installs
+  the Django provider), `contexts`, `definitions`, `engine` (`build_policy`,
+  `sum_policies`, `ALLOWED`, `NOT_ALLOWED`), `errors`, `policy`, `rbac_contexts`,
+  `registry`. See `docs/engine.rst`. Never add `scoped_rbac_core/` to this dist.
 - `access.py` — framework-neutral authorization core (no web framework imports):
   `policy_for`, the `AccessError` family, `authorize_request`/`authorized_list`/
   `authorized_object`, `SaveCheck`, `scope_by_context`, `body_contexts`. Both
