@@ -207,7 +207,7 @@ def test_user_urn_with_a_non_canonical_pk_is_not_a_user(django_user_model, spell
     assert iris.user_from_iri(request_for(), f"urn:scoped-rbac:user:{user.pk}") == user
 
 
-def test_role_iri_imports_no_front_end(monkeypatch):
+def test_role_iri_is_none_without_builders(monkeypatch):
     monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
     assert iris.role_iri(object(), 1) is None
 
@@ -219,16 +219,86 @@ def test_first_builder_that_answers_wins(monkeypatch):
     assert iris.role_iri(object(), 7) == "x/7"
 
 
-def test_iris_module_does_not_import_a_front_end():
+def test_iris_module_imports_no_front_end():
+    import ast
     import inspect
+    import types
 
-    source = inspect.getsource(iris)
-    assert "from .serializers" not in source
-    assert "from .ninja" not in source
+    forbidden = (
+        "rest_framework",
+        "ninja",
+        "scoped_rbac.serializers",
+        "scoped_rbac.ninja",
+    )
+
+    def is_forbidden(name):
+        return any(name == f or name.startswith(f + ".") for f in forbidden)
+
+    for node in ast.walk(ast.parse(inspect.getsource(iris))):
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = "scoped_rbac" if node.level else ""
+            module = node.module or ""
+            full = f"{base}.{module}".strip(".") if node.level else module
+            names = [full] + [f"{full}.{a.name}" for a in node.names]
+        else:
+            continue
+        assert not any(is_forbidden(n) for n in names), names
+    for value in vars(iris).values():
+        if isinstance(value, types.ModuleType):
+            assert not is_forbidden(value.__name__), value
 
 
-def test_front_ends_register_role_iri_builders():
-    import scoped_rbac.ninja.api  # noqa: F401
-    import scoped_rbac.serializers  # noqa: F401
+class _Request:
+    def __init__(self, drf):
+        if drf:
+            self.versioning_scheme = None
 
-    assert len(iris.ROLE_IRI_BUILDERS) >= 2
+
+def _real_builders():
+    from scoped_rbac import serializers
+    from scoped_rbac.ninja import api
+
+    return serializers._role_iri, api._role_iri
+
+
+def test_front_ends_register_their_own_builders():
+    drf, ninja = _real_builders()
+    assert drf in iris.ROLE_IRI_BUILDERS
+    assert ninja in iris.ROLE_IRI_BUILDERS
+
+
+def test_each_builder_declines_the_other_front_ends_request(monkeypatch):
+    from scoped_rbac import serializers
+    from scoped_rbac.ninja import api
+
+    drf, ninja = _real_builders()
+    monkeypatch.setattr(serializers, "resource_reverse", lambda *a, **k: "drf-url")
+    monkeypatch.setattr(api, "detail_iri", lambda *a, **k: "ninja-url")
+    assert drf(_Request(drf=False), 1) is None
+    assert ninja(_Request(drf=True), 1) is None
+    assert drf(_Request(drf=True), 1) == "drf-url"
+    assert ninja(_Request(drf=False), 1) == "ninja-url"
+
+
+def test_role_iri_dispatch_with_both_real_builders(monkeypatch):
+    from django.urls import NoReverseMatch
+
+    from scoped_rbac import serializers
+    from scoped_rbac.ninja import api
+
+    drf, ninja = _real_builders()
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [drf, ninja])
+    monkeypatch.setattr(api, "detail_iri", lambda *a, **k: "ninja-url")
+
+    def no_match(*a, **k):
+        raise NoReverseMatch("role-detail")
+
+    monkeypatch.setattr(serializers, "resource_reverse", no_match)
+    # A DRF request whose reverse fails is None: it must not fall through to ninja.
+    assert iris.role_iri(_Request(drf=True), 1) is None
+    assert iris.role_iri(_Request(drf=False), 1) == "ninja-url"
+
+    monkeypatch.setattr(serializers, "resource_reverse", lambda *a, **k: "drf-url")
+    assert iris.role_iri(_Request(drf=True), 1) == "drf-url"
