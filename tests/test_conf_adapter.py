@@ -4,7 +4,7 @@
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
-from scoped_rbac import conf, config
+from scoped_rbac import access, conf, config, contexts, engine, errors, permissions
 
 
 def test_conf_and_config_share_objects():
@@ -117,3 +117,45 @@ def test_definition_cache_follows_the_settings_in_use(settings):
     assert definitions.checked_policy(definition) is not None
     settings.SCOPED_RBAC = {"OPERATORS": {}}
     assert definitions.checked_policy(definition) is None
+
+
+def test_django_lazy_values_are_one_context():
+    # Review focus 2: a lazy context straight to contexts, not through access.
+    from django.utils.functional import SimpleLazyObject
+    from django.utils.translation import gettext_lazy
+
+    lazy_list = SimpleLazyObject(lambda: ["a", "b"])
+    assert contexts.as_contexts(lazy_list) == [lazy_list]
+    lazy_value = gettext_lazy("a")
+    assert contexts.usable_contexts([lazy_value])[0] is lazy_value
+
+
+def test_access_reexports_are_identical():
+    for mod, names in (
+        (
+            contexts,
+            [
+                "context_name",
+                "as_contexts",
+                "usable_contexts",
+                "is_reserved_context",
+                "object_contexts",
+                "action_iri_for",
+                "_LOGGED_TYPES",
+            ],
+        ),
+        (
+            errors,
+            [
+                "AccessError",
+                "AccessDenied",
+                "ObjectNotFound",
+                "ConditionalListTooLarge",
+                "ReservedContext",
+            ],
+        ),
+        (engine, ["ALLOWED", "NOT_ALLOWED", "build_policy", "sum_policies"]),
+    ):
+        for name in names:
+            assert getattr(access, name) is getattr(mod, name)
+    assert permissions.build_policy is engine.build_policy

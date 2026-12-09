@@ -12,9 +12,10 @@ from collections.abc import Mapping  # noqa: F401 (importable from here before)
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.core.signals import setting_changed
+from django.utils.functional import LazyObject, Promise
 from django.utils.module_loading import import_string
 
-from . import config
+from . import config, contexts
 
 # The same objects as config's (downstream code mutates DEFAULTS and the registries).
 from .config import (  # noqa: F401
@@ -33,6 +34,9 @@ class DjangoConfigurationError(config.ConfigurationError, ImproperlyConfigured):
 
 
 config.set_configuration_error_class(DjangoConfigurationError)
+
+# A lazy string or object is one context, never iterated or evaluated.
+contexts.register_lazy_types(Promise, LazyObject)
 
 
 def policy_for_unauthenticated():
