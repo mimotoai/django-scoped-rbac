@@ -1,4 +1,4 @@
-image: ghcr.io/astral-sh/uv:python3.12-bookworm
+image: ghcr.io/astral-sh/uv:0.9-python3.12-bookworm
 
 variables:
   UV_CACHE_DIR: .uv-cache
@@ -30,7 +30,7 @@ lint:
 
 test:
   stage: test
-  image: ghcr.io/astral-sh/uv:python${PYTHON_VERSION}-bookworm
+  image: ghcr.io/astral-sh/uv:0.9-python${PYTHON_VERSION}-bookworm
   parallel:
     matrix:
       # 3.14 is excluded: bodies.decode_json relies on json.loads raising RecursionError
@@ -76,24 +76,53 @@ pages:
         - docs/**/*
         - src/**/*
 
+# A merge request that changes the package (src/scoped_rbac/, or the published
+# parts of pyproject.toml) must raise the version above the target branch's and
+# every release on PyPI.
+version-check:
+  stage: test
+  variables:
+    TARGET: origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME
+  script:
+    - git fetch -q origin "$CI_MERGE_REQUEST_DIFF_BASE_SHA" "+refs/heads/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}:refs/remotes/${TARGET}"
+    - uv run --no-project --with packaging python scripts/release.py check-bump "$CI_MERGE_REQUEST_DIFF_BASE_SHA" "$TARGET"
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+
+# Publishes the version in pyproject.toml if it isn't on PyPI yet; merges that
+# don't change the version publish nothing. The version is set in the merge
+# request (`uv version 0.14.0`); see scripts/release.py.
+#
+# Only the tip of the default branch publishes: a job for a superseded commit
+# (a late or retried pipeline) exits without publishing, so older code is never
+# released under a newer version. The tag and GitLab release (vX.Y.Z) are
+# created before the upload, so a failed upload can simply be retried. A partial
+# upload (e.g. only the sdist) needs a new version.
 publish:
   stage: deploy
-  # uv publish reads the PyPI token from the UV_PUBLISH_TOKEN CI/CD variable, which
-  # should be protected and masked, as should PROJECT_ACCESS_TOKEN.
-  before_script:
-    - git config --global user.name "Gitlab CI/CD"
-    - git config --global user.email "CICD@gitlab.com"
+  # Serialises publish jobs: concurrent pipelines would race on the upload.
+  resource_group: publish
+  # uv publish reads the PyPI token from the UV_PUBLISH_TOKEN CI/CD variable,
+  # which should be protected and masked.
   script:
-    - uv version --bump patch
+    - git fetch -q origin "$CI_DEFAULT_BRANCH"
+    - |
+      if [ "$(git rev-parse FETCH_HEAD)" != "$CI_COMMIT_SHA" ]; then
+        echo "$CI_COMMIT_SHA is no longer the tip of ${CI_DEFAULT_BRANCH}; skipping"
+        exit 0
+      fi
+    # Exit status 10: this version is already on PyPI.
+    - |
+      status=0
+      uv run --no-project --with packaging python scripts/release.py needs-release || status=$?
+      if [ "$status" -eq 10 ]; then exit 0; fi
+      if [ "$status" -ne 0 ]; then exit "$status"; fi
+    - ': "${UV_PUBLISH_TOKEN:?}"'
+    - uv run --no-project --with packaging python scripts/release.py create-release
     - uv build
     - uv publish
-    - git add pyproject.toml uv.lock
-    - git commit -m "[ci skip] updated to $(uv version --short)"
-    - git push -o ci-skip "https://oauth2:${PROJECT_ACCESS_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" HEAD:${CI_DEFAULT_BRANCH}
   artifacts:
     paths:
       - dist
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      changes:
-        - src/**/*

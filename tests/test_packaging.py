@@ -67,3 +67,11 @@ def test_ninja_needs_ninja_with_a_helpful_error():
     assert result.returncode != 0
     assert "ImportError" in result.stderr
     assert "django-scoped-rbac[ninja]" in result.stderr
+
+
+def test_version_is_the_distributions():
+    from importlib.metadata import version
+
+    import scoped_rbac
+
+    assert scoped_rbac.__version__ == version("django-scoped-rbac")

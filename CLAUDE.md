@@ -71,7 +71,8 @@ A PostToolUse hook ruff-formats Python files after each edit.
   refuses an API with a parser of its own. A session user's
   unsafe requests are CSRF-checked unless a `NINJA_USER` hook returns the session
   user (don't).
-- `permissions.py` — `policy_for(request)` builds a user's `RootPolicy` from the
+- `permissions.py` — re-exports `policy_for(request)` (defined in `access.py`),
+  which builds a user's `RootPolicy` from the
   settings defaults plus their `RoleAssignment`s; `IsAuthorized` is the DRF
   permission class. Every grant is also added under `SOME_CONTEXT` so "allowed in
   any context" checks (list/create) work. The policy is cached per request, so
