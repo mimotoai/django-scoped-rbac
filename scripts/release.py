@@ -1,23 +1,27 @@
 """Release checks used by the CI pipeline (.gitlab-ci.yml).
 
-The version to release is set in the merge request (``uv version 0.4.0`` or
+The version to release is set in the merge request (``uv version X.Y.Z`` or
 ``uv version --bump minor``); merging it to the default branch publishes it.
 
 ``check-bump BASE TARGET``
     Merge requests: if the MR changes the package (``src/scoped_rbac/``, or
-    ``pyproject.toml`` outside the version and the dev-only sections) since
+    ``pyproject.toml`` outside the version and the dev-only sections, which
+    are everything but ``[tool.uv.build-backend]``) since
     ``BASE``, its version must be higher than the ``TARGET`` branch's version
-    and than every release on PyPI.
+    and than every release on PyPI. A change to the version itself is always
+    checked this way, even when nothing else changed.
 
 ``needs-release``
     Default branch: exit 0 if the version in ``pyproject.toml`` is not on PyPI
-    yet (publish it), 10 if it is (nothing to release); any other status is an
-    error.
+    yet (publish it), 10 if it is there with both its sdist and its wheel
+    (nothing to release); any other status is an error, including a release
+    that is missing one of the two (a partial upload).
 
 ``create-release``
     Default branch: create the tag ``vX.Y.Z`` and a GitLab release for the
-    current commit, unless they already exist for it. Runs before the upload,
-    so a failed upload can be retried.
+    current commit, unless they already exist for it; refuses a tag or release
+    that points at another commit. Runs before the upload, so a failed upload
+    can be retried.
 
 Needs ``packaging`` (run with ``uv run --no-project --with packaging``).
 """
@@ -37,10 +41,14 @@ from packaging.version import Version
 
 PACKAGE = "django-scoped-rbac"
 PACKAGE_PATHS = ("src/scoped_rbac/",)
-# pyproject.toml sections that don't change what is published.
+# pyproject.toml sections that don't change what is published. Of [tool], only
+# [tool.uv.build-backend] (module-name, source-exclude, ...) shapes the dist.
 DEV_ONLY_SECTIONS = ("dependency-groups", "tool")
+PUBLISHED_TOOL_PATH = ("uv", "build-backend")
+ERROR_BODY_LIMIT = 500
 PYPI = "https://pypi.org/pypi"
 ALREADY_RELEASED = 10
+PARTIAL_RELEASE = 11
 
 
 def version_of(pyproject: dict[str, Any]) -> Version:
@@ -51,6 +59,11 @@ def published_part(pyproject: dict[str, Any]) -> dict[str, Any]:
     """The pyproject.toml content that affects the package, minus the version."""
     part = {k: v for k, v in pyproject.items() if k not in DEV_ONLY_SECTIONS}
     part["project"] = {k: v for k, v in part["project"].items() if k != "version"}
+    section: Any = pyproject.get("tool", {})
+    for key in PUBLISHED_TOOL_PATH:
+        section = section.get(key) if isinstance(section, dict) else None
+    if section is not None:
+        part["tool.uv.build-backend"] = section
     return part
 
 
@@ -75,34 +88,78 @@ def bump_error(new: Version, target: Version, released: list[Version]) -> str | 
     return None
 
 
+def with_body(error: urllib.error.HTTPError) -> urllib.error.HTTPError:
+    """``error`` with the (truncated) response body in its message, closed.
+
+    The server's explanation is in the body; the headers are left out, as the
+    request's may carry a token.
+    """
+    try:
+        body = error.read(ERROR_BODY_LIMIT + 1).decode("utf-8", "replace").strip()
+    except Exception:  # an unreadable body must not hide the status
+        body = ""
+    finally:
+        error.close()
+    if len(body) > ERROR_BODY_LIMIT:
+        body = body[:ERROR_BODY_LIMIT] + "..."
+    detail = f"{error.msg}: {body}" if body else error.msg
+    return urllib.error.HTTPError(error.url, error.code, detail, error.hdrs, None)
+
+
+def fetch_json(request: str | urllib.request.Request) -> Any:
+    """The JSON at ``request``; an HTTP error carries the response body."""
+    try:
+        with urllib.request.urlopen(request, timeout=30) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as error:
+        raise with_body(error) from None
+
+
 def released_versions() -> list[Version]:
     try:
-        with urllib.request.urlopen(f"{PYPI}/{PACKAGE}/json", timeout=30) as resp:
-            releases = json.load(resp)["releases"]
+        releases = fetch_json(f"{PYPI}/{PACKAGE}/json")["releases"]
     except urllib.error.HTTPError as error:
-        error.close()
         if error.code == 404:
             return []
         raise
     return [Version(v) for v, files in releases.items() if files]
 
 
-def is_released(version: Version) -> bool:
-    url = f"{PYPI}/{PACKAGE}/{version}/json"
+def release_filenames(version: Version) -> list[str] | None:
+    """The file names PyPI has for ``version``, or None if it isn't released."""
     try:
-        with urllib.request.urlopen(url, timeout=30):
-            return True
+        data = fetch_json(f"{PYPI}/{PACKAGE}/{version}/json")
     except urllib.error.HTTPError as error:
-        error.close()
         if error.code == 404:
-            return False
+            return None
         raise
+    return [file["filename"] for file in data.get("urls", [])]
+
+
+def is_released(version: Version) -> bool:
+    return release_filenames(version) is not None
+
+
+def missing_files(filenames: list[str]) -> list[str]:
+    """Which of the sdist and the wheel a release's files lack."""
+    missing = []
+    if not any(name.endswith(".tar.gz") for name in filenames):
+        missing.append("sdist (.tar.gz)")
+    if not any(name.endswith(".whl") for name in filenames):
+        missing.append("wheel (.whl)")
+    return missing
 
 
 def git(*args: str) -> str:
-    return subprocess.run(
-        ["git", *args], check=True, capture_output=True, text=True
-    ).stdout
+    try:
+        return subprocess.run(
+            ["git", *args], check=True, capture_output=True, text=True
+        ).stdout
+    except subprocess.CalledProcessError as error:
+        stderr = (error.stderr or "").strip()
+        raise RuntimeError(
+            f"git {' '.join(args)} failed ({error.returncode}): {stderr}"
+        ) from None
 
 
 def pyproject_at(ref: str | None) -> dict[str, Any]:
@@ -116,7 +173,8 @@ def check_bump(base: str, target: str) -> int:
     changed = git("diff", "--name-only", base, "HEAD").split()
     old, new = pyproject_at(base), pyproject_at(None)
     version = version_of(new)
-    if not bump_required(changed, old, new):
+    # A changed version is always validated: a release MR may change nothing else.
+    if version == version_of(old) and not bump_required(changed, old, new):
         print(f"No package changes since {base}; no version bump needed.")
         return 0
     error = bump_error(version, version_of(pyproject_at(target)), released_versions())
@@ -132,7 +190,14 @@ def check_bump(base: str, target: str) -> int:
 
 def needs_release() -> int:
     version = version_of(pyproject_at(None))
-    if is_released(version):
+    filenames = release_filenames(version)
+    if filenames is not None:
+        missing = missing_files(filenames)
+        if missing:
+            print(f"{PACKAGE} {version} is on PyPI but its {' and '.join(missing)}")
+            print("is missing (a partial upload). Upload it by hand, or release a")
+            print("new version.")
+            return PARTIAL_RELEASE
         print(f"{PACKAGE} {version} is already on PyPI; nothing to release.")
         return ALREADY_RELEASED
     print(f"{PACKAGE} {version} is not on PyPI yet; releasing it.")
@@ -149,8 +214,7 @@ def gitlab(method: str, path: str, body: dict[str, Any] | None = None) -> Any:
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=30) as resp:
-        return json.load(resp)
+    return fetch_json(request)
 
 
 def create_release() -> int:
@@ -159,7 +223,6 @@ def create_release() -> int:
     try:
         existing = gitlab("GET", f"/releases/{tag}")
     except urllib.error.HTTPError as error:
-        error.close()
         if error.code != 404:
             raise
     else:
@@ -169,6 +232,18 @@ def create_release() -> int:
             return 1
         print(f"Release {tag} already exists for this commit.")
         return 0
+    # No release, but the tag may exist: POST /releases would attach to it, and
+    # the wheel (built from this commit) would not match the tag.
+    try:
+        tagged = gitlab("GET", f"/repository/tags/{tag}")
+    except urllib.error.HTTPError as error:
+        if error.code != 404:
+            raise
+    else:
+        if tagged["commit"]["id"] != sha:
+            print(f"Tag {tag} already exists for {tagged['commit']['id']},")
+            print(f"not {sha}. Bump the version or delete that tag.")
+            return 1
     gitlab(
         "POST",
         "/releases",

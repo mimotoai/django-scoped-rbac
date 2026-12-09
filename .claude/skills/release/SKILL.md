@@ -13,20 +13,22 @@ The version is set in the merge request; merging publishes it. Nothing bumps
 automatically.
 
 - `version-check` (merge requests): if the MR changes `src/scoped_rbac/` or the
-  published parts of `pyproject.toml`, its version must be higher than the target
+  published parts of `pyproject.toml` (everything but dev-only sections; `[tool.uv.build-backend]`
+  counts), or changes the version, its version must be higher than the target
   branch's and than every release on PyPI (`scripts/release.py check-bump`).
 - `publish` (default branch, one at a time via `resource_group`): skips unless the
   commit is the tip of the default branch; `scripts/release.py needs-release`
   exits 10 when the version is already on PyPI (nothing to do); otherwise
   `create-release` tags `vX.Y.Z` and creates the GitLab release, then `uv build`
   and `uv publish` upload it. The tag comes before the upload, so a failed upload
-  can be retried; a partial upload needs a new version.
+  can be retried; after a partial upload (sdist or wheel missing on PyPI) a retry
+  fails, naming the missing file: upload it by hand or release a new version.
 
 A merge that doesn't change the version publishes nothing.
 
 ## Preparing a release in a merge request
 
-1. Set the version in the MR: `uv version 0.14.0` or `uv version --bump minor`
+1. Set the version in the MR: `uv version X.Y.Z` or `uv version --bump minor`
    (this also updates `uv.lock`). Commit `pyproject.toml` and `uv.lock`.
 2. Move the `Unreleased` section of `CHANGELOG.rst` under the new version heading.
 3. Verify: `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`,

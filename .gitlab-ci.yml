@@ -15,8 +15,27 @@ stages:
   - test
   - deploy
 
+# Pipeline shape: a push to a branch with an open merge request runs one merge
+# request pipeline (lint, tests and version-check, which gates the MR); a push to
+# a branch without one runs a branch pipeline (everything but version-check). The
+# second rule stops the branch pipeline duplicating the MR pipeline. Jobs without
+# `rules` default to branches only and would never join a merge request
+# pipeline, so lint and the tests extend .default-rules.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+.default-rules:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+
 lint:
   stage: test
+  extends: .default-rules
   script:
     - uv sync --locked
     - uv run ruff check
@@ -31,6 +50,7 @@ lint:
 
 test:
   stage: test
+  extends: .default-rules
   image: ghcr.io/astral-sh/uv:0.9-python${PYTHON_VERSION}-bookworm
   parallel:
     matrix:
@@ -51,6 +71,7 @@ test:
 # the Django suite excludes (see `test`).
 test-core:
   stage: test
+  extends: .default-rules
   image: ghcr.io/astral-sh/uv:0.9-python${PYTHON_VERSION}-bookworm
   parallel:
     matrix:
@@ -67,6 +88,7 @@ test-core:
 # with row locks shows: the postgres-marked tests, on PostgreSQL 14.
 test-postgres:
   stage: test
+  extends: .default-rules
   services:
     - name: postgres:14
       alias: postgres
@@ -110,13 +132,14 @@ version-check:
 
 # Publishes the version in pyproject.toml if it isn't on PyPI yet; merges that
 # don't change the version publish nothing. The version is set in the merge
-# request (`uv version 0.14.0`); see scripts/release.py.
+# request (`uv version X.Y.Z`); see scripts/release.py.
 #
 # Only the tip of the default branch publishes: a job for a superseded commit
 # (a late or retried pipeline) exits without publishing, so older code is never
 # released under a newer version. The tag and GitLab release (vX.Y.Z) are
-# created before the upload, so a failed upload can simply be retried. A partial
-# upload (e.g. only the sdist) needs a new version.
+# created before the upload, so a failed upload can simply be retried. After a
+# partial upload (e.g. only the sdist) a retry fails, naming the missing file:
+# upload it by hand, or release a new version.
 publish:
   stage: deploy
   # Serialises publish jobs: concurrent pipelines would race on the upload.

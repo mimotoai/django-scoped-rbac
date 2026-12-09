@@ -2,6 +2,8 @@
 
 import importlib.util
 import io
+import json
+import subprocess
 import urllib.error
 from pathlib import Path
 
@@ -16,8 +18,8 @@ release = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(release)
 
 
-def http_error(code):
-    return urllib.error.HTTPError("https://x", code, "error", {}, io.BytesIO())
+def http_error(code, body=b""):
+    return urllib.error.HTTPError("https://x", code, "error", {}, io.BytesIO(body))
 
 
 def pyproject(version="1.0.0", deps=(), dev=("pytest",), tool=None):
@@ -66,10 +68,35 @@ def test_dev_only_pyproject_changes_need_no_bump():
     old = pyproject()
     assert not release.bump_required(["pyproject.toml"], old, pyproject(dev=["x"]))
     assert not release.bump_required(
-        ["pyproject.toml"], old, pyproject(tool={"pytest": {}})
+        ["pyproject.toml"],
+        old,
+        pyproject(tool={"uv": {"build-backend": {"module-root": ""}}, "pytest": {}}),
     )
     # The version itself is not a package change.
     assert not release.bump_required(["pyproject.toml"], old, pyproject("2.0.0"))
+
+
+# --- build-backend settings are published -------------------------------------
+
+
+def test_build_backend_settings_count_as_published():
+    old = pyproject()
+    changed = pyproject(tool={"uv": {"build-backend": {"module-root": "src"}}})
+    assert release.bump_required(["pyproject.toml"], old, changed)
+    changed = pyproject(tool={"uv": {"build-backend": {"source-exclude": ["x"]}}})
+    assert release.bump_required(["pyproject.toml"], old, changed)
+
+
+def test_other_tool_settings_stay_dev_only():
+    old = pyproject()
+    other = pyproject(
+        tool={"uv": {"build-backend": {"module-root": ""}, "sources": {"a": 1}}}
+    )
+    assert not release.bump_required(["pyproject.toml"], old, other)
+    other = pyproject(
+        tool={"uv": {"build-backend": {"module-root": ""}}, "ruff": {"x": 1}}
+    )
+    assert not release.bump_required(["pyproject.toml"], old, other)
 
 
 # --- bump_error --------------------------------------------------------------
@@ -114,30 +141,55 @@ def test_bump_rejected(new, target, released, message):
 
 @pytest.fixture
 def repo(monkeypatch):
-    """Fake git, pyproject.toml files and PyPI for the commands."""
+    """Fake git, pyproject.toml files and PyPI for the commands.
+
+    BASE, TARGET and HEAD differ in version and dependencies, so reading the
+    wrong ref gives a different answer. Every git call and ref is recorded.
+    """
     state = {
         "changed": ["src/scoped_rbac/fastapi.py"],
-        "base": pyproject("0.3.0"),
-        "target": pyproject("0.3.0"),
-        "head": pyproject("0.4.0"),
+        "base": pyproject("0.2.5", deps=["base-dep"]),
+        "target": pyproject("0.3.0", deps=["target-dep"]),
+        "head": pyproject("0.4.0", deps=["head-dep"]),
         "released": versions("0.2.0", "0.3.0"),
+        "files": ["django_scoped_rbac-0.3.0.tar.gz", "django_scoped_rbac-0.3.0.whl"],
+        "git": [],
+        "refs": [],
     }
-    monkeypatch.setattr(release, "git", lambda *a: "\n".join(state["changed"]))
+
+    def fake_git(*args):
+        state["git"].append(args)
+        return "\n".join(state["changed"])
+
+    def fake_pyproject_at(ref):
+        state["refs"].append(ref)
+        return {None: state["head"], "BASE": state["base"], "TARGET": state["target"]}[
+            ref
+        ]
+
+    monkeypatch.setattr(release, "git", fake_git)
+    monkeypatch.setattr(release, "pyproject_at", fake_pyproject_at)
+    monkeypatch.setattr(release, "released_versions", lambda: state["released"])
     monkeypatch.setattr(
         release,
-        "pyproject_at",
-        lambda ref: {None: state["head"], "BASE": state["base"]}.get(
-            ref, state["target"]
-        ),
+        "release_filenames",
+        lambda v: state["files"] if v in state["released"] else None,
     )
-    monkeypatch.setattr(release, "released_versions", lambda: state["released"])
-    monkeypatch.setattr(release, "is_released", lambda v: v in state["released"])
     return state
 
 
 def test_check_bump_passes_with_a_new_version(repo, capsys):
     assert release.main(["check-bump", "BASE", "TARGET"]) == 0
     assert "0.4.0 will be published" in capsys.readouterr().out
+    assert ("diff", "--name-only", "BASE", "HEAD") in repo["git"]
+    assert set(repo["refs"]) == {None, "BASE", "TARGET"}
+
+
+def test_check_bump_compares_with_the_target_branch_version(repo, capsys):
+    repo["head"] = pyproject("0.3.0", deps=["head-dep"])  # equals TARGET, > BASE
+    repo["released"] = versions("0.2.0")
+    assert release.main(["check-bump", "BASE", "TARGET"]) == 1
+    assert "not higher than the target" in capsys.readouterr().out
 
 
 def test_check_bump_fails_without_a_bump(repo, capsys):
@@ -148,14 +200,66 @@ def test_check_bump_fails_without_a_bump(repo, capsys):
 
 
 def test_check_bump_skips_non_package_changes(repo, capsys):
-    repo["changed"], repo["head"] = ["docs/source/index.rst"], pyproject("0.3.0")
+    repo["changed"] = ["docs/source/index.rst"]
+    repo["head"] = pyproject("0.2.5", deps=["base-dep"])  # unchanged from BASE
     assert release.main(["check-bump", "BASE", "TARGET"]) == 0
     assert "no version bump needed" in capsys.readouterr().out
+
+
+def version_only(repo, version):
+    repo["changed"] = ["pyproject.toml", "uv.lock"]
+    repo["head"] = pyproject(version, deps=["base-dep"])  # same as BASE otherwise
+
+
+def test_check_bump_rejects_a_version_only_downgrade(repo, capsys):
+    version_only(repo, "0.1.0")
+    assert release.main(["check-bump", "BASE", "TARGET"]) == 1
+    assert "not higher than the target" in capsys.readouterr().out
+
+
+def test_check_bump_rejects_a_version_only_bump_below_pypi(repo, capsys):
+    repo["target"] = pyproject("0.2.0", deps=["base-dep"])
+    repo["released"] = versions("0.2.0", "0.5.0")
+    version_only(repo, "0.3.0")
+    assert release.main(["check-bump", "BASE", "TARGET"]) == 1
+    assert "not higher than the latest release" in capsys.readouterr().out
+
+
+def test_check_bump_accepts_a_valid_version_only_bump(repo, capsys):
+    version_only(repo, "0.4.0")
+    assert release.main(["check-bump", "BASE", "TARGET"]) == 0
+    assert "0.4.0 will be published" in capsys.readouterr().out
 
 
 def test_needs_release(repo):
     assert release.main(["needs-release"]) == 0
     repo["head"] = pyproject("0.3.0")
+    assert release.main(["needs-release"]) == release.ALREADY_RELEASED
+
+
+def test_needs_release_fails_when_a_released_version_lacks_the_wheel(repo, capsys):
+    repo["head"] = pyproject("0.3.0")
+    repo["files"] = ["django_scoped_rbac-0.3.0.tar.gz"]
+    status = release.main(["needs-release"])
+    assert status not in (0, release.ALREADY_RELEASED)
+    out = capsys.readouterr().out
+    assert "wheel" in out and "missing" in out and "by hand" in out
+
+
+def test_needs_release_fails_when_a_released_version_lacks_the_sdist(repo, capsys):
+    repo["head"] = pyproject("0.3.0")
+    repo["files"] = ["django_scoped_rbac-0.3.0-py3-none-any.whl"]
+    status = release.main(["needs-release"])
+    assert status not in (0, release.ALREADY_RELEASED)
+    assert "sdist" in capsys.readouterr().out
+
+
+def test_needs_release_accepts_a_complete_release(repo):
+    repo["head"] = pyproject("0.3.0")
+    repo["files"] = [
+        "django_scoped_rbac-0.3.0.tar.gz",
+        "django_scoped_rbac-0.3.0-py3-none-any.whl",
+    ]
     assert release.main(["needs-release"]) == release.ALREADY_RELEASED
 
 
@@ -185,6 +289,10 @@ def gitlab(repo, monkeypatch):
 def test_create_release_creates_tag_and_release(gitlab):
     calls, _ = gitlab
     assert release.main(["create-release"]) == 0
+    assert [c[:2] for c in calls[:2]] == [
+        ("GET", "/releases/v0.4.0"),
+        ("GET", "/repository/tags/v0.4.0"),
+    ]
     method, path, body = calls[-1]
     assert (method, path) == ("POST", "/releases")
     assert body["tag_name"] == "v0.4.0" and body["ref"] == "abc123"
@@ -206,6 +314,22 @@ def test_create_release_refuses_a_tag_on_another_commit(gitlab, capsys):
     assert "already exists for def456" in capsys.readouterr().out
 
 
+def test_create_release_refuses_a_stray_tag_on_another_commit(gitlab, capsys):
+    calls, existing = gitlab
+    existing["/repository/tags/v0.4.0"] = {"commit": {"id": "def456"}}
+    assert release.main(["create-release"]) == 1
+    assert "POST" not in [c[0] for c in calls]
+    out = capsys.readouterr().out
+    assert "v0.4.0" in out and "def456" in out and "abc123" in out
+
+
+def test_create_release_accepts_a_tag_on_this_commit_without_a_release(gitlab):
+    calls, existing = gitlab
+    existing["/repository/tags/v0.4.0"] = {"commit": {"id": "abc123"}}
+    assert release.main(["create-release"]) == 0
+    assert calls[-1][:2] == ("POST", "/releases")
+
+
 def test_create_release_raises_other_api_errors(gitlab, monkeypatch):
     def fail(method, path, body=None):
         raise http_error(403)
@@ -216,8 +340,168 @@ def test_create_release_raises_other_api_errors(gitlab, monkeypatch):
     assert info.value.code == 403
 
 
-def test_script_runs_against_this_repository():
+def test_create_release_raises_tag_lookup_errors(gitlab, monkeypatch):
+    def fake(method, path, body=None):
+        if path.startswith("/repository/tags/"):
+            raise http_error(500)
+        raise http_error(404)
+
+    monkeypatch.setattr(release, "gitlab", fake)
+    with pytest.raises(urllib.error.HTTPError) as info:
+        release.main(["create-release"])
+    assert info.value.code == 500
+
+
+# --- network functions, with a fake urlopen -------------------------------------
+
+
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+@pytest.fixture
+def urlopen(monkeypatch):
+    """Replace urllib.request.urlopen; ``routes`` maps a URL to a payload or code."""
+    routes, requests = {}, []
+
+    def fake(request, timeout=None):
+        url = request if isinstance(request, str) else request.full_url
+        requests.append(request)
+        answer = routes[url]
+        if isinstance(answer, int):
+            raise http_error(answer, body=b'{"message": "upstream said no"}')
+        return FakeResponse(json.dumps(answer).encode())
+
+    monkeypatch.setattr(release.urllib.request, "urlopen", fake)
+    return routes, requests
+
+
+PYPI_JSON = "https://pypi.org/pypi/django-scoped-rbac/json"
+
+
+def version_url(version):
+    return f"https://pypi.org/pypi/django-scoped-rbac/{version}/json"
+
+
+def test_released_versions_drops_versions_without_files(urlopen):
+    routes, _ = urlopen
+    routes[PYPI_JSON] = {"releases": {"0.1.0": [{"filename": "a"}], "0.2.0": []}}
+    assert release.released_versions() == [Version("0.1.0")]
+
+
+def test_released_versions_is_empty_when_the_project_is_unknown(urlopen):
+    routes, _ = urlopen
+    routes[PYPI_JSON] = 404
+    assert release.released_versions() == []
+
+
+def test_released_versions_raises_other_http_errors(urlopen):
+    routes, _ = urlopen
+    routes[PYPI_JSON] = 503
+    with pytest.raises(urllib.error.HTTPError) as info:
+        release.released_versions()
+    assert info.value.code == 503
+
+
+def test_is_released(urlopen):
+    routes, _ = urlopen
+    routes[version_url("0.3.0")] = {"urls": [{"filename": "x.whl"}]}
+    routes[version_url("0.4.0")] = 404
+    assert release.is_released(Version("0.3.0")) is True
+    assert release.is_released(Version("0.4.0")) is False
+
+
+def test_is_released_does_not_treat_a_server_error_as_released(urlopen):
+    routes, _ = urlopen
+    routes[version_url("0.3.0")] = 503
+    with pytest.raises(urllib.error.HTTPError):
+        release.is_released(Version("0.3.0"))
+
+
+def test_release_filenames_lists_the_files_or_none(urlopen):
+    routes, _ = urlopen
+    routes[version_url("0.3.0")] = {
+        "urls": [{"filename": "a.tar.gz"}, {"filename": "a.whl"}]
+    }
+    routes[version_url("0.4.0")] = 404
+    assert release.release_filenames(Version("0.3.0")) == ["a.tar.gz", "a.whl"]
+    assert release.release_filenames(Version("0.4.0")) is None
+
+
+def test_http_errors_carry_the_response_body(urlopen):
+    routes, _ = urlopen
+    routes[PYPI_JSON] = 503
+    with pytest.raises(urllib.error.HTTPError) as info:
+        release.released_versions()
+    assert "upstream said no" in str(info.value)
+
+
+def test_http_error_bodies_are_truncated(monkeypatch):
+    def fake(request, timeout=None):
+        raise http_error(500, body=b"x" * 5000)
+
+    monkeypatch.setattr(release.urllib.request, "urlopen", fake)
+    with pytest.raises(urllib.error.HTTPError) as info:
+        release.released_versions()
+    assert len(str(info.value)) < 700
+
+
+def test_gitlab_builds_the_request(monkeypatch, urlopen):
+    routes, requests = urlopen
+    monkeypatch.setenv("CI_API_V4_URL", "https://gl.example/api/v4")
+    monkeypatch.setenv("CI_PROJECT_ID", "42")
+    monkeypatch.setenv("CI_JOB_TOKEN", "s3cret")
+    routes["https://gl.example/api/v4/projects/42/releases"] = {"ok": True}
+    assert release.gitlab("POST", "/releases", {"tag_name": "v1"}) == {"ok": True}
+    (request,) = requests
+    assert request.get_method() == "POST"
+    assert request.full_url == "https://gl.example/api/v4/projects/42/releases"
+    assert request.get_header("Job-token") == "s3cret"
+    assert json.loads(request.data) == {"tag_name": "v1"}
+
+
+def test_gitlab_errors_include_the_body_but_not_the_token(monkeypatch, urlopen):
+    routes, _ = urlopen
+    monkeypatch.setenv("CI_API_V4_URL", "https://gl.example/api/v4")
+    monkeypatch.setenv("CI_PROJECT_ID", "42")
+    monkeypatch.setenv("CI_JOB_TOKEN", "s3cret")
+    routes["https://gl.example/api/v4/projects/42/releases"] = 403
+    with pytest.raises(urllib.error.HTTPError) as info:
+        release.gitlab("POST", "/releases", {})
+    assert "upstream said no" in str(info.value)
+    assert "s3cret" not in str(info.value)
+
+
+# --- git ---------------------------------------------------------------------
+
+
+def test_git_failure_includes_stderr():
+    with pytest.raises(RuntimeError) as info:
+        release.git("show", "no-such-ref-for-release-test:pyproject.toml")
+    assert "no-such-ref-for-release-test" in str(info.value)
+    assert "fatal" in str(info.value)
+
+
+def test_git_returns_stdout():
+    assert release.git("--version").startswith("git version")
+
+
+def test_git_failure_message_without_a_repository(monkeypatch):
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(128, args[0], stderr="fatal: nope\n")
+
+    monkeypatch.setattr(release.subprocess, "run", fail)
+    with pytest.raises(RuntimeError, match="fatal: nope"):
+        release.git("status")
+
+
+def test_script_runs_against_this_repository(monkeypatch):
     """The real pyproject.toml parses and the published part is computable."""
+    monkeypatch.chdir(Path(__file__).resolve().parents[1])
     project = release.pyproject_at(None)
     assert release.version_of(project) >= Version("0.3.0")
     assert "version" not in release.published_part(project)["project"]
