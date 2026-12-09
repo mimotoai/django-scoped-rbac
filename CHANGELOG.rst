@@ -19,11 +19,11 @@ Unreleased
   ``sync_to_async``); ``save_checked`` already computed them in its
   transaction. A sync operation still computes them only for an error answer,
   and an OPTIONS's ``Allow`` checks never do.
-* A ``SCOPED_RBAC["REQUEST_FIELDS"]`` that does not resolve to a hook (``None``,
-  not callable, a dotted path that does not import) is handled as a hook that
-  raises: logged at ERROR on ``scoped_rbac.access`` naming the setting's value,
-  conditions reading a field undetermined, conditions reading none still
-  decided. It no longer raises on every condition check (a 500) (#78).
+* A ``SCOPED_RBAC["REQUEST_FIELDS"]`` that is a dotted path that does not import
+  no longer raises on every condition check (a 500): it is handled as a hook
+  that raises, logged at ERROR on ``scoped_rbac.access`` naming the setting's
+  value, conditions reading a field undetermined, conditions reading none still
+  decided. A ``None`` or non-callable value was already handled so (#78).
 * An ``AccessError`` subclass whose ``__init__`` does not call
   ``super().__init__`` answers with no ``reasons`` instead of a 500 (#78).
 * ``copy.copy`` and ``copy.deepcopy`` of the policy ``policy_for`` returns give a

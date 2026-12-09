@@ -42,9 +42,13 @@ def test_a_condition_reading_the_requester_is_refused(
         name=user_link(user), rbac_context="A"
     )
     grant(user, {"http.GET": {EXAMPLE: OWN_ONLY}}, "A")
+    # A detail request is refused before the object is looked up unless a
+    # grant allows it outright: this one, in a context with no objects.
+    grant(user, {"http.GET": [EXAMPLE]}, "B")
     with caplog.at_level(logging.ERROR, logger="scoped_rbac.access"):
         got = call(front_end, user, "GET", f"{PATH}{obj.pk}/")
-    assert got.status in (403, 404)
+    assert got.status == 404
+    assert "reasons" not in got.body
     assert errors(caplog)
     assert repr(hook) in errors(caplog)[0].getMessage()
 

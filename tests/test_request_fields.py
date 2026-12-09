@@ -255,3 +255,12 @@ def test_a_copy_of_a_bound_policy_is_bound_to_the_same_request(user, duplicate):
     assert duplicated.evaluate(P, "A", resource) is Decision.ALLOWED
     assert duplicated.evaluate(P, "A", {"name": "x"}) is Decision.DENIED
     assert duplicated.should_allow(P, "A", resource) is True
+
+
+@pytest.mark.django_db
+def test_a_deep_copy_keeps_one_copy_of_a_shared_bound_policy(user):
+    bound = access.policy_for(request_by(user))
+    first, second = copy.deepcopy([bound, bound])
+    assert first is second
+    assert first is not bound
+    assert isinstance(first, access.RequestPolicy)

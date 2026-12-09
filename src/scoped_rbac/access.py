@@ -206,8 +206,8 @@ class RequestFieldsResource(policy.RequestResource):
 
     When the hook raises or returns something other than a mapping, or the
     setting does not resolve to a callable (None, a path that does not import),
-    the failure is logged and the fields are ``None``: every condition reading a field is
-    then undetermined.
+    the failure is logged and the fields are ``None``: every condition reading
+    a field is then undetermined.
     """
 
     __slots__ = ("request", "permission", "context", "resource", "_fields")
@@ -300,7 +300,8 @@ class RequestPolicy(RootPolicy):
     def __deepcopy__(self, memo):
         # The nodes are immutable and a request is not copied: a deep copy is
         # bound to the same request.
-        return type(self)(self, self.request)
+        result = memo[id(self)] = type(self)(self, self.request)
+        return result
 
     def __reduce__(self):
         # A request does not pickle: the pickle is the policy, read back as a
