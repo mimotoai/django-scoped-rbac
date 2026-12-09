@@ -60,3 +60,23 @@ def test_a_condition_reading_no_field_still_allows(front_end, hook, user, settin
     obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
     grant(user, {"http.GET": {EXAMPLE: ALWAYS}}, "A")
     assert call(front_end, user, "GET", f"{PATH}{obj.pk}/").status == 200
+
+
+@pytest.mark.parametrize("front_end", FRONT_ENDS)
+@pytest.mark.parametrize("hook", MISCONFIGURED)
+def test_a_condition_reading_only_a_member_is_undetermined_too(
+    front_end, hook, user, settings
+):
+    # With the hook failing, the whole activation is none: a condition that
+    # reads only a member of the resource is undetermined as well, while
+    # `true` still decides.
+    obj = ExampleAccessControlledModel.objects.create(name="x", rbac_context="A")
+    grant(user, {"http.GET": {EXAMPLE: {"condition": "name == 'x'"}}}, "A")
+    # A detail request needs a grant allowing it outright, here in a context
+    # with no objects.
+    grant(user, {"http.GET": [EXAMPLE]}, "B")
+    assert call(front_end, user, "GET", f"{PATH}{obj.pk}/").status == 200
+    settings.SCOPED_RBAC = {**settings.SCOPED_RBAC, "REQUEST_FIELDS": hook}
+    assert call(front_end, user, "GET", f"{PATH}{obj.pk}/").status == 404
+    grant(user, {"http.GET": {EXAMPLE: ALWAYS}}, "A")
+    assert call(front_end, user, "GET", f"{PATH}{obj.pk}/").status == 200

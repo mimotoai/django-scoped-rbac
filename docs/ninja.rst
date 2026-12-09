@@ -505,8 +505,8 @@ for a method no operation of a path serves as DRF's 405, ``Allow`` included
 routes, public as scrudful serves them).
 
 A 401 or 403 problem carries a ``reasons`` member, a list of strings, when the
-refusal has reasons, and none otherwise; a 404 never does. It is the same member
-as on DRF (``scoped_rbac.problems.access_error_reasons``).
+refusal has reasons, and none otherwise; a 404 never does. The member is identical
+on DRF.
 
 ``UNIFORM_ERRORS``
 ------------------

@@ -351,11 +351,13 @@ resource's members. By default there is one, ``requester``: ``{"iri": ...}``, th
 A role definition with this grant lets the owner PUT, and nobody else. Write it in
 the list form: in the dict form, ``{"http.PUT": "owner == requester.iri"}``, a
 string value is a resource type IRI, so that grants ``http.PUT`` on a resource type
-of that name, and no condition. A grant that reads the requester for ``http.GET``
-is not enough for a request for one object: a detail request is refused (403)
-before the object is looked up unless some grant allows the method outright (in
-any context), and the condition then decides per object (404 for one it does not
-allow). A list is filtered by the condition.
+of that name, and no condition. A grant whose condition reads the object's own
+members (as ``owner == requester.iri`` reads ``owner``) is not enough for a
+detail request with ``http.GET``: it is refused (403) before the object is looked
+up unless some grant allows the method outright (in any context), and the
+condition then decides per object (404 for one it does not allow). A condition
+that reads only request fields (``requester != null``) is decided before the
+lookup, so it is enough. A list is filtered by the condition.
 
 The fields come from ``SCOPED_RBAC["REQUEST_FIELDS"]``, a callable or its dotted
 path, called as ``hook(request, *, permission, context, resource) -> Mapping``. To
@@ -394,13 +396,15 @@ add fields, call the default and extend what it returns:
   condition builds its own fields and calls the hook again (it runs three times on one
   refused object check), so keep it cheap.
 - A hook that raises, or returns something that is not a mapping, is logged at
-  ``ERROR`` on the ``scoped_rbac.access`` logger. Only the conditions that read a
-  field are then ``UNDETERMINED``, so the request is refused (failing closed); a
-  condition that reads none (``true``, an ``Operator``) still decides.
+  ``ERROR`` on the ``scoped_rbac.access`` logger. Every condition that reads a
+  variable, a request field or a member of the resource, is then
+  ``UNDETERMINED`` (the whole evaluation has no variables), so the request is
+  refused (failing closed); a condition that reads none (``true``, an
+  ``Operator``) still decides.
 - A ``REQUEST_FIELDS`` setting that does not resolve to a callable (``None``, a
   value that is not callable, a dotted path that does not import) is handled as a
   hook that raises: logged at ``ERROR`` on ``scoped_rbac.access`` naming the
-  setting's value, conditions reading a field undetermined, the others decided.
+  setting's value, conditions reading a variable undetermined, the others decided.
 - ``copy.copy`` and ``copy.deepcopy`` of the policy ``policy_for(request)``
   returns (a bound ``RequestPolicy``) stay bound to the same request.
 
@@ -412,7 +416,8 @@ carry a ``reasons`` member, a list of strings, only when it is not empty. With
 ``UNIFORM_ERRORS`` off, it is added where the framework's body is a mapping. A 404
 (``ObjectNotFound``) never carries reasons, as they would show that the object
 exists. An ``AccessError`` subclass that does not call ``super().__init__`` has no
-reasons (it answers without a ``reasons`` member). A caller of the checks of
+reasons (it answers without a ``reasons`` member), and, if it sets no ``message``,
+the detail is its class's ``default_message``. A caller of the checks of
 ``scoped_rbac.access`` through ``sync_to_async`` should read ``exc.reasons`` inside
 the synchronous call, as the reasons are worked out when read and only the ninja
 blocks read them in the check's thread; otherwise use the blocks.

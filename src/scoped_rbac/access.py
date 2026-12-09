@@ -56,6 +56,13 @@ class AccessError(Exception):
         self._reasons = _deferred(reasons)
         super().__init__(self.message)
 
+    def __getattr__(self, name: str):
+        # A subclass whose __init__ skips ours and sets no `message` reads the
+        # class's default: the front ends read `message` of every error.
+        if name == "message":
+            return self.default_message
+        raise AttributeError(name)
+
     @property
     def reasons(self) -> tuple[str, ...]:
         """Why it was refused: see `AccessDenied`. Empty for any other
@@ -208,8 +215,9 @@ class RequestFieldsResource(policy.RequestResource):
 
     When the hook raises or returns something other than a mapping, or the
     setting does not resolve to a callable (None, a path that does not import),
-    the failure is logged and the fields are ``None``: every condition reading
-    a field is then undetermined, while one reading none (``true``, an
+    the failure is logged and the fields are ``None``, and with them the whole
+    activation: every condition reading a variable (a request field or a member
+    of the resource) is then undetermined, while one reading none (``true``, an
     operator) still decides.
     """
 

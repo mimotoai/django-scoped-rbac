@@ -131,9 +131,10 @@ Upgrading from 0.12
   named ``requester`` (``requester == 'x'``), it now reads the request field
   instead. Rename the member (in ``to_cel()``, the resource mapping or the body),
   or read it another way: expose it under another name in ``to_cel()``, and have
-  the condition read that name. To change the fields, set
-  ``SCOPED_RBAC["REQUEST_FIELDS"]`` to a hook that calls
-  ``scoped_rbac.access.default_request_fields`` and extends its result.
+  the condition read that name. Or set
+  ``SCOPED_RBAC["REQUEST_FIELDS"]`` to a hook that omits ``requester`` (see
+  ``docs/policies.rst``), which leaves the member readable; extending the
+  default's result keeps ``requester`` and so does not undo the shadowing.
 * A 401 or 403 problem may carry a ``reasons`` member (a list of strings): the
   messages of the conditions that did not allow the request. A client that rejects
   unknown members of a problem must accept it.

@@ -299,15 +299,17 @@ NAMED_O = {"condition": "name == 'o'", "message": MESSAGE}
 def test_an_unreadable_object_is_a_404_without_reasons(
     front_end, requester, operation, user, settings
 ):
-    # The object is named "other": a condition on the name "o" refuses it, and
-    # the body's name "o" passes the request check, so that the object check
-    # is what refuses.
+    # The object is named "other": a condition on the name "o" refuses it, so
+    # that the requester cannot read it (the GET condition hides it: it is a
+    # 404 for every method), and the body's name "o" passes the write method's
+    # request check.
     obj = make("other")
     method = METHODS[operation]
-    contexts = {"A": {}, "B": {f"http.{method}": [EXAMPLE]}}
-    if operation == "get":
-        contexts["A"]["http.GET"] = [{EXAMPLE: NAMED_O}]
-    else:
+    contexts = {
+        "A": {"http.GET": [{EXAMPLE: NAMED_O}]},
+        "B": {f"http.{method}": [EXAMPLE]},
+    }
+    if operation != "get":
         contexts["A"][f"http.{method}"] = [{EXAMPLE: NAMED_O}]
     who = set_policy(requester, user, settings, contexts)
     body = {"put": UNREADABLE_BODY, "patch": {"name": "o"}}.get(operation)

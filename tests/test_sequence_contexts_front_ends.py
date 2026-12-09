@@ -1139,12 +1139,26 @@ class NoSuperDenied(access.AccessDenied):
         self.message = "Not yours."
 
 
+class NoSuperNoMessageDenied(access.AccessDenied):
+    def __init__(self):  # Neither calls super().__init__ nor sets a message.
+        pass
+
+
 @pytest.mark.parametrize("front_end", FRONT_ENDS)
-def test_an_access_error_that_skips_init_answers_without_reasons(user, hook, front_end):
+@pytest.mark.parametrize(
+    "error, detail",
+    [
+        (NoSuperDenied, "Not yours."),
+        (NoSuperNoMessageDenied, access.AccessDenied.default_message),
+    ],
+)
+def test_an_access_error_that_skips_init_answers_without_reasons(
+    user, hook, front_end, error, detail
+):
     grant(user, {"http.POST": [EXAMPLE]}, "A")
 
     def contexts_from(body):
-        raise NoSuperDenied()
+        raise error()
 
     hook(contexts_from)
 
@@ -1152,6 +1166,7 @@ def test_an_access_error_that_skips_init_answers_without_reasons(user, hook, fro
 
     assert response.status_code == 403, response.content
     assert response.json()["code"] == "permission_denied"
+    assert response.json()["detail"] == detail
     assert "reasons" not in response.json()
 
 

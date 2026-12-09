@@ -4,7 +4,7 @@ scoped_rbac Change Log
 
 .. current developments
 
-Unreleased
+v0.13.2
 ====================
 
 **Added:**
@@ -29,11 +29,10 @@ Unreleased
   ``docs/policies.rst`` granted nothing (a string value in the dict form is a
   resource type IRI); it is now in the list form, and a test checks it (#75).
 * The docs overstated two things of ``REQUEST_FIELDS`` (#78): a failing hook
-  makes undetermined only the conditions that read a field (``true`` and
-  operators still decide), and the hook is not cached: it runs on every
-  evaluation (three times on one refused object check), not "at most once per
-  resource and context". The docs also no longer say the ninja blocks need
-  ``def`` handlers: an ``async def`` operation is supported (#74).
+  makes undetermined every condition that reads a variable (a request field or
+  a member of the resource; ``true`` and operators still decide), and the hook
+  is not cached: it runs on every evaluation (three times on one refused object
+  check), not "at most once per resource and context".
 * An ``async def`` ninja operation's 401 or 403 computes its ``reasons`` in the
   check, in the thread it runs in, not in the error handler, which ninja calls
   on the event loop (#74). A model whose ``to_cel()`` queries no longer turns a
@@ -43,14 +42,16 @@ Unreleased
   ``list_check``, ``authorized_list`` and ``authorize_write`` (called through
   ``sync_to_async``); ``save_checked`` already computed them in its
   transaction. A sync operation still computes them only for an error answer,
-  and an OPTIONS's ``Allow`` checks never do.
+  and an OPTIONS's ``Allow`` checks never do. The docs also no longer say the
+  ninja blocks need ``def`` handlers: an ``async def`` operation is supported.
 * A ``SCOPED_RBAC["REQUEST_FIELDS"]`` that is a dotted path that does not import
   no longer raises on every condition check (a 500): it is handled as a hook
   that raises, logged at ERROR on ``scoped_rbac.access`` naming the setting's
-  value, conditions reading a field undetermined, conditions reading none still
+  value, conditions reading a variable undetermined, conditions reading none still
   decided. A ``None`` or non-callable value was already handled so (#78).
 * An ``AccessError`` subclass whose ``__init__`` does not call
-  ``super().__init__`` answers with no ``reasons`` instead of a 500 (#78).
+  ``super().__init__`` answers with no ``reasons`` instead of a 500, and, when it
+  sets no ``message`` either, with its class's ``default_message`` (#78).
 * ``copy.copy`` and ``copy.deepcopy`` of the policy ``policy_for`` returns give a
   policy bound to the same request, evaluating alike; it used to lose the
   request, so conditions reading ``requester`` came out undetermined (#78).
