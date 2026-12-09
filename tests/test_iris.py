@@ -205,3 +205,30 @@ def test_user_urn_with_a_non_canonical_pk_is_not_a_user(django_user_model, spell
 
     assert iris.user_from_iri(request_for(), f"urn:scoped-rbac:user:{pk}") is None
     assert iris.user_from_iri(request_for(), f"urn:scoped-rbac:user:{user.pk}") == user
+
+
+def test_role_iri_imports_no_front_end(monkeypatch):
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    assert iris.role_iri(object(), 1) is None
+
+
+def test_first_builder_that_answers_wins(monkeypatch):
+    monkeypatch.setattr(
+        iris, "ROLE_IRI_BUILDERS", [lambda r, pk: None, lambda r, pk: f"x/{pk}"]
+    )
+    assert iris.role_iri(object(), 7) == "x/7"
+
+
+def test_iris_module_does_not_import_a_front_end():
+    import inspect
+
+    source = inspect.getsource(iris)
+    assert "from .serializers" not in source
+    assert "from .ninja" not in source
+
+
+def test_front_ends_register_role_iri_builders():
+    import scoped_rbac.ninja.api  # noqa: F401
+    import scoped_rbac.serializers  # noqa: F401
+
+    assert len(iris.ROLE_IRI_BUILDERS) >= 2

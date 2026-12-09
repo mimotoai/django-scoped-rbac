@@ -10,6 +10,7 @@ This module needs neither Django REST framework nor django-ninja.
 """
 
 from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
@@ -64,25 +65,30 @@ def default_user_from_iri(request, iri: str):
     return _lookup(get_user_model(), iri[len(USER_URN_PREFIX) :])
 
 
+#: Builders of a Role's IRI, each ``(request, pk) -> str | None``: ``None`` when
+#: it does not serve `request`. Each front end adds its own with
+#: :func:`register_role_iri_builder`.
+ROLE_IRI_BUILDERS: list[Callable[[Any, Any], str | None]] = []
+
+
+def register_role_iri_builder(builder: Callable[[Any, Any], str | None]) -> None:
+    """Ask `builder` for Role IRIs in :func:`role_iri`."""
+    if builder not in ROLE_IRI_BUILDERS:
+        ROLE_IRI_BUILDERS.append(builder)
+
+
 def role_iri(request, pk) -> str | None:
     """
     The IRI of the Role `pk` as the front end serving `request` writes it (its
-    detail URL there, as a RoleAssignment's ``role``), or ``None`` when that
-    front end has no role detail route.
+    detail URL there, as a RoleAssignment's ``role``): the first answer of the
+    registered builders, or ``None`` when that front end has no role detail
+    route.
     """
-    from django.urls import NoReverseMatch
-
-    try:
-        if hasattr(request, "versioning_scheme"):  # DRF's Request
-            from .serializers import resource_reverse
-
-            return resource_reverse("role-detail", args=[pk], request=request)
-        from .ninja.blocks import detail_iri
-        from .ninja.schemas import ROLE_DETAIL
-
-        return detail_iri(request, ROLE_DETAIL, pk)
-    except (NoReverseMatch, ImportError):
-        return None
+    for builder in ROLE_IRI_BUILDERS:
+        iri = builder(request, pk)
+        if iri is not None:
+            return iri
+    return None
 
 
 def role_from_iri(request, iri: str):

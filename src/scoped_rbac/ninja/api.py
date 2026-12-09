@@ -28,12 +28,13 @@ otherwise (e.g. by a token). Request bodies are JSON only (415 otherwise), as on
 the DRF front end.
 """
 
+from django.urls import NoReverseMatch
 from scrudful.ninja import ScrudfulRouter, scrudful
 
 from .. import iris, problems, semantic
 from ..access import policy_for
 from ..models import Role, RoleAssignment
-from .blocks import resolve_user
+from .blocks import detail_iri, resolve_user
 from .crud import crud_router, serves_detail_of
 from .schemas import (
     ROLE_ASSIGNMENT_DETAIL,
@@ -49,6 +50,19 @@ from .schemas import (
 __all__ = ["router"]
 
 iris.register_role_detail_route(ROLE_DETAIL, serves_detail_of(Role.resource_type.iri))
+
+
+def _role_iri(request, pk):
+    """The ninja detail URL of Role `pk`, for a request that is not DRF's."""
+    if hasattr(request, "versioning_scheme"):
+        return None
+    try:
+        return detail_iri(request, ROLE_DETAIL, pk)
+    except NoReverseMatch:
+        return None
+
+
+iris.register_role_iri_builder(_role_iri)
 
 
 def router() -> ScrudfulRouter:
