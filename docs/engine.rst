@@ -45,7 +45,8 @@ Building a policy and asking it
 
 ``engine.build_policy(defaults, assignments)`` returns a ``RootPolicy``.
 ``defaults`` is a list of policies that apply to everyone it is built for, such as
-the settings' ``POLICY_FOR_AUTHENTICATED``. ``assignments`` is a list of
+the settings' ``POLICY_FOR_AUTHENTICATED`` (the grants it makes under each of its
+contexts are also made in ``SOME_CONTEXT``). ``assignments`` is a list of
 ``(role_policy, context)`` pairs: the role's policy applies in that context
 (and every grant is also made in ``SOME_CONTEXT``, so that "allowed in any
 context" questions work). Where the assignments come from is up to you: under
@@ -62,7 +63,7 @@ there is one. A ``Permission`` is an ``(action, resource_type)`` pair.
     from scoped_rbac.policy import Permission, policy_from_json
 
     settings = config.configure(
-        {"POLICY_FOR_AUTHENTICATED": {"GET": ["Thing"]}}
+        {"POLICY_FOR_AUTHENTICATED": {"*": {"GET": ["Thing"]}}}
     )
 
     editor = policy_from_json({"PUT": ["Thing"]})
@@ -73,8 +74,11 @@ there is one. A ``Permission`` is an ``(action, resource_type)`` pair.
 
     allowed = policy.should_allow(Permission("PUT", "Thing"), "team-a")
     denied = policy.should_allow(Permission("PUT", "Thing"), "team-b")
+    readable = policy.should_allow(Permission("GET", "Thing"), "team-b")
 
-Here every authenticated user may ``GET`` a ``Thing`` in any context, and a user
+Default policies are keyed context, then action, then resource type, and ``"*"`` as
+a context means any context. So here every authenticated user may ``GET`` a
+``Thing`` in any context, and a user
 assigned the ``editor`` role in context ``team-a`` may also ``PUT`` one there and
 nowhere else.
 

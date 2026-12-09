@@ -273,4 +273,4 @@ def resolve_scoped_rbac_settings(retrieved_settings):
     return retrieved_settings
 
 
-config.set_provider(scoped_rbac_settings)
+config.set_provider(lambda: scoped_rbac_settings())

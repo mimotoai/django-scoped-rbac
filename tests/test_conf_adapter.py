@@ -43,6 +43,12 @@ def test_current_is_the_django_settings():
     assert config.current() is conf.scoped_rbac_settings()
 
 
+def test_patching_scoped_rbac_settings_redirects_current(monkeypatch):
+    sentinel = config.Settings([{"CONDITIONAL_LIST_MAX_ROWS": 7}])
+    monkeypatch.setattr(conf, "scoped_rbac_settings", lambda: sentinel)
+    assert config.current() is sentinel
+
+
 def test_conf_readers_delegate_to_config(nothing_configured_after):
     settings = config.configure({"CONDITIONAL_LIST_MAX_ROWS": 3})
     assert conf.conditional_list_max_rows() == 3

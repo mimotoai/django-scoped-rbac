@@ -260,7 +260,9 @@ def configure(sources):
     list of these (merged in order, the last winning). A dotted path or callable
     at the top may also give such a list. Returns the :class:`Settings`, which
     :func:`current` returns until :func:`reset` (or :func:`configure` again).
-    Nothing is resolved until it is read."""
+    A dotted path or callable at the top is resolved at once (a path that cannot be
+    imported raises the ``ImportError``, here); everything else, including the
+    paths and callables inside the mapping or list, is resolved when it is read."""
     global _configured
     if isinstance(sources, str):
         sources = import_string(sources)

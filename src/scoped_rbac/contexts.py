@@ -23,7 +23,10 @@ LAZY_TYPES: tuple[type, ...] = ()
 
 def register_lazy_types(*types: type) -> None:
     """Have an instance of any of `types` read by :func:`as_contexts` as one
-    context, never iterated."""
+    context, never iterated. Django's lazy types (``Promise``, ``LazyObject``)
+    are registered when ``scoped_rbac.conf`` is imported (installing the app does
+    that): calling :func:`as_contexts` in a Django process before then would
+    iterate a lazy value."""
     global LAZY_TYPES
     LAZY_TYPES = tuple(dict.fromkeys((*LAZY_TYPES, *types)))
 
@@ -167,17 +170,21 @@ def is_reserved_context(context):
 
 def as_contexts(value):
     """`value`, contexts as a ``contexts_from`` or a caller gives them, in the
-    one shape every check reads: ``None`` stays ``None`` (no context
-    written); an array (:func:`scoped_rbac.bodies.is_array`) or any other
-    iterable (a set, a generator, a ``QuerySet``, an iterable of your own) is
-    a list of its items; a string is one context, not its characters: a
-    sequence that is not an array (a ``str``, ``bytes``, ``UserString``,
-    ...); so is a lazy value, never evaluated (a
-    type registered with :func:`register_lazy_types`; under Django, a
-    ``Promise``, e.g. ``gettext_lazy``, or a ``LazyObject``, e.g. a
-    ``SimpleLazyObject``, even one standing for a list), and any value that cannot be iterated (a number, an object). It is
-    told by `value`'s type. A context that is not a ``str`` then names no
-    context (:func:`context_name`)."""
+    one shape every check reads.
+
+    ``None`` stays ``None`` (no context written). An array
+    (:func:`scoped_rbac.bodies.is_array`) or any other iterable (a set, a
+    generator, a ``QuerySet``, an iterable of your own) is a list of its items.
+    One context, not a list of its characters or items, is: a sequence that is
+    not an array (a ``str``, ``bytes``, ``UserString``, ...); a lazy value,
+    never evaluated (a type registered with :func:`register_lazy_types`; under
+    Django, a ``Promise``, e.g. ``gettext_lazy``, or a ``LazyObject``, e.g. a
+    ``SimpleLazyObject``, even one standing for a list); and any value that
+    cannot be iterated (a number, an object). It is told by `value`'s type.
+    Django's lazy types are registered when ``scoped_rbac.conf`` is imported, so
+    calling this directly in a Django process before then would iterate a lazy
+    value. A context that is not a ``str`` then names no context
+    (:func:`context_name`)."""
     if value is None:
         return None
     kind = type(value)

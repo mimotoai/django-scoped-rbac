@@ -7,8 +7,12 @@ scoped_rbac Change Log
 v0.14.0
 ====================
 
-The policy engine runs without Django. Every import path that worked before still
-works and gives the same object, and ``scoped_rbac.cel``'s public API
+The policy engine runs without Django. Every public import path that worked before still
+works and gives the same object (not some private helpers of ``models``:
+``_cache_key``, ``_JSON_TYPES``, ``_KEY_DEPTH``, ``_checked_policies_lock`` and
+``_checked_policies_settings``, nor ``cel.import_string`` and
+``cel.ImproperlyConfigured``; ``models.CHECKED_POLICIES_SIZE`` is a snapshot of
+``definitions``' value), and ``scoped_rbac.cel``'s public API
 (``compile_expression``, ``evaluate``, ``is_true``, ``new_environment``,
 ``function_decl``, ``InvalidExpression``) is unchanged. See ``docs/engine.rst``.
 
@@ -29,6 +33,11 @@ works and gives the same object, and ``scoped_rbac.cel``'s public API
 * Configuration errors are ``config.ConfigurationError``; under Django they are a
   subclass that is also ``ImproperlyConfigured``, so existing handlers still catch
   them.
+* ``SCOPED_RBAC`` applies once ``scoped_rbac.conf`` is imported (installing the app
+  does that): a process that imports only ``scoped_rbac.policy`` without the app
+  no longer reads it.
+* ``iris.role_iri`` uses the builders the DRF ``serializers`` and the ninja ``api``
+  modules register when imported; with neither imported it returns ``None``.
 * The release flow is ``scripts/release.py``.
 * ``scoped_rbac.__version__`` comes from the package's metadata.
 

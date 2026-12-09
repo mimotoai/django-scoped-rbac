@@ -25,3 +25,4 @@ def test_the_engine_doc_example_runs():
         config.reset()
     assert namespace["allowed"] is True
     assert namespace["denied"] is False
+    assert namespace["readable"] is True
