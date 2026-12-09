@@ -74,3 +74,46 @@ def nothing_configured_after():
     """Nothing is left configured after the test."""
     yield
     config.reset()
+
+
+def test_models_reexports_definitions():
+    from scoped_rbac import definitions, models
+
+    for name in (
+        "checked_policy",
+        "is_valid_definition",
+        "InvalidDefinition",
+        "INVALID_DEFINITION_MESSAGE",
+        "clear_checked_policies",
+        "checked_policies_size",
+        "CHECKED_POLICIES_SIZE",
+        "_checked_policies",
+    ):
+        assert getattr(models, name) is getattr(definitions, name)
+
+
+def test_function_decl_error_is_improperly_configured():
+    from scoped_rbac import cel
+
+    with pytest.raises(ImproperlyConfigured) as raised:
+        cel.function_decl("f", lambda value: True)
+    assert isinstance(raised.value, config.ConfigurationError)
+
+
+def test_definition_cache_follows_the_settings_in_use(settings):
+    from scoped_rbac import definitions
+
+    definition = {"G": {"T": {"condition": {"operator": "only_configured"}}}}
+    assert definitions.checked_policy(definition) is None
+    config.configure({"OPERATORS": {"only_configured": lambda r, c: True}})
+    try:
+        assert definitions.checked_policy(definition) is not None
+    finally:
+        config.reset()
+    assert definitions.checked_policy(definition) is None  # not the cached accept
+
+    # Changing SCOPED_RBAC also invalidates it.
+    settings.SCOPED_RBAC = {"OPERATORS": {"only_configured": lambda r, c: True}}
+    assert definitions.checked_policy(definition) is not None
+    settings.SCOPED_RBAC = {"OPERATORS": {}}
+    assert definitions.checked_policy(definition) is None

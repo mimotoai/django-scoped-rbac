@@ -22,7 +22,7 @@ from types import MappingProxyType
 
 from .cel import compile_expression
 from .cel import evaluate as evaluate_cel
-from .conf import operators
+from .config import operators
 
 logger = logging.getLogger(__name__)
 
@@ -503,7 +503,7 @@ class RequestResource:
 
 class Operator(Condition):
     """A condition evaluated by a registered operator function (see
-    :func:`scoped_rbac.conf.operators`), configured by a dict whose ``"operator"``
+    :func:`scoped_rbac.config.operators`), configured by a dict whose ``"operator"``
     key names it. The function is called as ``function(resource, configuration)``:
     a result of ``None`` is undetermined, otherwise a truthy result allows and a
     falsy one denies.
