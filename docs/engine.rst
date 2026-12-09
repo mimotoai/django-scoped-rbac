@@ -23,22 +23,41 @@ the rest); the project's import-linter contract enforces it:
 * ``scoped_rbac.contexts``, ``rbac_contexts``, ``definitions``, ``errors``,
   ``registry`` and ``bodies``.
 
-Every import path that worked before still works, and gives the same object.
+Every public import path that worked before still works, and gives the same
+object (the private helpers that moved are listed in the 0.14.0 entry of the
+change log).
 
 Configuring the engine
 ----------------------
 
-``scoped_rbac.config.configure(sources)`` takes the same forms as the
-``SCOPED_RBAC`` Django setting: a mapping of settings, the dotted path of one, a
-callable returning one, or a list of these, merged in order with the last
-winning. ``config.current()`` returns the settings in force, and
-``config.reset()`` forgets them. A setting that cannot be read raises
-``config.ConfigurationError``.
+``scoped_rbac.config.configure(sources)`` takes a mapping of settings, the dotted
+path of one, a callable returning one, or a list or tuple of these, merged in
+order with the last winning. A dotted path or callable at the top may also give
+such a list. This is a superset of what the ``SCOPED_RBAC`` Django setting takes:
+a ``SCOPED_RBAC`` list may hold only dotted paths, while a list given to
+``configure()`` may also hold mappings and callables. ``config.current()`` returns
+the settings in force, and ``config.reset()`` forgets them.
+
+Settings that cannot be used raise at the first read: a malformed ``OPERATORS``,
+``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS`` raises
+``config.ConfigurationError`` (so is a dotted path in ``OPERATORS`` or
+``CEL_FUNCTIONS`` that cannot be imported); a dotted path that cannot be imported
+in a policy setting or a hook raises ``ImportError``; a policy setting that is not policy JSON raises ``ValueError``
+(``scoped_rbac.policy.PolicyJSONError``).
+
+Two hooks default to functions that need Django: ``config.request_fields_hook()``
+is ``scoped_rbac.access.default_request_fields`` and ``config.user_iri_hook()`` is
+``scoped_rbac.iris.default_user_iri``. Outside Django, set ``REQUEST_FIELDS`` and
+``USER_IRI`` before calling those two accessors; the policy engine itself does
+not call them.
 
 In a Django project, do not call ``configure()``. ``scoped_rbac.conf`` installs a
-provider so that ``SCOPED_RBAC`` applies to the engine, and the configuration
-errors are then a subclass of ``config.ConfigurationError`` that is also Django's
-``ImproperlyConfigured``.
+provider so that ``SCOPED_RBAC`` applies to the engine; once anything is
+configured, ``config.current()`` returns it in preference to the provider, so
+``SCOPED_RBAC`` and ``override_settings`` are ignored until ``config.reset()``.
+``configure()`` emits a ``RuntimeWarning`` when a provider is installed, for this
+reason. The configuration errors under Django are a subclass of
+``config.ConfigurationError`` that is also Django's ``ImproperlyConfigured``.
 
 Building a policy and asking it
 -------------------------------
@@ -63,29 +82,29 @@ there is one. A ``Permission`` is an ``(action, resource_type)`` pair.
     from scoped_rbac.policy import Permission, policy_from_json
 
     settings = config.configure(
-        {"POLICY_FOR_AUTHENTICATED": {"*": {"GET": ["Thing"]}}}
+        {"POLICY_FOR_AUTHENTICATED": {"*": {"http.GET": ["app.Thing"]}}}
     )
 
-    editor = policy_from_json({"PUT": ["Thing"]})
+    editor = policy_from_json({"http.PUT": ["app.Thing"]})
     policy = build_policy(
         [settings.policy_for_authenticated],
         [(editor, "team-a")],
     )
 
-    allowed = policy.should_allow(Permission("PUT", "Thing"), "team-a")
-    denied = policy.should_allow(Permission("PUT", "Thing"), "team-b")
-    readable = policy.should_allow(Permission("GET", "Thing"), "team-b")
+    allowed = policy.should_allow(Permission("http.PUT", "app.Thing"), "team-a")
+    denied = policy.should_allow(Permission("http.PUT", "app.Thing"), "team-b")
+    readable = policy.should_allow(Permission("http.GET", "app.Thing"), "team-b")
 
 Default policies are keyed context, then action, then resource type, and ``"*"`` as
-a context means any context. So here every authenticated user may ``GET`` a
-``Thing`` in any context, and a user
-assigned the ``editor`` role in context ``team-a`` may also ``PUT`` one there and
-nowhere else.
+a context means any context. So here every authenticated user may ``GET`` an
+``app.Thing`` in any context, and a user assigned the ``editor`` role in context
+``team-a`` may also ``PUT`` one there and nowhere else. The names follow the front
+ends': actions are ``http.<METHOD>`` and resource types are IRIs (see
+:ref:`Policies`).
 
 What is not here yet
 --------------------
 
 Only the engine is neutral. Reading grants from storage, filtering lists, checking
 writes, and workflow authorization still need Django and arrive in later phases of
-the framework-neutral core (see
-``docs/superpowers/specs/2026-12-08-framework-neutral-core-design.md``).
+the framework-neutral core.
