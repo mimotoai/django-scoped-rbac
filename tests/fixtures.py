@@ -1,6 +1,5 @@
 from dataclasses import dataclass
 
-import pytest
 from faker import Faker
 
 
@@ -29,23 +28,3 @@ def create_user(user_model, is_super=False, is_staff=False):
         )
     user.save()
     return TestUser(name, email, passwd, user)
-
-
-@pytest.fixture()
-def superuser(transactional_db, django_user_model):
-    return create_user(django_user_model, is_super=True)
-
-
-@pytest.fixture()
-def staff_user(transactional_db, django_user_model):
-    return create_user(django_user_model, is_staff=True)
-
-
-@pytest.fixture()
-def editor_user(transactional_db, django_user_model):
-    return create_user(django_user_model)
-
-
-@pytest.fixture()
-def not_authorized_user(transactional_db, django_user_model):
-    return create_user(django_user_model)
