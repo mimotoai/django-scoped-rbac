@@ -31,12 +31,15 @@ class AccessError(Exception):
         self._reasons = _deferred(reasons)
         super().__init__(self.message)
 
-    def __getattr__(self, name: str):
-        # A subclass whose __init__ skips ours and sets no `message` reads the
-        # class's default: the front ends read `message` of every error.
-        if name == "message":
-            return self.default_message
-        raise AttributeError(name)
+    @property
+    def message(self) -> str:
+        """What the front ends answer. A subclass whose ``__init__`` skips
+        ours and sets none reads the class's `default_message`."""
+        return self.__dict__.get("_message", self.default_message)
+
+    @message.setter
+    def message(self, value: str) -> None:
+        self.__dict__["_message"] = value
 
     @property
     def reasons(self) -> tuple[str, ...]:
