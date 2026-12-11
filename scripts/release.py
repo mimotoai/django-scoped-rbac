@@ -1,27 +1,33 @@
 """Release checks used by the CI pipeline (.gitlab-ci.yml).
 
 The version to release is set in the merge request (``uv version X.Y.Z`` or
-``uv version --bump minor``); merging it to the default branch publishes it.
+``uv version --bump minor``); merging it to the default branch publishes it. It
+must be a final release (``X.Y.Z``) and the next patch, minor or major version
+after the target branch's and the latest final release on PyPI.
 
 ``check-bump BASE TARGET``
     Merge requests: if the MR changes the package (``src/scoped_rbac/``, or
-    ``pyproject.toml`` outside the version and the dev-only sections, which
-    are everything but ``[tool.uv.build-backend]``) since
-    ``BASE``, its version must be higher than the ``TARGET`` branch's version
-    and than every release on PyPI. A change to the version itself is always
-    checked this way, even when nothing else changed.
+    ``pyproject.toml`` outside the version and the dev-only parts, which are
+    ``[dependency-groups]`` and ``[tool]`` except ``[tool.uv.build-backend]``)
+    since ``BASE``, its version must be higher than the ``TARGET`` branch's
+    version and than every release on PyPI, and the next patch, minor or major
+    one. A change to the version itself is always checked this way, even when
+    nothing else changed.
 
 ``needs-release``
     Default branch: exit 0 if the version in ``pyproject.toml`` is not on PyPI
-    yet (publish it), 10 if it is there with both its sdist and its wheel
-    (nothing to release); any other status is an error, including a release
-    that is missing one of the two (a partial upload).
+    yet (publish it); 10 if it is there with both its sdist and its wheel and
+    the package is unchanged since its tag ``vX.Y.Z`` (nothing to release);
+    11 if it is there but lacks one of the two (a partial upload); 12 if the
+    package changed since that tag without a version bump (nothing would be
+    published); 1 if the tag is missing, so the release can't be verified.
+    Any other status is an error.
 
 ``create-release``
     Default branch: create the tag ``vX.Y.Z`` and a GitLab release for the
     current commit, unless they already exist for it; refuses a tag or release
     that points at another commit. Runs before the upload, so a failed upload
-    can be retried.
+    can be retried while that commit is still the tip of the default branch.
 
 Needs ``packaging`` (run with ``uv run --no-project --with packaging``).
 """
@@ -49,6 +55,7 @@ ERROR_BODY_LIMIT = 500
 PYPI = "https://pypi.org/pypi"
 ALREADY_RELEASED = 10
 PARTIAL_RELEASE = 11
+UNRELEASED_CHANGES = 12
 
 
 def version_of(pyproject: dict[str, Any]) -> Version:
@@ -76,15 +83,38 @@ def bump_required(
     return published_part(old) != published_part(new)
 
 
+def is_final(version: Version) -> bool:
+    """Whether ``version`` is a plain ``X.Y.Z`` (no epoch, pre/post/dev/local)."""
+    return (
+        len(version.release) == 3
+        and version.epoch == 0
+        and not (version.is_prerelease or version.is_postrelease or version.local)
+    )
+
+
 def bump_error(new: Version, target: Version, released: list[Version]) -> str | None:
     """Why ``new`` can't be released after ``target`` and ``released``, if so."""
+    if not is_final(new):
+        return f"{new} is not a final release; use a plain X.Y.Z version."
     if new in released:
         return f"{PACKAGE} {new} is already on PyPI."
     if new <= target:
         return f"{new} is not higher than the target branch's version ({target})."
-    latest = max(released, default=None)
+    latest = max((v for v in released if is_final(v)), default=None)
     if latest is not None and new <= latest:
         return f"{new} is not higher than the latest release on PyPI ({latest})."
+    base = max(target, latest) if latest is not None else target
+    major, minor, patch = base.release
+    allowed = [
+        Version(f"{major}.{minor}.{patch + 1}"),
+        Version(f"{major}.{minor + 1}.0"),
+        Version(f"{major + 1}.0.0"),
+    ]
+    if new not in allowed:
+        return (
+            f"{new} skips versions: after {base} the next release must be "
+            f"{allowed[0]}, {allowed[1]} or {allowed[2]}."
+        )
     return None
 
 
@@ -162,6 +192,17 @@ def git(*args: str) -> str:
         ) from None
 
 
+def remote_tag_commit(tag: str) -> str | None:
+    """The commit the tag points at on ``origin``, or None if it has no such tag."""
+    ref = f"refs/tags/{tag}"
+    commits = {}
+    for line in git("ls-remote", "origin", ref, f"{ref}^{{}}").splitlines():
+        sha, _, name = line.partition("\t")
+        commits[name] = sha
+    # An annotated tag lists the tag object, then its commit as ``^{}``.
+    return commits.get(f"{ref}^{{}}") or commits.get(ref)
+
+
 def pyproject_at(ref: str | None) -> dict[str, Any]:
     if ref is None:
         with open("pyproject.toml", "rb") as f:
@@ -193,6 +234,26 @@ def check_bump(base: str, target: str) -> int:
     return 0
 
 
+def verify_released(version: Version) -> int:
+    """Whether the package still equals the one released as ``version``."""
+    tag = f"v{version}"
+    sha = remote_tag_commit(tag)
+    if sha is None:
+        print(f"{PACKAGE} {version} is on PyPI, but origin has no tag {tag}, so the")
+        print("release can't be verified against its tag. Create the tag for the")
+        print("commit that was published, or release a new version.")
+        return 1
+    # The CI clone is shallow; a two-dot diff needs only both trees.
+    git("fetch", "-q", "origin", sha)
+    changed = git("diff", "--name-only", sha, "HEAD").split()
+    if bump_required(changed, pyproject_at(sha), pyproject_at(None)):
+        print(f"The package changed since {tag} without a version bump, so nothing")
+        print(f"would be published. Release a new version above {version}.")
+        return UNRELEASED_CHANGES
+    print(f"{PACKAGE} {version} is already on PyPI; nothing to release.")
+    return ALREADY_RELEASED
+
+
 def needs_release() -> int:
     version = version_of(pyproject_at(None))
     filenames = release_filenames(version)
@@ -203,8 +264,7 @@ def needs_release() -> int:
             print("is missing (a partial upload). Upload it by hand, or release a")
             print("new version.")
             return PARTIAL_RELEASE
-        print(f"{PACKAGE} {version} is already on PyPI; nothing to release.")
-        return ALREADY_RELEASED
+        return verify_released(version)
     print(f"{PACKAGE} {version} is not on PyPI yet; releasing it.")
     return 0
 
@@ -238,17 +298,13 @@ def create_release() -> int:
         print(f"Release {tag} already exists for this commit.")
         return 0
     # No release, but the tag may exist: POST /releases would attach to it, and
-    # the wheel (built from this commit) would not match the tag.
-    try:
-        tagged = gitlab("GET", f"/repository/tags/{tag}")
-    except urllib.error.HTTPError as error:
-        if error.code != 404:
-            raise
-    else:
-        if tagged["commit"]["id"] != sha:
-            print(f"Tag {tag} already exists for {tagged['commit']['id']},")
-            print(f"not {sha}. Bump the version or delete that tag.")
-            return 1
+    # the wheel (built from this commit) would not match the tag. Read it with
+    # git: before GitLab 18.8 the job-token API answers 404 for unauthorized reads.
+    tagged = remote_tag_commit(tag)
+    if tagged is not None and tagged != sha:
+        print(f"Tag {tag} already exists for {tagged},")
+        print(f"not {sha}. Bump the version or delete that tag.")
+        return 1
     gitlab(
         "POST",
         "/releases",
@@ -257,7 +313,7 @@ def create_release() -> int:
             "tag_name": tag,
             "ref": sha,
             "description": (
-                f"Published to PyPI: https://pypi.org/project/{PACKAGE}/{version}/\n\n"
+                f"PyPI: https://pypi.org/project/{PACKAGE}/{version}/\n\n"
                 "See CHANGELOG.rst for the changes."
             ),
         },
