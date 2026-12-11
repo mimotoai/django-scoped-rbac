@@ -18,13 +18,14 @@ stages:
 # Pipeline shape: a push to a branch with an open merge request runs one merge
 # request pipeline (lint, tests and version-check, which gates the MR); a push to
 # a branch without one runs a branch pipeline (everything but version-check). The
-# second rule stops the branch pipeline duplicating the MR pipeline. Jobs without
-# `rules` default to branches only and would never join a merge request
-# pipeline, so lint and the tests extend .default-rules.
+# second rule stops the branch pipeline duplicating the MR pipeline, except on the
+# default branch: an MR opened from it must not suppress its branch pipeline, which
+# runs `publish`. Jobs without `rules` default to branches only and would never
+# join a merge request pipeline, so lint and the tests extend .default-rules.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+    - if: $CI_COMMIT_BRANCH && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $CI_OPEN_MERGE_REQUESTS
       when: never
     - if: $CI_COMMIT_BRANCH
 
@@ -118,14 +119,18 @@ pages:
         - src/**/*
 
 # A merge request that changes the package (src/scoped_rbac/, or the published
-# parts of pyproject.toml) must raise the version above the target branch's and
-# every release on PyPI.
+# parts of pyproject.toml), or the version alone, must set a version that is the
+# next patch, minor or major of the higher of the target branch's version and the
+# latest PyPI release (scripts/release.py check-bump).
+#
+# A fork's merge request pipeline runs in the fork, whose `origin` is the fork, so
+# the diff base and the target branch are fetched from the (public) target project.
 version-check:
   stage: test
   variables:
     TARGET: origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME
   script:
-    - git fetch -q origin "$CI_MERGE_REQUEST_DIFF_BASE_SHA" "+refs/heads/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}:refs/remotes/${TARGET}"
+    - git fetch -q "${CI_MERGE_REQUEST_PROJECT_URL}.git" "$CI_MERGE_REQUEST_DIFF_BASE_SHA" "+refs/heads/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}:refs/remotes/${TARGET}"
     - uv run --no-project --with packaging python scripts/release.py check-bump "$CI_MERGE_REQUEST_DIFF_BASE_SHA" "$TARGET"
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -137,9 +142,13 @@ version-check:
 # Only the tip of the default branch publishes: a job for a superseded commit
 # (a late or retried pipeline) exits without publishing, so older code is never
 # released under a newer version. The tag and GitLab release (vX.Y.Z) are
-# created before the upload, so a failed upload can simply be retried. After a
-# partial upload (e.g. only the sdist) a retry fails, naming the missing file:
-# upload it by hand, or release a new version.
+# created before the upload, so a failed upload can be retried while that commit
+# is still the tip of the default branch; otherwise bump the version (or delete
+# the tag and release). After a partial upload (e.g. only the sdist) a retry
+# fails, naming the missing file: upload it by hand, or release a new version.
+# `needs-release` exits 12 when the package changed since the released version's
+# tag without a version bump: the job fails rather than silently publishing
+# nothing.
 publish:
   stage: deploy
   # Serialises publish jobs: concurrent pipelines would race on the upload.

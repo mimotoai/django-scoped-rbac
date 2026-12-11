@@ -14,17 +14,27 @@ automatically.
 
 - `version-check` (merge requests): if the MR changes `src/scoped_rbac/` or the
   published parts of `pyproject.toml` (everything but dev-only sections; `[tool.uv.build-backend]`
-  counts), or changes the version, its version must be higher than the target
-  branch's and than every release on PyPI (`scripts/release.py check-bump`).
+  counts), or changes the version, its version must be a final release (`X.Y.Z`)
+  that is the next patch, minor or major of the higher of the target branch's
+  version and the latest final release on PyPI (`scripts/release.py check-bump`).
+  A fork's MR pipeline fetches the target branch from the target project.
 - `publish` (default branch, one at a time via `resource_group`): skips unless the
   commit is the tip of the default branch; `scripts/release.py needs-release`
-  exits 10 when the version is already on PyPI (nothing to do); otherwise
-  `create-release` tags `vX.Y.Z` and creates the GitLab release, then `uv build`
-  and `uv publish` upload it. The tag comes before the upload, so a failed upload
-  can be retried; after a partial upload (sdist or wheel missing on PyPI) a retry
+  exits 10 when the version is already on PyPI and the package is unchanged since
+  its tag (nothing to do); otherwise `create-release` tags `vX.Y.Z` and creates the
+  GitLab release, then `uv build` and `uv publish` upload it. The tag comes before
+  the upload, so a failed upload can be retried, but only while that commit is
+  still the tip of the default branch; after that, bump the version (or delete the
+  tag and release). After a partial upload (sdist or wheel missing on PyPI) a retry
   fails, naming the missing file: upload it by hand or release a new version.
 
-A merge that doesn't change the version publishes nothing.
+A merge that doesn't change the version publishes nothing. If it changed the
+package without a version bump, `needs-release` exits 12 and the job fails.
+
+Merging requires `version-check` to have passed on the MR's latest commit; the
+project's "Pipelines must succeed" setting enforces this once the owner turns it
+on. The user who merges needs permission to create `v*` tags, since `publish`
+runs as them.
 
 ## Preparing a release in a merge request
 
@@ -32,7 +42,7 @@ A merge that doesn't change the version publishes nothing.
    (this also updates `uv.lock`). Commit `pyproject.toml` and `uv.lock`.
 2. Move the `Unreleased` section of `CHANGELOG.rst` under the new version heading.
 3. Verify: `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`,
-   `uv lock --check`, and `uv build` (inspect `dist/` contents, then delete `dist/`).
+   `uv run lint-imports`, `uv lock --check`, and `uv build` (inspect `dist/` contents, then delete `dist/`).
 4. Commit and open the MR. Ask before pushing.
 
 ## Owner steps outside the repo
