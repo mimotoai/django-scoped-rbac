@@ -100,11 +100,12 @@ A PostToolUse hook ruff-formats Python files after each edit.
 - `filters.py` — `RbacFilter` restricts querysets to `rbac_context__in` the user's
   contexts.
 - `conf.py` — the Django adapter of `config`: provides `settings.SCOPED_RBAC` to
-  `config.current()` (a mapping, dotted path, callable, or a list or tuple of these, merged; the
-  same forms as `config.configure()`, via `config.normalise_sources`),
-  cached in `RESOLVED_SETTINGS`, which resets on `setting_changed`; registers
-  `DjangoConfigurationError` (also `ImproperlyConfigured`) as the error class and
-  Django's lazy types as one-context values.
+  `config.current()` (a mapping, dotted path, callable, or a list or tuple of
+  these, merged; the same forms as `config.configure()`, via
+  `config.normalise_sources`), cached in `RESOLVED_SETTINGS`, which resets on
+  `setting_changed`; registers `DjangoConfigurationError` (also
+  `ImproperlyConfigured`) as the error class and Django's lazy types as
+  one-context values.
 - `cel.py` — **public API** over Google's `cel-expr-python`: `compile_expression`,
   `is_true`, `new_environment`, `function_decl`, `InvalidExpression`. Used by
   `policy.Expression` and by the downstream `scrud-django` project — keep these

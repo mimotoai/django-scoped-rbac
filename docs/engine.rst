@@ -23,9 +23,10 @@ the rest); the project's import-linter contract enforces it:
 * ``scoped_rbac.contexts``, ``rbac_contexts``, ``definitions``, ``errors``,
   ``registry`` and ``bodies``.
 
-Every public import path that worked before still works, and gives the same
-object (the private helpers that moved are listed in the 0.14.0 entry of the
-change log).
+Every public import path that worked before still works and gives the same
+object, except the few names listed in the 0.14.0 entry of the change log
+(``policy.operators``, ``access.Promise`` and ``access.LazyObject``,
+``models.CHECKED_POLICIES_SIZE``, and some private helpers that moved).
 
 Configuring the engine
 ----------------------

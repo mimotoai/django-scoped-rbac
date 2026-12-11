@@ -73,8 +73,8 @@ works and gives the same object, except these (not some private helpers of
   settings were first read: the merged operators and CEL functions, the CEL
   environment and the cache of checked role definitions are built again. A
   ``policy.Expression`` compiles again when the CEL environment changes (settings
-  configured or provided since, or a registration since), so ``register_operator``
-  makes expressions compile once more. A broken ``CEL_FUNCTIONS`` now also raises
+  configured or provided since, or a registration since): any registration makes
+  the existing ``Expression`` objects compile once more, in the new environment. A broken ``CEL_FUNCTIONS`` now also raises
   on evaluating an expression compiled earlier.
 * ``SCOPED_RBAC`` applies once ``scoped_rbac.conf`` is imported (installing the app
   does that): a process that imports only ``scoped_rbac.policy`` without the app
