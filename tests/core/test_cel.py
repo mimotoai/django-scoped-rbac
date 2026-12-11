@@ -1,6 +1,5 @@
 import pytest
 from cel_expr_python import cel
-from django.core.exceptions import ImproperlyConfigured
 
 from scoped_rbac.cel import (
     InvalidExpression,
@@ -10,6 +9,7 @@ from scoped_rbac.cel import (
     new_environment,
 )
 from scoped_rbac.cel import evaluate as evaluate_compiled
+from scoped_rbac.config import ConfigurationError
 from scoped_rbac.policy import Permission, policy_from_json
 
 
@@ -47,7 +47,7 @@ def test_any_annotation_is_rejected():
     def anything(value: object) -> bool:
         return True
 
-    with pytest.raises(ImproperlyConfigured):
+    with pytest.raises(ConfigurationError):
         function_decl("anything", anything)
 
 
@@ -55,7 +55,7 @@ def test_function_given_by_qualified_name():
     assert evaluate(
         "is_draft(status)",
         {"status": "draft"},
-        is_draft="tests.test_cel.starts_with_draft",
+        is_draft="tests.core.test_cel.starts_with_draft",
     )
 
 
@@ -69,7 +69,7 @@ def test_function_decl_is_used_as_is():
 
 
 def test_unannotated_function_is_rejected():
-    with pytest.raises(ImproperlyConfigured, match="'value' must be annotated"):
+    with pytest.raises(ConfigurationError, match="'value' must be annotated"):
         function_decl("unannotated", unannotated)
 
 

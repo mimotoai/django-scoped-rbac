@@ -1,10 +1,10 @@
 """The contexts a GET list is filtered to (`RootPolicy.get_contexts_for`) and the
-grants `permissions.sum_policies` copies under `SOME_CONTEXT`, for every shape of
+grants `engine.sum_policies` copies under `SOME_CONTEXT`, for every shape of
 root policy."""
 
 import pytest
 
-from scoped_rbac.permissions import sum_policies
+from scoped_rbac.engine import sum_policies
 from scoped_rbac.policy import (
     POLICY_FALSE,
     POLICY_TRUE,
@@ -69,7 +69,7 @@ def test_get_contexts_for_a_deprecated_empty_policy_dict():
 
 
 def test_a_deprecated_policy_set_default_is_a_context_grant():
-    from scoped_rbac.permissions import build_policy
+    from scoped_rbac.engine import build_policy
     from scoped_rbac.policy import PolicySet
 
     with pytest.deprecated_call():
@@ -200,7 +200,7 @@ def test_get_contexts_for_an_outright_entry_beside_a_conditional_one(default):
     """Through build_policy, with a role in a named context too: the "*" context
     grants outright through whichever entry does, the named one or the "*" one,
     whatever the other."""
-    from scoped_rbac.permissions import build_policy
+    from scoped_rbac.engine import build_policy
 
     root = build_policy(
         [policy_from_json(default)], [(policy_from_json({"GET": True}), "c1")]
@@ -243,7 +243,7 @@ def test_get_contexts_for_ignores_other_or_conditional_any_context_grants(
 def test_get_contexts_for_ignores_conditions_of_any_context_itself(with_role):
     """Conditions directly on the "*" context (from a Python settings default)
     are conditional grants too."""
-    from scoped_rbac.permissions import build_policy
+    from scoped_rbac.engine import build_policy
 
     default = PolicyNode(children={"*": Expression("x == 1")})
     role = [(policy_from_json({"GET": ["Thing"]}), "c1")] if with_role else []
@@ -253,24 +253,8 @@ def test_get_contexts_for_ignores_conditions_of_any_context_itself(with_role):
     assert set(contexts) == ({"c1"} if with_role else set()) | {SOME_CONTEXT}
 
 
-@pytest.mark.django_db
-def test_get_contexts_for_a_condition_role_assigned_in_any_context(user, rf):
-    """A role that is only a top-level condition, assigned in "*" (possible through
-    the ORM, not the API), does not leave lists unfiltered."""
-    from scoped_rbac.permissions import policy_for
-
-    from .helpers import assign, make_role
-
-    assign(user, make_role({"condition": "owner == 'me'"}), "*")
-    assign(user, make_role({"GET": ["Thing"]}), "c1")
-    request = rf.get("/")
-    request.user = user
-
-    assert set(policy_for(request).get_contexts_for(GET_THING)) == {"c1", SOME_CONTEXT}
-
-
 def test_get_contexts_for_lists_every_named_context():
-    from .sizes import WIDE
+    from ..sizes import WIDE
 
     root = RootPolicy()
     contexts = {f"c{i}": True if i % 2 else {"GET": ["Thing"]} for i in range(WIDE)}

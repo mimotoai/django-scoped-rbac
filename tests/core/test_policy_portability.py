@@ -12,10 +12,8 @@ import time
 from decimal import Decimal
 
 import pytest
-from django.utils.safestring import SafeString
-from django.utils.translation import gettext_lazy
 
-from scoped_rbac import conf, policy
+from scoped_rbac import config, policy
 from scoped_rbac.policy import (
     Decision,
     Expression,
@@ -26,7 +24,7 @@ from scoped_rbac.policy import (
     policy_from_json,
 )
 
-from .deadline import deadline
+from ..deadline import deadline
 
 
 class Color(enum.IntEnum):
@@ -35,6 +33,21 @@ class Color(enum.IntEnum):
 
 class Text(str):
     pass
+
+
+class SafeText(str):
+    """Stands in for Django's ``SafeString``: a str subclass that marks itself."""
+
+
+class Lazy:
+    """Stands in for a lazy translation: a proxy that is not a ``str`` but renders
+    as one."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def __str__(self):
+        return self.text
 
 
 class Float(float):
@@ -58,7 +71,7 @@ def cyclic_dict():
 
 
 NOT_JSON = {
-    "lazy string": (gettext_lazy("x"), TypeError),
+    "lazy string": (Lazy("x"), TypeError),
     "bytes": (b"x", TypeError),
     "bytearray": (bytearray(b"x"), TypeError),
     "set": ({1}, TypeError),
@@ -70,7 +83,7 @@ NOT_JSON = {
     "float subclass": (Float(1.5), TypeError),
     "list subclass": (List([1]), TypeError),
     "dict subclass": (type("Dict", (dict,), {})(a=1), TypeError),
-    "SafeString": (SafeString("x"), TypeError),
+    "str subclass marking itself safe": (SafeText("x"), TypeError),
     "namedtuple": (collections.namedtuple("Pair", "a b")(1, 2), TypeError),
     "OrderedDict": (collections.OrderedDict(a=1), TypeError),
     "object": (object(), TypeError),
@@ -95,9 +108,7 @@ def test_an_operator_configuration_must_be_json(name):
             Operator(configuration)
 
 
-@pytest.mark.parametrize(
-    "key", [gettext_lazy("k"), 1, None, Text("k"), ("k",)], ids=repr
-)
+@pytest.mark.parametrize("key", [Lazy("k"), 1, None, Text("k"), ("k",)], ids=repr)
 def test_operator_configuration_keys_must_be_strings(key):
     with pytest.raises(TypeError, match="key"):
         Operator({"operator": "o", "v": {key: 1}})
@@ -121,7 +132,7 @@ def test_a_cel_expression_must_be_json(name):
         Expression(value)
 
 
-@pytest.mark.parametrize("message", [gettext_lazy("m"), SafeString("m"), b"m", 1])
+@pytest.mark.parametrize("message", [Lazy("m"), SafeText("m"), b"m", 1])
 def test_a_message_must_be_a_string(message):
     with pytest.raises(TypeError, match="message"):
         Expression("true", message)
@@ -131,9 +142,9 @@ def test_a_message_must_be_a_string(message):
 
 def test_policy_json_ignores_a_message_that_is_not_a_string():
     """As 0.9.2 ignored messages."""
-    assert policy_from_json(
-        {"condition": "true", "message": gettext_lazy("m")}
-    ) == PolicyNode(conditions=[Expression("true")])
+    assert policy_from_json({"condition": "true", "message": Lazy("m")}) == PolicyNode(
+        conditions=[Expression("true")]
+    )
 
 
 @pytest.mark.parametrize("value", [42, None, True, [1], {"a": 1}], ids=repr)
@@ -278,30 +289,24 @@ def test_the_wire_carries_what_the_server_evaluates(condition, monkeypatch):
 
 
 def test_a_settings_default_with_a_value_that_is_not_json_fails_when_resolved(
-    monkeypatch,
+    core_config,
 ):
     def default():
         return Operator({"operator": "min_amount", "min": Decimal(100)})
 
-    monkeypatch.setattr(
-        conf, "RESOLVED_SETTINGS", conf.Settings([{"POLICY_FOR_STAFF": default}])
-    )
+    core_config({"POLICY_FOR_STAFF": default})
 
     with pytest.raises(TypeError, match=r"configuration\['min'\] is a Decimal"):
-        conf.policy_for_staff()
+        config.policy_for_staff()
 
 
 def test_a_json_settings_default_with_a_value_that_is_not_json_fails_when_resolved(
-    monkeypatch,
+    core_config,
 ):
-    monkeypatch.setattr(
-        conf,
-        "RESOLVED_SETTINGS",
-        conf.Settings([{"POLICY_FOR_STAFF": {"ctx": {"GET": {"T": Decimal(1)}}}}]),
-    )
+    core_config({"POLICY_FOR_STAFF": {"ctx": {"GET": {"T": Decimal(1)}}}})
 
     with pytest.raises(TypeError, match="Decimal"):
-        conf.policy_for_staff()
+        config.policy_for_staff()
 
 
 def test_conditions_still_copy_as_themselves():
@@ -430,18 +435,14 @@ def test_deprecated_constructors_take_string_keys_only():
         {"c": {"a": {"r": {"conditions": ({"condition": "true"},)}}}},
         {"c": {"a": {"r": collections.OrderedDict(conditions=[])}}},
         collections.OrderedDict(c={"a": {"r": True}}),
-        {
-            "c": {
-                "a": {"r": {"conditions": [{"invalid": 1, "kind": SafeString("cel")}]}}
-            }
-        },
+        {"c": {"a": {"r": {"conditions": [{"invalid": 1, "kind": SafeText("cel")}]}}}},
         {"c": {"a": {"r": {"conditions": [{"invalid": 1, "kind": Text("cel")}]}}}},
         {
             "c": {
                 "a": {
                     "r": {
                         "conditions": [
-                            {"invalid": {"operator": 1}, "kind": SafeString("operator")}
+                            {"invalid": {"operator": 1}, "kind": SafeText("operator")}
                         ]
                     }
                 }
@@ -472,16 +473,14 @@ def test_a_value_shared_without_a_cycle_is_json():
     }
 
 
-def test_a_settings_default_that_fails_to_resolve_fails_every_time(monkeypatch):
+def test_a_settings_default_that_fails_to_resolve_fails_every_time(core_config):
     def default():
         return Operator({"operator": "min_amount", "min": Decimal(100)})
 
-    monkeypatch.setattr(
-        conf, "RESOLVED_SETTINGS", conf.Settings([{"POLICY_FOR_STAFF": default}])
-    )
+    core_config({"POLICY_FOR_STAFF": default})
     for _ in range(2):
         with pytest.raises(TypeError, match="Decimal"):
-            conf.policy_for_staff()
+            config.policy_for_staff()
 
 
 def test_a_key_error_names_its_place():
@@ -504,7 +503,7 @@ def test_a_configuration_of_another_type_is_named():
 
 
 @pytest.mark.parametrize(
-    "message", [SafeString("m"), gettext_lazy("m"), Text("m"), 5, None], ids=repr
+    "message", [SafeText("m"), Lazy("m"), Text("m"), 5, None], ids=repr
 )
 @pytest.mark.parametrize(
     "json_policy",
@@ -563,13 +562,11 @@ def test_a_cyclic_policy_json_raises_quickly(json_policy):
     ],
     ids=["dict", "callable"],
 )
-def test_a_cyclic_settings_default_raises_when_resolved(monkeypatch, default):
-    monkeypatch.setattr(
-        conf, "RESOLVED_SETTINGS", conf.Settings([{"POLICY_FOR_STAFF": default}])
-    )
+def test_a_cyclic_settings_default_raises_when_resolved(core_config, default):
+    core_config({"POLICY_FOR_STAFF": default})
 
     with deadline(5), pytest.raises(ValueError, match="contains itself"):
-        conf.policy_for_staff()
+        config.policy_for_staff()
 
 
 LONE = "\ud800"
@@ -652,7 +649,7 @@ def shared_levels(levels):
 
 def test_a_shared_value_is_checked_once():
     """The check does not walk a shared value again on each path to it."""
-    from .test_policy_merge_cost import bytecodes
+    from ..sizes import bytecodes
 
     def work(levels):
         value = shared_levels(levels)

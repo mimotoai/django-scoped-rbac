@@ -12,6 +12,7 @@ Welcome to Django Scoped RBAC's documentation!
 
    intro
    policies
+   engine
    semantic_http
    drf
    ninja

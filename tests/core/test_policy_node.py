@@ -3,7 +3,7 @@ and its three-valued evaluation (GitLab issue #28)."""
 
 import pytest
 
-from scoped_rbac import conf, policy
+from scoped_rbac import config, policy
 from scoped_rbac.policy import (
     POLICY_FALSE,
     POLICY_TRUE,
@@ -447,12 +447,10 @@ def test_allow_all_is_kept_as_a_bool(truthy, falsy):
         assert made.to_json() == expected.to_json()
 
 
-def test_a_lone_condition_settings_default_is_a_node(monkeypatch):
-    monkeypatch.setattr(
-        conf, "RESOLVED_SETTINGS", conf.Settings([{"POLICY_FOR_STAFF": A1}])
-    )
+def test_a_lone_condition_settings_default_is_a_node(core_config):
+    core_config({"POLICY_FOR_STAFF": A1})
 
-    assert conf.policy_for_staff() == node(A1)
+    assert config.policy_for_staff() == node(A1)
 
 
 class TestMessages:

@@ -1,19 +1,17 @@
 """
-Framework-neutral authorization: the effective policy for a request's user, the
-checks made against it, and the save/re-check sequence. It imports no web
-framework, so the DRF classes and other front ends can share it.
+Front-end-neutral authorization core (no DRF or ninja; it needs Django, its ORM):
+the effective policy for a request's user, the checks made against it, and the
+save/re-check sequence, shared by the DRF classes and the other front ends.
 """
 
 import functools
 import logging
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models, transaction
 from django.db.models import Q, QuerySet
-from django.utils.functional import LazyObject, Promise
 
 from . import bodies, iris, policy
 from .conf import (
@@ -24,159 +22,47 @@ from .conf import (
     request_fields_hook,
     request_fields_setting,
 )
+from .contexts import (  # noqa: F401  (re-exported)
+    _ANY_CONTEXT,
+    _INVISIBLE_CATEGORIES,
+    _INVISIBLE_FILLERS,
+    _LOGGED_TYPES,
+    RESERVED_CONTEXT_PREFIX,
+    _exact_str,
+    _log_unnamed,
+    _Unnamed,
+    action_iri_for,
+    as_contexts,
+    context_name,
+    is_reserved_context,
+    object_contexts,
+    usable_contexts,
+)
+from .engine import (  # noqa: F401  (re-exported)
+    ALLOWED,
+    NOT_ALLOWED,
+    _assignment_policies,
+    _default_policies,
+    build_policy,
+    sum_policies,
+)
+from .errors import (  # noqa: F401  (re-exported)
+    AccessDenied,
+    AccessError,
+    ConditionalListTooLarge,
+    InvalidContext,
+    ObjectNotFound,
+    PrimaryKeyChanged,
+    Reasons,
+    ReservedContext,
+    _deferred,
+    _resolved,
+)
 from .models import RoleAssignment, _cel_iri_cache, checked_policy
 from .policy import Permission, RootPolicy
 from .rbac_contexts import DEFAULT_CONTEXT, SOME_CONTEXT
 
 logger = logging.getLogger(__name__)
-
-
-#: A refusal's reasons: the messages themselves, or a function of no
-#: arguments computing them, called only when they are read.
-Reasons = Sequence[str] | Callable[[], Sequence[str]]
-
-
-def _deferred(reasons: Reasons) -> tuple[str, ...] | Callable[[], Sequence[str]]:
-    """`reasons` as held until read: a function as it is, messages as a
-    tuple."""
-    return reasons if callable(reasons) else tuple(reasons)
-
-
-def _resolved(reasons) -> tuple[str, ...]:
-    """The messages of `reasons` as `_deferred` holds them."""
-    return tuple(reasons()) if callable(reasons) else reasons
-
-
-class AccessError(Exception):
-    code: str = "permission_denied"
-    default_message: str = "You do not have permission to perform this action."
-
-    def __init__(self, message: str | None = None, *, reasons: Reasons = ()):
-        self.message = message if message is not None else self.default_message
-        self._reasons = _deferred(reasons)
-        super().__init__(self.message)
-
-    def __getattr__(self, name: str):
-        # A subclass whose __init__ skips ours and sets no `message` reads the
-        # class's default: the front ends read `message` of every error.
-        if name == "message":
-            return self.default_message
-        raise AttributeError(name)
-
-    @property
-    def reasons(self) -> tuple[str, ...]:
-        """Why it was refused: see `AccessDenied`. Empty for any other
-        error. Given as a function, they are computed when first read, then
-        kept."""
-        # A subclass whose __init__ skips ours has none.
-        reasons = getattr(self, "_reasons", ())
-        if callable(reasons):
-            reasons = self._reasons = _resolved(reasons)
-        return reasons
-
-
-class AccessDenied(AccessError):
-    """A refusal (403, or 401 for the anonymous user). One made on a policy
-    decision carries its `reasons` (:func:`refusal_reasons`): the messages of
-    the requester's conditions that did not allow it, empty when there are
-    none.
-
-    `reasons` may be given as a function of no arguments, as every refusal
-    of a policy decision gives them: they are computed (each condition
-    evaluated again, by :meth:`~scoped_rbac.policy.RootPolicy.explain`) only
-    when read, as an error answer reads them. A refusal that something else
-    overrules, so that the request is allowed (a DRF permission composed
-    with ``|``, a method scrudful checks for an OPTIONS's ``Allow``), never
-    computes them."""
-
-    code = "permission_denied"
-    default_message = "You do not have permission to perform this action."
-
-
-class ObjectNotFound(AccessError):
-    code = "not_found"
-    default_message = "Not found."
-
-
-RESERVED_CONTEXT_PREFIX = "__"
-# The key that matches any context in a policy (scoped_rbac.policy.ANY).
-_ANY_CONTEXT = policy.ANY
-
-
-class ReservedContext(AccessError):
-    code = "reserved_rbac_context"
-    default_message = (
-        f"rbac contexts starting with {RESERVED_CONTEXT_PREFIX!r} (such as "
-        f"{SOME_CONTEXT!r}) and the context {_ANY_CONTEXT!r} are reserved and "
-        "cannot be assigned to an object."
-    )
-
-
-class InvalidContext(AccessError):
-    """A body's list ``rbac_context`` holding an array or object: a context is a
-    string, and an array or object in the list names none. A 400 naming the
-    field, before any grant is evaluated."""
-
-    code = "invalid"
-    field = "rbac_context"
-    default_message = "A context is a string, not an array or object."
-
-
-class PrimaryKeyChanged(AccessError):
-    code = "primary_key_changed"
-    default_message = "The primary key cannot be changed by an update."
-
-
-class ConditionalListTooLarge(AccessError):
-    """A list that would be checked object by object (a conditional grant's
-    candidates, or every object of a list filtered per object) on more objects
-    than ``SCOPED_RBAC["CONDITIONAL_LIST_MAX_ROWS"]`` (a 400 in both front
-    ends)."""
-
-    code = "conditional_list_too_large"
-    default_message = (
-        "This list needs checking object by object on more objects than the "
-        "configured limit; narrow it or ask for an unconditional grant."
-    )
-
-
-NOT_ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_FALSE)
-ALLOWED = policy.RootPolicy().add_policy(policy.POLICY_TRUE)
-
-
-def _default_policies(default_policy):
-    """The policies a settings default adds: itself, and the grants under each of
-    its contexts (including "*", any context) in `SOME_CONTEXT`, as 0.9.2 did. A
-    top-level condition or allow-all is not copied: it already applies there."""
-    yield default_policy
-    for p in policy.as_node(default_policy).children.values():
-        yield policy.PolicyNode(children={SOME_CONTEXT: p})
-
-
-def _assignment_policies(role_policy, context):
-    """The policies a role assignment adds: the role's in its context and in
-    `SOME_CONTEXT`."""
-    yield policy.PolicyNode(children={context: role_policy})
-    yield policy.PolicyNode(children={SOME_CONTEXT: role_policy})
-
-
-def sum_policies(total_policy, additional_policy):
-    """Add the `additional_policy` to the `total_policy` and also cache the permissions
-    granted by `additional_policy` as also granted in `SOME_CONTEXT`.
-    """
-    total_policy.add_policies(_default_policies(additional_policy))
-
-
-def build_policy(defaults, assignments):
-    """The `RootPolicy` of settings `defaults` (as :func:`sum_policies` adds them)
-    and role `assignments` ((role policy, context) pairs, each also granted in
-    `SOME_CONTEXT`), merged in that order in one pass."""
-    policies = []
-    for default_policy in defaults:
-        policies.extend(_default_policies(default_policy))
-    for role_policy, context in assignments:
-        policies.extend(_assignment_policies(role_policy, context))
-    return policy.RootPolicy().add_policies(policies)
 
 
 _POLICY_CACHE_ATTR = "_scoped_rbac_policy"
@@ -412,7 +298,7 @@ def _build_policy_for(request):
 
 def _role_policy(role):
     """`role`'s policy, or ``None`` (logged) when its definition fails the check
-    of the front ends' writes (:func:`scoped_rbac.models.checked_policy`): a role
+    of the front ends' writes (:func:`scoped_rbac.definitions.checked_policy`): a role
     saved before definitions were checked grants nothing (fail closed), rather
     than failing the requests of its holders."""
     checked = checked_policy(role.definition)
@@ -423,143 +309,6 @@ def _role_policy(role):
             role.pk,
         )
     return checked
-
-
-def action_iri_for(method):
-    if method == "HEAD":
-        method = "GET"
-    return f"http.{method}"
-
-
-def object_contexts(obj):
-    """
-    Return the rbac contexts of `obj`: its `rbac_contexts` if it defines them (which
-    may be empty, granting nothing; read by :func:`as_contexts`: a ``str`` is
-    one context), else `[obj.rbac_context]`.
-    """
-    contexts = getattr(obj, "rbac_contexts", None)
-    if contexts is None:
-        return [obj.rbac_context]
-    return as_contexts(contexts)
-
-
-# Characters that render as nothing but are not in the removed categories.
-_INVISIBLE_FILLERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
-_INVISIBLE_CATEGORIES = frozenset({"Cf", "Cc", "Mn", "Me"})
-
-
-class _Unnamed:
-    """A context that is not a ``str`` (a lazy string, a ``UserString``, an
-    object passing as a ``str``, ``bytes``, a number, a value of your own): it
-    names no context of a policy, so only a grant in every context (``"*"``)
-    reaches it. One per value, equal only to itself. Its ``value`` is the
-    value given, never read."""
-
-    __slots__ = ("value",)
-
-    def __init__(self, value):
-        self.value = value
-
-    def __repr__(self):
-        kind = type(self.value)
-        return f"<not a context name: a {kind.__module__}.{kind.__qualname__}>"
-
-
-def context_name(context):
-    """
-    `context` in the one shape the checks read, the name a policy is looked
-    up by. A context name is a ``str`` and nothing else: a ``str`` is the
-    exact ``str`` of its characters (a subclass, such as a ``StrEnum`` member,
-    as its value; one hashing or comparing as another name as its own
-    characters). Any other value names no context (`_Unnamed`), which only a
-    grant in every context (``"*"``) reaches: a lazy string
-    (``gettext_lazy``, ``lazystr``), a ``collections.UserString``, an object
-    passing as a ``str`` (a ``SimpleLazyObject``), ``bytes``, a number, a
-    value of your own. Such a value is never read (no ``str()``, and a lazy
-    one's function is not called). The first value of each type read so is
-    logged at WARNING, once per process, naming its type (never its value):
-    the log stays bounded whatever a request sends. Most come from Python
-    code of your own (a ``contexts_for``, a ``contexts_from``, an
-    ``rbac_context`` set in memory), which should give ``str`` contexts; a
-    number a request body names is logged too. ``None`` (a JSON ``null``, a
-    column without a value) names no context either, and is not logged. So
-    no value can find a policy's context by hashing and comparing as its
-    name (``"__SOME_CONTEXT__"`` included) without being that name.
-    """
-    kind = type(context)
-    if kind is str or kind is _Unnamed:
-        return context
-    if issubclass(kind, str):
-        return str.__str__(context)
-    if context is not None:
-        _log_unnamed(context)
-    return _Unnamed(context)
-
-
-def _exact_str(value):
-    """The exact ``str`` of the characters of `value`, a ``str`` (subclasses
-    included), or ``None`` for any other value. ``str.__str__`` reads the
-    characters, not a subclass's ``__str__``, ``__hash__`` or ``__eq__``. Only
-    `value`'s type is looked at (``isinstance`` would ask an object passing as
-    a ``str``, a ``SimpleLazyObject``, for its ``__class__``, calling its
-    function)."""
-    kind = type(value)
-    if kind is str:
-        return value
-    if issubclass(kind, str):
-        return str.__str__(value)
-    return None
-
-
-#: The types of context already logged as naming no context, by name
-#: (module, qualified name): each is logged once per process. By name, not the
-#: type itself, so a type made again and again (``lazy()`` makes a
-#: ``__proxy__`` class per call) is logged once and not kept alive; names are
-#: fixed by code, not by requests, so the set stays small.
-_LOGGED_TYPES: set[tuple[str, str]] = set()
-
-
-def _log_unnamed(context):
-    """Log that `context`, not a ``str``, names no context, if no value of
-    its type was logged before: by its type, as its value is your data (and
-    reading it could call a lazy function)."""
-    kind = type(context)
-    name = (kind.__module__, kind.__qualname__)
-    if name in _LOGGED_TYPES:
-        return
-    _LOGGED_TYPES.add(name)
-    logger.warning(
-        'A context of type %s.%s is not a str: it names no context, so only a '
-        'grant in every context ("*") reaches it. Give contexts as str (e.g. '
-        'from contexts_for or contexts_from).',
-        *name,
-    )
-
-
-def is_reserved_context(context):
-    """
-    True if `context` is in the reserved namespace: after NFKC normalisation,
-    removing invisible characters (Unicode categories Cf, Cc, Mn and Me, and the
-    filler characters in `_INVISIBLE_FILLERS`) and stripping whitespace, it starts
-    with `RESERVED_CONTEXT_PREFIX` or is `_ANY_CONTEXT` ("*"). It is read as
-    :func:`context_name` reads it, without logging: a ``str`` (subclasses
-    included) by its characters. A context that is not a ``str`` (a lazy
-    string, a ``UserString``, ``bytes``, a number, a value of your own) is
-    never reserved: it names no context, so only a grant in every context
-    (``"*"``) reaches it.
-    """
-    context = _exact_str(context)
-    if context is None:
-        return False
-    normalized = unicodedata.normalize("NFKC", context)
-    visible = "".join(
-        c
-        for c in normalized
-        if c not in _INVISIBLE_FILLERS
-        and unicodedata.category(c) not in _INVISIBLE_CATEGORIES
-    )
-    visible = visible.strip()
-    return visible.startswith(RESERVED_CONTEXT_PREFIX) or visible == _ANY_CONTEXT
 
 
 def created_items(result):
@@ -820,35 +569,6 @@ def contexts_of_each(item_contexts: Callable[[Mapping], Sequence[str] | None]):
     return contexts_from
 
 
-def as_contexts(value):
-    """`value`, contexts as a ``contexts_from`` or a caller gives them, in the
-    one shape every check reads: ``None`` stays ``None`` (no context
-    written); an array (:func:`scoped_rbac.bodies.is_array`) or any other
-    iterable (a set, a generator, a ``QuerySet``, an iterable of your own) is
-    a list of its items; a string is one context, not its characters: a
-    sequence that is not an array (a ``str``, ``bytes``, ``UserString``,
-    ...); so is a lazy value, never evaluated (a
-    ``django.utils.functional.Promise``, e.g. ``gettext_lazy``, or a
-    ``LazyObject``, e.g. a ``SimpleLazyObject``, even one standing for a
-    list), and any value that cannot be iterated (a number, an object). It is
-    told by `value`'s type. A context that is not a ``str`` then names no
-    context (:func:`context_name`)."""
-    if value is None:
-        return None
-    kind = type(value)
-    if issubclass(kind, Promise | LazyObject):
-        return [value]
-    if bodies.is_array(value):
-        return list(value)
-    if issubclass(kind, Sequence):
-        return [value]
-    try:
-        items = iter(value)
-    except TypeError:  # not iterable: one value
-        return [value]
-    return list(items)
-
-
 def call_contexts_from(contexts_from, body, *, where: str | None = None):
     """``contexts_from(body)``, failing closed: one that raises on a body
     shape it does not expect (an ``AttributeError``, ``TypeError``,
@@ -1073,18 +793,6 @@ def _flattened(contexts):
 def _refuse_contexts(why: str, level: int = logging.ERROR):
     logger.log(level, "Contexts %s; the request is refused (403).", why)
     raise AccessDenied()
-
-
-def usable_contexts(contexts: Iterable[str]) -> list[str]:
-    """`contexts` as given, without the reserved ones
-    (:func:`is_reserved_context`, which reads each as :func:`context_name`
-    does): an object's context of ``__SOME_CONTEXT__`` (where every grant is
-    also held), ``"*"`` or ``__x`` grants nothing. Every object check and the
-    per-object list path read an object's contexts through it; the policy is
-    then looked up by each one's :func:`context_name`. An object's contexts
-    are not flattened: an array among them names no context (only ``"*"``
-    reaches it), as before."""
-    return [c for c in as_contexts(contexts) or () if not is_reserved_context(c)]
 
 
 def may_act_on(request, permission: Permission, obj, contexts: Sequence[str]) -> bool:

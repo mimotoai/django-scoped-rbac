@@ -30,8 +30,8 @@ import typing
 from collections.abc import Mapping
 
 from cel_expr_python import cel
-from django.core.exceptions import ImproperlyConfigured
-from django.utils.module_loading import import_string
+
+from . import config
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +61,7 @@ def function_decl(name, func):
     ``cel.FunctionDecl`` or the fully qualified name of either is also accepted.
     """
     if isinstance(func, str):
-        func = import_string(func)
+        func = config.import_string(func)
     if isinstance(func, cel.FunctionDecl):
         return func
 
@@ -70,7 +70,7 @@ def function_decl(name, func):
     for parameter in inspect.signature(func).parameters.values():
         parameter_type = cel_type_for(hints.get(parameter.name))
         if parameter_type is None:
-            raise ImproperlyConfigured(
+            raise config.configuration_error(
                 f"CEL function {name!r} parameter {parameter.name!r} must be "
                 f"annotated with one of {[t.__name__ for t in PYTHON_TO_CEL_TYPES]}, "
                 f"or the function declared with cel.FunctionDecl."
@@ -92,14 +92,14 @@ def new_environment(functions):
 
 
 def compile_expression(expression, environment=None):
-    """Compile `expression` in `environment`, which defaults to the environment
-    configured by ``SCOPED_RBAC`` settings. Raises :class:`InvalidExpression` if the
-    expression cannot be compiled.
+    """Compile `expression` in `environment`, which defaults to
+    :func:`scoped_rbac.config.cel_environment` (the one
+    :func:`~scoped_rbac.config.configure` sets, else that of ``SCOPED_RBAC`` under
+    Django). Raises :class:`InvalidExpression` if the expression cannot be
+    compiled.
     """
     if environment is None:
-        from .conf import cel_environment
-
-        environment = cel_environment()
+        environment = config.cel_environment()
     try:
         return environment.compile(expression, disable_check=True)
     except RuntimeError as e:

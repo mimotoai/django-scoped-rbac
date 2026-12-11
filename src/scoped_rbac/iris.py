@@ -9,7 +9,9 @@ and found again through ``SCOPED_RBAC["USER_FROM_IRI"]``.
 This module needs neither Django REST framework nor django-ninja.
 """
 
+import logging
 from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlsplit
 
 from django.contrib.auth import get_user_model
@@ -64,25 +66,49 @@ def default_user_from_iri(request, iri: str):
     return _lookup(get_user_model(), iri[len(USER_URN_PREFIX) :])
 
 
+#: Builders of a Role's IRI, each ``(request, pk) -> str | None``: ``None`` when
+#: it does not serve `request`. Each front end adds its own with
+#: :func:`register_role_iri_builder`: the app config does it for each installed
+#: front end when the app is ready (DRF first), and the front end's modules
+#: (``scoped_rbac.serializers``, ``scoped_rbac.ninja.api``) do it again, harmlessly,
+#: when imported.
+ROLE_IRI_BUILDERS: list[Callable[[Any, Any], str | None]] = []
+
+logger = logging.getLogger(__name__)
+_warned_no_builders = False
+
+
+def register_role_iri_builder(builder: Callable[[Any, Any], str | None]) -> None:
+    """Ask `builder` for Role IRIs in :func:`role_iri`. A builder must return
+    ``None`` for a request it does not serve. The app config registers each
+    installed front end's builder when the app is ready (idempotent)."""
+    if builder not in ROLE_IRI_BUILDERS:
+        ROLE_IRI_BUILDERS.append(builder)
+
+
 def role_iri(request, pk) -> str | None:
     """
     The IRI of the Role `pk` as the front end serving `request` writes it (its
-    detail URL there, as a RoleAssignment's ``role``), or ``None`` when that
-    front end has no role detail route.
+    detail URL there, as a RoleAssignment's ``role``): the first answer of the
+    registered builders, or ``None`` when none answers (that front end has no
+    role detail route). When no builder is registered at all, that is logged
+    once per process at WARNING: no front end is installed, or the app is not
+    ready.
     """
-    from django.urls import NoReverseMatch
-
-    try:
-        if hasattr(request, "versioning_scheme"):  # DRF's Request
-            from .serializers import resource_reverse
-
-            return resource_reverse("role-detail", args=[pk], request=request)
-        from .ninja.blocks import detail_iri
-        from .ninja.schemas import ROLE_DETAIL
-
-        return detail_iri(request, ROLE_DETAIL, pk)
-    except (NoReverseMatch, ImportError):
-        return None
+    global _warned_no_builders
+    if not ROLE_IRI_BUILDERS and not _warned_no_builders:
+        _warned_no_builders = True
+        logger.warning(
+            "scoped_rbac: no front end has registered a role IRI builder, so a "
+            "role has no IRI (a RoleAssignment's role is left out of its CEL "
+            "resource). Install the [drf] or [ninja] extra and scoped_rbac in "
+            "INSTALLED_APPS."
+        )
+    for builder in ROLE_IRI_BUILDERS:
+        iri = builder(request, pk)
+        if iri is not None:
+            return iri
+    return None
 
 
 def role_from_iri(request, iri: str):

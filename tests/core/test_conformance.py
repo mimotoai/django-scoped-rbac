@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from scoped_rbac.permissions import sum_policies
+from scoped_rbac.engine import sum_policies
 from scoped_rbac.policy import Decision, Permission, RootPolicy, policy_from_json
 from scoped_rbac.rbac_contexts import SOME_CONTEXT
 
-from .conformance import generate
+from ..conformance import generate
 from .test_policy_merge_properties import POLICIES as MERGE_POOL
 
-FIXTURES = Path(__file__).parent / "conformance" / "fixtures"
+FIXTURES = Path(__file__).parent.parent / "conformance" / "fixtures"
 
 
 REJECT_FILE = FIXTURES / "reject.json"

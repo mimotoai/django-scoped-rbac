@@ -7,6 +7,7 @@ except ImportError as exc:
     ) from exc
 
 from django.contrib.auth import get_user_model
+from django.urls import NoReverseMatch
 from rest_framework import serializers
 from rest_framework.relations import PKOnlyObject
 from rest_framework.reverse import reverse
@@ -56,6 +57,25 @@ def resource_reverse(viewname, *, request=None, **kwargs):
     override = api_settings.URL_FORMAT_OVERRIDE
     # A reversed path has no query string of its own.
     return remove_query_param(url, override) if override and "?" in url else url
+
+
+def _role_iri(request, pk):
+    """The DRF detail URL of Role `pk`, for a DRF request (else ``None``)."""
+    if not hasattr(request, "versioning_scheme"):
+        return None
+    try:
+        return resource_reverse("role-detail", args=[pk], request=request)
+    except NoReverseMatch:
+        return None
+
+
+def register_role_iri_builder() -> None:
+    """Have :func:`scoped_rbac.iris.role_iri` ask the DRF builder (idempotent).
+    The app config calls it when the app is ready; importing this module does too."""
+    iris.register_role_iri_builder(_role_iri)
+
+
+register_role_iri_builder()
 
 
 def _detail_iri(view_name, obj, request):

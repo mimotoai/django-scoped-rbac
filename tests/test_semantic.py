@@ -13,7 +13,7 @@ from scoped_rbac import semantic
 from scoped_rbac.permissions import build_policy
 from scoped_rbac.policy import RootPolicy, policy_from_json
 
-from .test_conformance import CASES
+from .core.test_conformance import CASES
 
 DATA = Path(semantic.__file__).parent / "semantic_data"
 ROLE_IRI = "rbac.Role"

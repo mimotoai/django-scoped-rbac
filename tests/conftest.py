@@ -1,13 +1,39 @@
+import importlib.util
 import os
 import sys
 
 import pytest
 
-from .fixtures import editor_user, not_authorized_user, staff_user, superuser
+# `.fixtures` needs faker, and the tests of `tests/core` run with neither Django nor
+# faker installed, so it is imported lazily, inside the fixtures that use it.
 
-# Fixtures for the update-authorization tests. `.helpers` imports Django models, so
-# it is imported lazily: this module is loaded before `pytest_configure` sets up
-# Django.
+
+@pytest.fixture
+def superuser(transactional_db, django_user_model):
+    from .fixtures import create_user
+
+    return create_user(django_user_model, is_super=True)
+
+
+@pytest.fixture
+def staff_user(transactional_db, django_user_model):
+    from .fixtures import create_user
+
+    return create_user(django_user_model, is_staff=True)
+
+
+@pytest.fixture
+def editor_user(transactional_db, django_user_model):
+    from .fixtures import create_user
+
+    return create_user(django_user_model)
+
+
+@pytest.fixture
+def not_authorized_user(transactional_db, django_user_model):
+    from .fixtures import create_user
+
+    return create_user(django_user_model)
 
 
 @pytest.fixture(autouse=True)
@@ -22,10 +48,10 @@ def trace_function_is_kept():
 @pytest.fixture(autouse=True)
 def no_context_type_logged_yet():
     """Each test starts with no type of context logged as naming no context
-    (``access`` logs each type once per process), whatever ran before it."""
-    from scoped_rbac import access
+    (``contexts`` logs each type once per process), whatever ran before it."""
+    from scoped_rbac import contexts
 
-    access._LOGGED_TYPES.clear()
+    contexts._LOGGED_TYPES.clear()
 
 
 @pytest.fixture
@@ -48,6 +74,10 @@ def multipart_parses(monkeypatch):
 def user(django_user_model):
     """A user without grants; tests grant what they need."""
     return django_user_model.objects.create(username="context-a-admin")
+
+
+# `.helpers` imports Django models, so it is imported lazily, inside the fixtures
+# that use it: this module is loaded before `pytest_configure` sets up Django.
 
 
 @pytest.fixture
@@ -102,6 +132,8 @@ def _default_database():
 
 
 def pytest_configure(config):
+    if importlib.util.find_spec("django") is None:
+        return  # the core-only run: tests/core needs no Django
     from django.conf import settings
 
     from .conformance.operators import OPERATORS as CONFORMANCE_OPERATORS

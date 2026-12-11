@@ -3,7 +3,7 @@ specific permission may be granted (issue #5)."""
 
 import pytest
 
-from scoped_rbac.permissions import ALLOWED, build_policy
+from scoped_rbac.engine import ALLOWED, build_policy
 from scoped_rbac.policy import (
     Expression,
     ListScope,

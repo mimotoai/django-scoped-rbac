@@ -5,7 +5,7 @@ few that most tests use, so that code keeping only the first few entries fails
 import pytest
 
 from scoped_rbac import policy
-from scoped_rbac.permissions import build_policy
+from scoped_rbac.engine import build_policy
 from scoped_rbac.policy import (
     POLICY_TRUE,
     Expression,
@@ -15,7 +15,7 @@ from scoped_rbac.policy import (
     policy_from_json,
 )
 
-from .sizes import WIDE
+from ..sizes import WIDE
 
 LAST = WIDE - 1
 
@@ -234,6 +234,7 @@ def test_a_node_with_many_children_and_conditions_pickles_whole():
 
 
 def safe_string(text):
+    pytest.importorskip("django")
     from django.utils.safestring import SafeString
 
     return SafeString(text)
@@ -241,7 +242,7 @@ def safe_string(text):
 
 @pytest.mark.parametrize(
     "key, error",
-    [("\ud800", ValueError), (safe_string("k"), TypeError)],
+    [(lambda: "\ud800", ValueError), (lambda: safe_string("k"), TypeError)],
     ids=["lone-surrogate", "str-subclass"],
 )
 @pytest.mark.parametrize(
@@ -256,7 +257,7 @@ def safe_string(text):
     ids=["operator", "invalid-expression", "policy-json"],
 )
 def test_a_bad_key_after_many_good_ones_in_a_condition_is_rejected(make, key, error):
-    configuration = {"operator": "o", **{f"k{i}": i for i in range(WIDE)}, key: 1}
+    configuration = {"operator": "o", **{f"k{i}": i for i in range(WIDE)}, key(): 1}
 
     with pytest.raises(error, match="key"):
         make(configuration)

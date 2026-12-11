@@ -4,7 +4,7 @@ Run from the repository root after changing a case or the engine:
 
     uv run python tests/conformance/generate.py
 
-``tests/test_conformance.py`` fails if the checked-in fixtures differ from what this
+``tests/core/test_conformance.py`` fails if the checked-in fixtures differ from what this
 generates. See README.md for the fixture format.
 """
 
@@ -20,7 +20,7 @@ A1 = {"condition": "a == 1"}
 A2 = {"condition": "a == 2"}
 ISTRUE = {"condition": {"operator": "istrue"}}
 
-# The policy pool of tests/test_policy_merge_properties.py, as the JSON policies
+# The policy pool of tests/core/test_policy_merge_properties.py, as the JSON policies
 # merged (in order) to build each.
 POOL = {
     "true": [True],
@@ -663,8 +663,8 @@ FIXTURE_FILES = {
 
 def policy_for(case):
     """The policy of a user with the case's settings defaults and role assignments
-    (as `permissions.policy_for` builds it), or of its wire input."""
-    from scoped_rbac.permissions import sum_policies
+    (as `engine.build_policy` builds it), or of its wire input."""
+    from scoped_rbac.engine import sum_policies
     from scoped_rbac.policy import RootPolicy, policy_from_json
 
     if "wire_input" in case:
@@ -812,29 +812,18 @@ def valid_number(number):
     return "-" + VALID_NUMBER if number.startswith("-") else VALID_NUMBER
 
 
-def configure_django():
-    """Settings for running the engine outside the test suite, with the fixture
-    operators."""
-    import django
-    from django.conf import settings
-
+def configure_engine():
+    """Configure the engine for running outside the test suite, with the fixture
+    operators. It needs no Django."""
+    from scoped_rbac import config
     from tests.conformance.operators import OPERATORS
 
-    settings.configure(
-        INSTALLED_APPS=[
-            "django.contrib.auth",
-            "django.contrib.contenttypes",
-            "rest_framework",
-            "scoped_rbac",
-        ],
-        SCOPED_RBAC={"OPERATORS": OPERATORS},
-    )
-    django.setup()
+    config.configure({"OPERATORS": OPERATORS})
 
 
 def main():
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-    configure_django()
+    configure_engine()
     FIXTURES.mkdir(exist_ok=True)
     rendered = render()
     for stale in set(p.name for p in FIXTURES.glob("*.json")) - set(rendered):

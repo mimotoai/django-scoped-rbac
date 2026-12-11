@@ -33,8 +33,9 @@ from scrudful.ninja import ScrudfulRouter, scrudful
 from .. import iris, problems, semantic
 from ..access import policy_for
 from ..models import Role, RoleAssignment
-from .blocks import resolve_user
+from .blocks import detail_iri, resolve_user  # noqa: F401
 from .crud import crud_router, serves_detail_of
+from .role_iri import _role_iri, register_role_iri_builder  # noqa: F401
 from .schemas import (
     ROLE_ASSIGNMENT_DETAIL,
     ROLE_DETAIL,
@@ -49,6 +50,7 @@ from .schemas import (
 __all__ = ["router"]
 
 iris.register_role_detail_route(ROLE_DETAIL, serves_detail_of(Role.resource_type.iri))
+register_role_iri_builder()
 
 
 def router() -> ScrudfulRouter:

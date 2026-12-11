@@ -2,7 +2,7 @@
 
 Language-neutral test cases for implementations of the django-scoped-rbac policy
 engine (such as a JavaScript or C++ port). The Python engine passes every case
-(`tests/test_conformance.py`). The fixtures are generated: change the cases in
+(`tests/core/test_conformance.py`). The fixtures are generated: change the cases in
 `generate.py` (or the engine), then run, from the repository root:
 
 ```shell

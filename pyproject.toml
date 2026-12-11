@@ -1,6 +1,6 @@
 [project]
 name = "django-scoped-rbac"
-version = "0.13.2"
+version = "0.14.0"
 description = "Role-based access control within distinct access-control scopes for Django, serving Semantic HTTP from Django REST framework and django-ninja front ends."
 readme = "README.rst"
 authors = [{ name = "David Charboneau", email = "david@adadabase.com" }]
@@ -52,6 +52,7 @@ dev = [
     "safetydance>=0.5,<0.6",
     "safetydance-django>=0.1,<0.2",
     "django-extensions>=4.1",
+    "import-linter>=2.1",
 ]
 docs = [
     "sphinx>=8",
@@ -74,6 +75,11 @@ build-backend = "uv_build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--cov=scoped_rbac", "--cov-report=term-missing"]
+filterwarnings = [
+    # The tests configure the engine directly with Django set up, on purpose
+    # (tests/core runs with and without Django); test_config asserts the warning.
+    "ignore:config.configure\\(\\) replaces:RuntimeWarning",
+]
 markers = [
     "postgres: needs PostgreSQL as the default database (SCOPED_RBAC_TEST_PG_HOST)",
 ]
@@ -113,3 +119,22 @@ ignore = ["E501"]
 "src/scoped_rbac/authentication.py" = ["F821"]
 # The DRF-only modules guard their framework import before importing it.
 "src/scoped_rbac/{rest,permissions,filters,serializers,urls}.py" = ["E402"]
+
+[tool.importlinter]
+root_packages = ["scoped_rbac"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "The engine does not import Django or the Django modules"
+type = "forbidden"
+source_modules = ["scoped_rbac.bodies", "scoped_rbac.cel", "scoped_rbac.config",
+  "scoped_rbac.contexts", "scoped_rbac.definitions", "scoped_rbac.engine",
+  "scoped_rbac.errors", "scoped_rbac.policy", "scoped_rbac.rbac_contexts",
+  "scoped_rbac.registry"]
+forbidden_modules = ["django", "rest_framework", "ninja", "scrudful",
+  "scoped_rbac.conf", "scoped_rbac.models", "scoped_rbac.access", "scoped_rbac.iris",
+  "scoped_rbac.permissions", "scoped_rbac.rest", "scoped_rbac.filters",
+  "scoped_rbac.serializers", "scoped_rbac.urls", "scoped_rbac.ninja",
+  "scoped_rbac.problems", "scoped_rbac.semantic", "scoped_rbac.semantic_urls",
+  "scoped_rbac.conditional", "scoped_rbac.checks", "scoped_rbac.apps",
+  "scoped_rbac.admin", "scoped_rbac.authentication"]

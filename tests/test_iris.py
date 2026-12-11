@@ -1,5 +1,7 @@
 """Resource and user IRIs (`scoped_rbac.iris`)."""
 
+import os
+
 import pytest
 from django.urls import include, path
 from django.utils.timezone import now
@@ -205,3 +207,246 @@ def test_user_urn_with_a_non_canonical_pk_is_not_a_user(django_user_model, spell
 
     assert iris.user_from_iri(request_for(), f"urn:scoped-rbac:user:{pk}") is None
     assert iris.user_from_iri(request_for(), f"urn:scoped-rbac:user:{user.pk}") == user
+
+
+def test_role_iri_is_none_without_builders(monkeypatch):
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    assert iris.role_iri(object(), 1) is None
+
+
+def test_role_iri_warns_once_when_no_builder_is_registered(monkeypatch, caplog):
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    monkeypatch.setattr(iris, "_warned_no_builders", False)
+    with caplog.at_level("WARNING", logger=iris.logger.name):
+        assert iris.role_iri(object(), 1) is None
+        assert iris.role_iri(object(), 2) is None
+    records = [r for r in caplog.records if r.name == iris.logger.name]
+    assert len(records) == 1
+    assert records[0].levelname == "WARNING"
+    assert "role IRI builder" in records[0].getMessage()
+
+
+def test_role_iri_does_not_warn_when_a_builder_is_registered(monkeypatch, caplog):
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [lambda r, pk: None])
+    monkeypatch.setattr(iris, "_warned_no_builders", False)
+    with caplog.at_level("WARNING", logger=iris.logger.name):
+        assert iris.role_iri(object(), 1) is None
+    assert not caplog.records
+
+
+def test_app_ready_registers_both_builders_drf_first(monkeypatch):
+    # As in a process that imported neither serializers nor ninja.api after ready.
+    from django.apps import apps
+
+    drf, ninja = _real_builders()
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    apps.get_app_config("scoped_rbac").ready()
+    assert iris.ROLE_IRI_BUILDERS == [drf, ninja]
+
+
+def test_app_ready_skips_ninja_without_django_ninja(monkeypatch):
+    # A top-level `ninja` module (the PyPI build tool) is not django-ninja.
+    from django.apps import apps
+
+    from scoped_rbac import apps as scoped_apps
+
+    drf, _ = _real_builders()
+    monkeypatch.setattr(scoped_apps, "_django_ninja_installed", lambda: False)
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    apps.get_app_config("scoped_rbac").ready()
+    assert iris.ROLE_IRI_BUILDERS == [drf]
+
+
+@pytest.mark.parametrize("blocked", ["rest_framework", "ninja"])
+def test_app_ready_skips_a_front_end_an_import_finder_blocks(monkeypatch, blocked):
+    # Test harnesses (scrud-django's among them) simulate a missing package with a
+    # sys.meta_path finder whose find_spec raises ModuleNotFoundError; 0.13.2's
+    # `try: import ... except ImportError` read that as not installed.
+    from django.apps import apps
+
+    from scoped_rbac import apps as scoped_apps
+
+    drf, ninja = _real_builders()
+    real_find_spec = scoped_apps.find_spec
+
+    def find_spec(name, *args):
+        if name == blocked:
+            raise ModuleNotFoundError(f"blocked: {name}", name=name)
+        return real_find_spec(name, *args)
+
+    monkeypatch.setattr(scoped_apps, "find_spec", find_spec)
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    apps.get_app_config("scoped_rbac").ready()
+    assert iris.ROLE_IRI_BUILDERS == ([ninja] if blocked == "rest_framework" else [drf])
+
+
+def test_django_ninja_probe_reads_the_distribution(monkeypatch):
+    from importlib.metadata import PackageNotFoundError
+
+    from scoped_rbac import apps as scoped_apps
+
+    assert scoped_apps._django_ninja_installed() is True
+
+    def missing(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(scoped_apps, "version", missing)
+    assert scoped_apps._django_ninja_installed() is False
+
+
+def test_first_builder_that_answers_wins(monkeypatch):
+    monkeypatch.setattr(
+        iris, "ROLE_IRI_BUILDERS", [lambda r, pk: None, lambda r, pk: f"x/{pk}"]
+    )
+    assert iris.role_iri(object(), 7) == "x/7"
+
+
+def test_iris_module_imports_no_front_end():
+    import ast
+    import inspect
+    import types
+
+    forbidden = (
+        "rest_framework",
+        "ninja",
+        "scoped_rbac.serializers",
+        "scoped_rbac.ninja",
+    )
+
+    def is_forbidden(name):
+        return any(name == f or name.startswith(f + ".") for f in forbidden)
+
+    for node in ast.walk(ast.parse(inspect.getsource(iris))):
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = "scoped_rbac" if node.level else ""
+            module = node.module or ""
+            full = f"{base}.{module}".strip(".") if node.level else module
+            names = [full] + [f"{full}.{a.name}" for a in node.names]
+        else:
+            continue
+        assert not any(is_forbidden(n) for n in names), names
+    for value in vars(iris).values():
+        if isinstance(value, types.ModuleType):
+            assert not is_forbidden(value.__name__), value
+
+
+class _Request:
+    def __init__(self, drf):
+        if drf:
+            self.versioning_scheme = None
+
+
+def _real_builders():
+    from scoped_rbac import serializers
+    from scoped_rbac.ninja import api
+
+    return serializers._role_iri, api._role_iri
+
+
+def test_front_ends_register_their_own_builders():
+    drf, ninja = _real_builders()
+    assert drf in iris.ROLE_IRI_BUILDERS
+    assert ninja in iris.ROLE_IRI_BUILDERS
+
+
+def test_each_builder_declines_the_other_front_ends_request(monkeypatch):
+    from scoped_rbac import serializers
+    from scoped_rbac.ninja import role_iri
+
+    drf, ninja = _real_builders()
+    monkeypatch.setattr(serializers, "resource_reverse", lambda *a, **k: "drf-url")
+    monkeypatch.setattr(role_iri, "detail_iri", lambda *a, **k: "ninja-url")
+    assert drf(_Request(drf=False), 1) is None
+    assert ninja(_Request(drf=True), 1) is None
+    assert drf(_Request(drf=True), 1) == "drf-url"
+    assert ninja(_Request(drf=False), 1) == "ninja-url"
+
+
+def test_role_iri_dispatch_with_both_real_builders(monkeypatch):
+    from django.urls import NoReverseMatch
+
+    from scoped_rbac import serializers
+    from scoped_rbac.ninja import role_iri
+
+    drf, ninja = _real_builders()
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [drf, ninja])
+    monkeypatch.setattr(role_iri, "detail_iri", lambda *a, **k: "ninja-url")
+
+    def no_match(*a, **k):
+        raise NoReverseMatch("role-detail")
+
+    monkeypatch.setattr(serializers, "resource_reverse", no_match)
+    # A DRF request whose reverse fails is None: it must not fall through to ninja.
+    assert iris.role_iri(_Request(drf=True), 1) is None
+    assert iris.role_iri(_Request(drf=False), 1) == "ninja-url"
+
+    monkeypatch.setattr(serializers, "resource_reverse", lambda *a, **k: "drf-url")
+    assert iris.role_iri(_Request(drf=True), 1) == "drf-url"
+
+
+def test_exactly_one_ninja_builder_whatever_the_import_order():
+    from scoped_rbac import ninja_iri
+    from scoped_rbac.ninja import api, role_iri
+
+    assert api._role_iri is ninja_iri._role_iri is role_iri._role_iri
+    assert iris.ROLE_IRI_BUILDERS.count(api._role_iri) == 1
+    assert iris.ROLE_IRI_BUILDERS.count(ninja_iri._role_iri) == 1
+
+
+def test_ninja_builder_declines_a_drf_request_without_importing_ninja(monkeypatch):
+    import builtins
+
+    from scoped_rbac import ninja_iri
+
+    real_import = builtins.__import__
+
+    def no_ninja(name, *args, **kwargs):
+        if name.startswith("scoped_rbac.ninja") or (
+            name == "ninja" or name.startswith("ninja.")
+        ):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_ninja)
+    assert ninja_iri._role_iri(_Request(drf=True), 1) is None
+
+
+def test_app_ready_imports_nothing_of_ninja_and_drf_still_gets_its_iri():
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent(
+        """
+        import sys
+        import django
+        from django.conf import settings
+        settings.configure(
+            SECRET_KEY="x",
+            DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3",
+                                   "NAME": ":memory:"}},
+            INSTALLED_APPS=[
+                "django.contrib.auth",
+                "django.contrib.contenttypes",
+                "rest_framework",
+                "scoped_rbac",
+            ],
+        )
+        django.setup()
+        from scoped_rbac import apps as scoped_apps, iris
+        assert scoped_apps._django_ninja_installed()
+        assert "scoped_rbac.ninja" not in sys.modules, "ready() imported ninja"
+        assert len(iris.ROLE_IRI_BUILDERS) == 2, iris.ROLE_IRI_BUILDERS
+        print("ok")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
