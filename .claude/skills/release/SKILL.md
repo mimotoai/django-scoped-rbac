@@ -12,7 +12,7 @@ Publishing is done by GitLab CI, not locally. Never run `uv publish` yourself.
 The version is set in the merge request; merging publishes it. Nothing bumps
 automatically.
 
-- `version-check` (merge requests): if the MR changes `src/scoped_rbac/` or the
+- `version-check` (merge requests into the default branch): if the MR changes `src/scoped_rbac/` or the
   published parts of `pyproject.toml` (everything but dev-only sections; `[tool.uv.build-backend]`
   counts), or changes the version, its version must be a final release (`X.Y.Z`)
   that is the next patch, minor or major of the higher of the target branch's
