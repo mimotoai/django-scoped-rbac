@@ -33,17 +33,26 @@ Configuring the engine
 ``scoped_rbac.config.configure(sources)`` takes a mapping of settings, the dotted
 path of one, a callable returning one, or a list or tuple of these, merged in
 order with the last winning. A dotted path or callable at the top may also give
-such a list. This is a superset of what the ``SCOPED_RBAC`` Django setting takes:
-a ``SCOPED_RBAC`` list may hold only dotted paths, while a list given to
-``configure()`` may also hold mappings and callables. ``config.current()`` returns
-the settings in force, and ``config.reset()`` forgets them.
+such a list. These are the forms the ``SCOPED_RBAC`` Django setting takes too
+(both go through ``config.normalise_sources``). A value that is none of them (a
+number, ``None``, a list inside a list) raises ``config.ConfigurationError`` at
+once; a dotted path or callable inside a list is resolved when the settings are
+first read. ``config.current()`` returns the settings in force, and
+``config.reset()`` forgets them.
 
 Settings that cannot be used raise at the first read: a malformed ``OPERATORS``,
 ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS`` raises
-``config.ConfigurationError`` (so is a dotted path in ``OPERATORS`` or
-``CEL_FUNCTIONS`` that cannot be imported); a dotted path that cannot be imported
-in a policy setting or a hook raises ``ImportError``; a policy setting that is not policy JSON raises ``ValueError``
-(``scoped_rbac.policy.PolicyJSONError``).
+``config.ConfigurationError``, and so does a dotted path given as the whole
+``OPERATORS`` or ``CEL_FUNCTIONS`` setting, or as a ``CEL_FUNCTIONS`` entry, that
+cannot be imported. An ``OPERATORS`` entry given as a string is not imported: it
+fails with a ``TypeError`` when the operator is used. A dotted path that cannot
+be imported in a policy setting or a hook raises ``ImportError``; a policy
+setting that is not policy JSON raises ``ValueError``
+(``scoped_rbac.policy.PolicyJSONError``) or ``TypeError``.
+
+Operators and CEL functions registered with ``config.register_operator`` and
+``config.register_cel_function`` take effect even after the settings were first
+read; an expression compiled before is compiled again in the new CEL environment.
 
 Two hooks default to functions that need Django: ``config.request_fields_hook()``
 is ``scoped_rbac.access.default_request_fields`` and ``config.user_iri_hook()`` is
@@ -56,8 +65,12 @@ provider so that ``SCOPED_RBAC`` applies to the engine; once anything is
 configured, ``config.current()`` returns it in preference to the provider, so
 ``SCOPED_RBAC`` and ``override_settings`` are ignored until ``config.reset()``.
 ``configure()`` emits a ``RuntimeWarning`` when a provider is installed, for this
-reason. The configuration errors under Django are a subclass of
-``config.ConfigurationError`` that is also Django's ``ImproperlyConfigured``.
+reason. Calling ``configure()`` before ``scoped_rbac.conf`` is imported makes
+Django's setup fail: installing the provider (``config.set_provider``) then raises
+a ``config.ConfigurationError``, since the configuration would hide
+``SCOPED_RBAC`` without a word. Call ``config.reset()`` first. The configuration
+errors under Django are a subclass of ``config.ConfigurationError`` that is also
+Django's ``ImproperlyConfigured``.
 
 Building a policy and asking it
 -------------------------------

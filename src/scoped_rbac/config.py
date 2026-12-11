@@ -15,13 +15,16 @@ from collections.abc import Mapping
 
 class ConfigurationError(Exception):
     """A setting that cannot be used: a malformed ``OPERATORS``,
-    ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS``, including a dotted path in
-    ``OPERATORS`` or ``CEL_FUNCTIONS`` that cannot be imported. (A dotted path
+    ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS``; a dotted path given as the
+    whole ``OPERATORS`` or ``CEL_FUNCTIONS`` setting, or as a ``CEL_FUNCTIONS``
+    entry, that cannot be imported; or sources that are not in one of the forms of
+    ``SCOPED_RBAC`` (see :func:`normalise_sources`). An ``OPERATORS`` entry given as
+    a string is not imported: it fails when the operator is used. (A dotted path
     that cannot be imported in a ``POLICY_FOR_*`` setting or a hook raises
-    ``ImportError``, and a value that is not policy JSON a ``ValueError``,
-    :class:`scoped_rbac.policy.PolicyJSONError`.) Inside a Django
-    process, once ``scoped_rbac.conf`` is imported, configuration errors are also
-    Django's ``ImproperlyConfigured``."""
+    ``ImportError``, and a value that is not policy JSON raises ``ValueError``
+    (:class:`scoped_rbac.policy.PolicyJSONError`) or ``TypeError``.) Inside a
+    Django process, once ``scoped_rbac.conf`` is imported, configuration errors are
+    also Django's ``ImproperlyConfigured``."""
 
 
 _error_class = ConfigurationError
@@ -325,7 +328,8 @@ def normalise_sources(sources):
     list or tuple). Each source of the result is a ``Mapping``, a ``str`` (dotted
     path) or a callable, left for :class:`Settings` to resolve when read; any other
     value (``None``, a number, a nested list) is a configuration error naming it.
-    Used by :func:`configure` and by ``scoped_rbac.conf`` for ``settings.SCOPED_RBAC``."""
+    Used by :func:`configure` and by ``scoped_rbac.conf`` for
+    ``settings.SCOPED_RBAC``."""
     original = sources
     if isinstance(sources, str):
         sources = import_string(sources)
@@ -381,10 +385,11 @@ def set_provider(provider):
     :func:`current` when nothing is configured; ``None`` for none. It must return
     the same :class:`Settings` object until the configuration changes: the cache of
     checked role definitions (:mod:`scoped_rbac.definitions`) is keyed on its
-    identity (and :func:`registry_generation`), and a new object clears it. A configuration set by :func:`configure`
-    is an error (``ConfigurationError``): :func:`configure` before the provider
-    was installed (in Django, before ``scoped_rbac.conf`` was imported) would
-    silently ignore the provider's ``SCOPED_RBAC``; call :func:`reset` first."""
+    identity (and :func:`registry_generation`), and a new object clears it. A
+    configuration set by :func:`configure` is an error (``ConfigurationError``):
+    :func:`configure` before the provider was installed (in Django, before
+    ``scoped_rbac.conf`` was imported) would silently ignore the provider's
+    ``SCOPED_RBAC``; call :func:`reset` first."""
     global _provider
     if provider is not None and _configured is not None:
         raise configuration_error(

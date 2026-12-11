@@ -204,8 +204,8 @@ def as_contexts(value):
     ``SimpleLazyObject``, even one standing for a list); and any value that
     cannot be iterated (a number, an object). It is told by `value`'s type.
     Django's lazy types are registered when ``scoped_rbac.conf`` is imported, or
-    here at a call if Django's ``django.utils.functional`` is already loaded. A context that is not a ``str`` then names no context
-    (:func:`context_name`)."""
+    here at a call if Django's ``django.utils.functional`` is already loaded. A
+    context that is not a ``str`` then names no context (:func:`context_name`)."""
     if value is None:
         return None
     _register_loaded_django_lazy_types()

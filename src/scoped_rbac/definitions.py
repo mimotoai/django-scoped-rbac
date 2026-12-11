@@ -120,8 +120,8 @@ def _checked(definition):
     global _checked_policies_config
     # The cache holds the checks made under these settings and registries: a
     # register_operator or register_cel_function since may make a rejected
-    # definition valid. The generation is read first: a registration during the
-    # check leaves what it keeps out of date at once.
+    # definition valid. The generation is read before the check: a registration
+    # during the check leaves what it keeps out of date at once.
     checked_under = (config.current(), config.registry_generation())
     current = checked_under[0]
     # Resolved outside the check: a broken CEL_FUNCTIONS or OPERATORS setting is a
