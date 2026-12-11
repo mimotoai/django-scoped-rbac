@@ -242,6 +242,33 @@ def test_app_ready_registers_both_builders_drf_first(monkeypatch):
     assert iris.ROLE_IRI_BUILDERS == [drf, ninja]
 
 
+def test_app_ready_skips_ninja_without_django_ninja(monkeypatch):
+    # A top-level `ninja` module (the PyPI build tool) is not django-ninja.
+    from django.apps import apps
+
+    from scoped_rbac import apps as scoped_apps
+
+    drf, _ = _real_builders()
+    monkeypatch.setattr(scoped_apps, "_django_ninja_installed", lambda: False)
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    apps.get_app_config("scoped_rbac").ready()
+    assert iris.ROLE_IRI_BUILDERS == [drf]
+
+
+def test_django_ninja_probe_reads_the_distribution(monkeypatch):
+    from importlib.metadata import PackageNotFoundError
+
+    from scoped_rbac import apps as scoped_apps
+
+    assert scoped_apps._django_ninja_installed() is True
+
+    def missing(name):
+        raise PackageNotFoundError(name)
+
+    monkeypatch.setattr(scoped_apps, "version", missing)
+    assert scoped_apps._django_ninja_installed() is False
+
+
 def test_first_builder_that_answers_wins(monkeypatch):
     monkeypatch.setattr(
         iris, "ROLE_IRI_BUILDERS", [lambda r, pk: None, lambda r, pk: f"x/{pk}"]

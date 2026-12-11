@@ -1,7 +1,22 @@
+from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 
 from django.apps import AppConfig
 from django.core import checks
+
+
+def _django_ninja_installed() -> bool:
+    """Whether django-ninja is installed. The distribution is looked up, not the
+    ``ninja`` module alone: the unrelated PyPI ``ninja`` build tool installs a
+    module of that name too, and probing a submodule would import the package.
+    The module must also be importable (it is not blocked or removed)."""
+    if find_spec("ninja") is None:
+        return False
+    try:
+        version("django-ninja")
+    except PackageNotFoundError:
+        return False
+    return True
 
 
 class ScopedRbacConfig(AppConfig):
@@ -22,15 +37,16 @@ class ScopedRbacConfig(AppConfig):
         # module (Celery, a management command) still writes a role's IRI. A front
         # end that is not installed is skipped; one that is installed but fails to
         # import is an error.
-        if find_spec("rest_framework") is not None:
+        has_drf = find_spec("rest_framework") is not None
+        if has_drf:
             from .serializers import register_role_iri_builder as register_drf
 
             register_drf()
-        if find_spec("ninja") is not None:
+        if _django_ninja_installed():
             from .ninja.role_iri import register_role_iri_builder as register_ninja
 
             register_ninja()
-        if find_spec("rest_framework") is None:
+        if not has_drf:
             return
         # Registers scrudful's DRF URL checks (scrudful.E001-E007, W001: the
         # hsr_urls() include among them), which run only once
