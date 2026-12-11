@@ -5,12 +5,22 @@ from django.apps import AppConfig
 from django.core import checks
 
 
+def _module_found(name: str) -> bool:
+    """Whether the top-level module `name` can be found, without importing it. A
+    finder that refuses it with ``ImportError`` (as test harnesses block a
+    package) counts as not found, as an ``import`` would fail."""
+    try:
+        return find_spec(name) is not None
+    except ImportError:
+        return False
+
+
 def _django_ninja_installed() -> bool:
     """Whether django-ninja is installed. The distribution is looked up, not the
     ``ninja`` module alone: the unrelated PyPI ``ninja`` build tool installs a
     module of that name too, and probing a submodule would import the package.
     The module must also be importable (it is not blocked or removed)."""
-    if find_spec("ninja") is None:
+    if not _module_found("ninja"):
         return False
     try:
         version("django-ninja")
@@ -37,7 +47,7 @@ class ScopedRbacConfig(AppConfig):
         # module still gets role IRIs for the requests that front end serves. The
         # ninja builder imports nothing of ninja until it serves a request. A front
         # end that is not installed is skipped; DRF's, if installed, must import.
-        has_drf = find_spec("rest_framework") is not None
+        has_drf = _module_found("rest_framework")
         if has_drf:
             from .serializers import register_role_iri_builder as register_drf
 

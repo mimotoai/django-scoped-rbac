@@ -257,6 +257,29 @@ def test_app_ready_skips_ninja_without_django_ninja(monkeypatch):
     assert iris.ROLE_IRI_BUILDERS == [drf]
 
 
+@pytest.mark.parametrize("blocked", ["rest_framework", "ninja"])
+def test_app_ready_skips_a_front_end_an_import_finder_blocks(monkeypatch, blocked):
+    # Test harnesses (scrud-django's among them) simulate a missing package with a
+    # sys.meta_path finder whose find_spec raises ModuleNotFoundError; 0.13.2's
+    # `try: import ... except ImportError` read that as not installed.
+    from django.apps import apps
+
+    from scoped_rbac import apps as scoped_apps
+
+    drf, ninja = _real_builders()
+    real_find_spec = scoped_apps.find_spec
+
+    def find_spec(name, *args):
+        if name == blocked:
+            raise ModuleNotFoundError(f"blocked: {name}", name=name)
+        return real_find_spec(name, *args)
+
+    monkeypatch.setattr(scoped_apps, "find_spec", find_spec)
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    apps.get_app_config("scoped_rbac").ready()
+    assert iris.ROLE_IRI_BUILDERS == ([ninja] if blocked == "rest_framework" else [drf])
+
+
 def test_django_ninja_probe_reads_the_distribution(monkeypatch):
     from importlib.metadata import PackageNotFoundError
 
