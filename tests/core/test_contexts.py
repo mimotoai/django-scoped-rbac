@@ -66,6 +66,30 @@ def test_loaded_django_lazy_types_are_registered_on_first_use(monkeypatch):
     assert contexts.LAZY_TYPES == (Promise, LazyObject)
 
 
+def test_loaded_django_lazy_types_are_registered_beside_another_front_ends(
+    monkeypatch,
+):
+    class Promise:
+        pass
+
+    class LazyObject:
+        def __iter__(self):
+            yield "__SOME_CONTEXT__"
+
+    module = types.ModuleType("django.utils.functional")
+    module.Promise = Promise
+    module.LazyObject = LazyObject
+    monkeypatch.setitem(sys.modules, "django.utils.functional", module)
+    monkeypatch.setattr(contexts, "LAZY_TYPES", ())
+    contexts.register_lazy_types(Lazy)
+    value = LazyObject()
+    assert contexts.as_contexts(value) == [value]
+    assert contexts.LAZY_TYPES == (Lazy, Promise, LazyObject)
+    # Registered once: a second call leaves them as they are.
+    assert contexts.as_contexts(value) == [value]
+    assert contexts.LAZY_TYPES == (Lazy, Promise, LazyObject)
+
+
 def test_without_django_loaded_nothing_is_registered(monkeypatch):
     monkeypatch.setitem(sys.modules, "django.utils.functional", None)
     monkeypatch.setattr(contexts, "LAZY_TYPES", ())

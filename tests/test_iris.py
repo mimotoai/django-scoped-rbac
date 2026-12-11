@@ -212,6 +212,36 @@ def test_role_iri_is_none_without_builders(monkeypatch):
     assert iris.role_iri(object(), 1) is None
 
 
+def test_role_iri_warns_once_when_no_builder_is_registered(monkeypatch, caplog):
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    monkeypatch.setattr(iris, "_warned_no_builders", False)
+    with caplog.at_level("WARNING", logger=iris.logger.name):
+        assert iris.role_iri(object(), 1) is None
+        assert iris.role_iri(object(), 2) is None
+    records = [r for r in caplog.records if r.name == iris.logger.name]
+    assert len(records) == 1
+    assert records[0].levelname == "WARNING"
+    assert "role IRI builder" in records[0].getMessage()
+
+
+def test_role_iri_does_not_warn_when_a_builder_is_registered(monkeypatch, caplog):
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [lambda r, pk: None])
+    monkeypatch.setattr(iris, "_warned_no_builders", False)
+    with caplog.at_level("WARNING", logger=iris.logger.name):
+        assert iris.role_iri(object(), 1) is None
+    assert not caplog.records
+
+
+def test_app_ready_registers_both_builders_drf_first(monkeypatch):
+    # As in a process that imported neither serializers nor ninja.api after ready.
+    from django.apps import apps
+
+    drf, ninja = _real_builders()
+    monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [])
+    apps.get_app_config("scoped_rbac").ready()
+    assert iris.ROLE_IRI_BUILDERS == [drf, ninja]
+
+
 def test_first_builder_that_answers_wins(monkeypatch):
     monkeypatch.setattr(
         iris, "ROLE_IRI_BUILDERS", [lambda r, pk: None, lambda r, pk: f"x/{pk}"]
@@ -271,11 +301,11 @@ def test_front_ends_register_their_own_builders():
 
 def test_each_builder_declines_the_other_front_ends_request(monkeypatch):
     from scoped_rbac import serializers
-    from scoped_rbac.ninja import api
+    from scoped_rbac.ninja import role_iri
 
     drf, ninja = _real_builders()
     monkeypatch.setattr(serializers, "resource_reverse", lambda *a, **k: "drf-url")
-    monkeypatch.setattr(api, "detail_iri", lambda *a, **k: "ninja-url")
+    monkeypatch.setattr(role_iri, "detail_iri", lambda *a, **k: "ninja-url")
     assert drf(_Request(drf=False), 1) is None
     assert ninja(_Request(drf=True), 1) is None
     assert drf(_Request(drf=True), 1) == "drf-url"
@@ -286,11 +316,11 @@ def test_role_iri_dispatch_with_both_real_builders(monkeypatch):
     from django.urls import NoReverseMatch
 
     from scoped_rbac import serializers
-    from scoped_rbac.ninja import api
+    from scoped_rbac.ninja import role_iri
 
     drf, ninja = _real_builders()
     monkeypatch.setattr(iris, "ROLE_IRI_BUILDERS", [drf, ninja])
-    monkeypatch.setattr(api, "detail_iri", lambda *a, **k: "ninja-url")
+    monkeypatch.setattr(role_iri, "detail_iri", lambda *a, **k: "ninja-url")
 
     def no_match(*a, **k):
         raise NoReverseMatch("role-detail")

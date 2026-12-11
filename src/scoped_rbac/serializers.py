@@ -69,7 +69,13 @@ def _role_iri(request, pk):
         return None
 
 
-iris.register_role_iri_builder(_role_iri)
+def register_role_iri_builder() -> None:
+    """Have :func:`scoped_rbac.iris.role_iri` ask the DRF builder (idempotent).
+    The app config calls it when the app is ready; importing this module does too."""
+    iris.register_role_iri_builder(_role_iri)
+
+
+register_role_iri_builder()
 
 
 def _detail_iri(view_name, obj, request):

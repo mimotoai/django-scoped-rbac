@@ -28,8 +28,9 @@ def register_lazy_types(*types: type) -> None:
     """Have an instance of any of `types` read by :func:`as_contexts` as one
     context, never iterated. Django's lazy types (``Promise``, ``LazyObject``)
     are registered when ``scoped_rbac.conf`` is imported (installing the app does
-    that), and by :func:`as_contexts` itself if Django's
-    ``django.utils.functional`` is already loaded and nothing is registered yet.
+    that), and by :func:`as_contexts` itself whenever Django's
+    ``django.utils.functional`` is loaded and they are not registered yet,
+    whatever else is registered.
     Raises ``TypeError`` for an argument that is not a type."""
     global LAZY_TYPES
     for each in types:
@@ -39,15 +40,17 @@ def register_lazy_types(*types: type) -> None:
 
 
 def _register_loaded_django_lazy_types() -> None:
-    """If nothing is registered and Django's ``django.utils.functional`` is
-    already loaded (a ``sys.modules`` lookup, never an import), register its lazy
-    types: a lazy value read before ``scoped_rbac.conf`` registers them would be
-    iterated (a lazy ``"__SOME_CONTEXT__"`` into one-character contexts)."""
-    if LAZY_TYPES:
-        return
+    """If Django's ``django.utils.functional`` is already loaded (a
+    ``sys.modules`` lookup, never an import) and its lazy types are not all
+    registered, register them, whatever else is registered: a lazy value read
+    before ``scoped_rbac.conf`` registers them would be iterated (a lazy
+    ``"__SOME_CONTEXT__"`` into one-character contexts)."""
     functional = sys.modules.get("django.utils.functional")
-    if functional is not None:
-        register_lazy_types(functional.Promise, functional.LazyObject)
+    if functional is None:
+        return
+    wanted = (functional.Promise, functional.LazyObject)
+    if not all(each in LAZY_TYPES for each in wanted):
+        register_lazy_types(*wanted)
 
 
 def action_iri_for(method):
@@ -201,13 +204,11 @@ def as_contexts(value):
     ``SimpleLazyObject``, even one standing for a list); and any value that
     cannot be iterated (a number, an object). It is told by `value`'s type.
     Django's lazy types are registered when ``scoped_rbac.conf`` is imported, or
-    here at the first call if Django's ``django.utils.functional`` is already
-    loaded and nothing is registered. A context that is not a ``str`` then names no context
+    here at a call if Django's ``django.utils.functional`` is already loaded. A context that is not a ``str`` then names no context
     (:func:`context_name`)."""
     if value is None:
         return None
-    if not LAZY_TYPES:
-        _register_loaded_django_lazy_types()
+    _register_loaded_django_lazy_types()
     kind = type(value)
     if issubclass(kind, LAZY_TYPES):
         return [value]
