@@ -8,6 +8,7 @@ else the defaults.
 """
 
 import importlib
+import threading
 import warnings
 from collections.abc import Mapping
 
@@ -115,34 +116,56 @@ class Settings:
             self._policy_for_staff = self.resolve_policy("POLICY_FOR_STAFF")
         return self._policy_for_staff
 
+    # The merged registries and the CEL environment are kept with the registry
+    # generation (:func:`registry_generation`) they were built at, as one
+    # ``(generation, value)`` pair assigned whole: readers see it complete. A
+    # :func:`register_operator` or :func:`register_cel_function` since makes them
+    # build again (a reader racing a registration may build twice). The
+    # generation is read before the registries, so a registration while building
+    # leaves a pair already out of date, never a new generation with old values.
+
     @property
     def cel_functions(self):
-        if self._cel_functions is None:
+        """The CEL extension functions, by name: the ``CEL_FUNCTIONS`` setting with
+        those of :func:`register_cel_function` (built again after one)."""
+        built = self._cel_functions
+        generation = _registry_generation
+        if built is None or built[0] != generation:
             merged = self.resolve_dict_setting("CEL_FUNCTIONS")
             merged.update(REGISTERED_CEL_FUNCTIONS)
-            self._cel_functions = merged  # assigned whole: readers see it complete
-        return self._cel_functions
+            built = self._cel_functions = (generation, merged)
+        return built[1]
 
     @property
     def cel_environment(self):
-        if self._cel_environment is None:
+        """The CEL environment with :attr:`cel_functions` registered: the same
+        object until a :func:`register_operator` or :func:`register_cel_function`
+        (policy expressions compiled in another are compiled again)."""
+        built = self._cel_environment
+        generation = _registry_generation
+        if built is None or built[0] != generation:
             from scoped_rbac.cel import new_environment
 
             try:
-                self._cel_environment = new_environment(self.cel_functions)
+                environment = new_environment(self.cel_functions)
             except (TypeError, ValueError, ImportError) as exc:
                 raise configuration_error(
                     f'SCOPED_RBAC["CEL_FUNCTIONS"] cannot be registered: {exc}'
                 ) from exc
-        return self._cel_environment
+            built = self._cel_environment = (generation, environment)
+        return built[1]
 
     @property
     def operators(self):
-        if self._operators is None:
+        """The policy operators, by name: the ``OPERATORS`` setting with those of
+        :func:`register_operator` (built again after one)."""
+        built = self._operators
+        generation = _registry_generation
+        if built is None or built[0] != generation:
             merged = self.resolve_dict_setting("OPERATORS")
             merged.update(REGISTERED_OPERATORS)
-            self._operators = merged  # assigned whole: readers see it complete
-        return self._operators
+            built = self._operators = (generation, merged)
+        return built[1]
 
     def hook(self, key):
         """The callable of setting `key` (the last source's value, else the
@@ -248,18 +271,42 @@ class Settings:
         return result
 
 
+#: The CEL functions of :func:`register_cel_function`, by name.
 REGISTERED_CEL_FUNCTIONS = {}
+#: The operators of :func:`register_operator`, by name.
+REGISTERED_OPERATORS = {}
+#: Bumped by each registration (see :func:`registry_generation`), after the
+#: registry changed, under :data:`_registration_lock`.
+_registry_generation = 0
+_registration_lock = threading.Lock()
+
+
+def registry_generation():
+    """A number that changes with each :func:`register_operator` and
+    :func:`register_cel_function`: what was built from the registries at another
+    (:class:`Settings`' operators, CEL functions and environment, the checked
+    role definitions of :mod:`scoped_rbac.definitions`) is out of date. A change
+    made to ``REGISTERED_OPERATORS`` or ``REGISTERED_CEL_FUNCTIONS`` directly does
+    not change it."""
+    return _registry_generation
 
 
 def register_cel_function(name, func):
-    REGISTERED_CEL_FUNCTIONS[name] = func
-
-
-REGISTERED_OPERATORS = {}
+    """Add the CEL function `func` as `name` to the ``CEL_FUNCTIONS`` of every
+    :class:`Settings`, including those already read."""
+    global _registry_generation
+    with _registration_lock:
+        REGISTERED_CEL_FUNCTIONS[name] = func
+        _registry_generation += 1
 
 
 def register_operator(name, func):
-    REGISTERED_OPERATORS[name] = func
+    """Add the policy operator `func` as `name` to the ``OPERATORS`` of every
+    :class:`Settings`, including those already read."""
+    global _registry_generation
+    with _registration_lock:
+        REGISTERED_OPERATORS[name] = func
+        _registry_generation += 1
 
 
 #: The :class:`Settings` set by :func:`configure`, until :func:`reset`.
@@ -334,7 +381,7 @@ def set_provider(provider):
     :func:`current` when nothing is configured; ``None`` for none. It must return
     the same :class:`Settings` object until the configuration changes: the cache of
     checked role definitions (:mod:`scoped_rbac.definitions`) is keyed on its
-    identity, and a new object clears it. A configuration set by :func:`configure`
+    identity (and :func:`registry_generation`), and a new object clears it. A configuration set by :func:`configure`
     is an error (``ConfigurationError``): :func:`configure` before the provider
     was installed (in Django, before ``scoped_rbac.conf`` was imported) would
     silently ignore the provider's ``SCOPED_RBAC``; call :func:`reset` first."""
