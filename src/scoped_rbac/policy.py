@@ -20,6 +20,7 @@ from collections import namedtuple
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from . import config
 from .cel import compile_expression
 from .cel import evaluate as evaluate_cel
 from .config import operators
@@ -428,7 +429,7 @@ class Expression(Condition):
     boolean.
     """
 
-    __slots__ = ("_is_text", "compiled_expression_")
+    __slots__ = ("_is_text", "_compiled")
     kind = "cel"
 
     def __init__(self, expression, message=None):
@@ -443,7 +444,7 @@ class Expression(Condition):
                 f"The expression {_short(expression)} has a lone surrogate"
             )
         object.__setattr__(self, "_is_text", is_text)
-        object.__setattr__(self, "compiled_expression_", None)
+        object.__setattr__(self, "_compiled", None)
         self._store(
             expression if is_text else _json_value(expression, "expression"), message
         )
@@ -455,11 +456,25 @@ class Expression(Condition):
 
     @property
     def compiled_expression(self):
-        if self.compiled_expression_ is None:
-            object.__setattr__(
-                self, "compiled_expression_", compile_expression(self.expression)
-            )
-        return self.compiled_expression_
+        """The expression compiled in the current CEL environment
+        (:func:`scoped_rbac.config.cel_environment`), and compiled again when that
+        is another: settings configured or provided since, or an operator or CEL
+        function registered since (an expression compiled before would not see
+        it). ``cel.InvalidExpression`` if it does not compile."""
+        environment = config.cel_environment()
+        compiled = self._compiled
+        if compiled is None or compiled[0] is not environment:
+            # (environment, compiled) assigned whole: readers see a pair.
+            compiled = (environment, compile_expression(self.expression, environment))
+            object.__setattr__(self, "_compiled", compiled)
+        return compiled[1]
+
+    @property
+    def compiled_expression_(self):
+        """The expression as last compiled (perhaps in an environment no longer
+        current), or ``None`` before; :attr:`compiled_expression` compiles it."""
+        compiled = self._compiled
+        return None if compiled is None else compiled[1]
 
     def evaluate_condition(self, resource):
         """Expects `resource` to be a mapping, ``None``, or have a ``to_cel()``

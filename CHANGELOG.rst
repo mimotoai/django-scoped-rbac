@@ -8,11 +8,19 @@ v0.14.0
 ====================
 
 The policy engine runs without Django. Every public import path that worked before still
-works and gives the same object (not some private helpers of ``models``:
-``_cache_key``, ``_JSON_TYPES``, ``_KEY_DEPTH``, ``_checked_policies_lock`` and
-``_checked_policies_settings``, nor ``cel.import_string`` and
-``cel.ImproperlyConfigured``; ``models.CHECKED_POLICIES_SIZE`` is a snapshot of
-``definitions``' value), and ``scoped_rbac.cel``'s public API
+works and gives the same object, except these (not some private helpers of
+``models``: ``_cache_key``, ``_JSON_TYPES``, ``_KEY_DEPTH``,
+``_checked_policies_lock`` and ``_checked_policies_settings``, nor
+``cel.import_string`` and ``cel.ImproperlyConfigured``):
+
+* ``scoped_rbac.policy.operators`` is ``config.operators``, no longer
+  ``conf.operators``; patching ``conf.operators`` no longer reaches ``policy``.
+* ``scoped_rbac.access.Promise`` and ``access.LazyObject`` are gone; import them
+  from ``django.utils.functional``.
+* ``models.CHECKED_POLICIES_SIZE`` is a copy of ``definitions``' value: rebinding
+  it on ``models`` has no effect.
+
+``scoped_rbac.cel``'s public API
 (``compile_expression``, ``evaluate``, ``is_true``, ``new_environment``,
 ``function_decl``, ``InvalidExpression``) is unchanged. See ``docs/engine.rst``.
 
@@ -23,31 +31,74 @@ works and gives the same object (not some private helpers of ``models``:
   ``reset()`` and ``ConfigurationError``. Under Django, ``conf`` installs a
   provider so ``SCOPED_RBAC`` applies; ``configure()`` there overrides it (and
   ``override_settings``) until ``reset()``, and warns with a ``RuntimeWarning``.
+  ``configure()`` and ``SCOPED_RBAC`` take the same forms (a mapping, the dotted
+  path of one, a callable returning one, or a list or tuple of these; a dotted
+  path or callable at the top may give a list), through ``config.normalise_sources``.
+* ``config.registry_generation()``, which changes with each ``register_operator``
+  and ``register_cel_function``.
 * The Django-free modules ``scoped_rbac.contexts``, ``errors``, ``engine``
   (``build_policy``, ``sum_policies``, ``ALLOWED``, ``NOT_ALLOWED``) and
   ``definitions``.
 * ``contexts.register_lazy_types`` (a ``TypeError`` for a non-type), and
   ``iris.register_role_iri_builder``. ``contexts.as_contexts`` registers Django's
-  ``Promise`` and ``LazyObject`` itself if ``django.utils.functional`` is already
-  loaded and nothing is registered, so a lazy context is never iterated before
-  ``scoped_rbac.conf`` is imported.
+  ``Promise`` and ``LazyObject`` itself whenever ``django.utils.functional`` is
+  loaded and they are not registered, whatever else is registered, so a lazy
+  context is never iterated before ``scoped_rbac.conf`` is imported.
+* ``scoped_rbac.ninja.role_iri``, the ninja front end's role IRI builder (the old
+  names stay importable from ``scoped_rbac.ninja.api``).
 * A CI job, ``test-core``, running the engine's tests on Python 3.11 to 3.14 with
   Django absent.
 
 **Changed:**
 
 * A malformed ``OPERATORS``, ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS``
-  raises ``config.ConfigurationError`` (an unimportable dotted path in a policy
-  setting or hook raises ``ImportError``; a value that is not policy JSON, a
-  ``ValueError``). Under Django, once ``scoped_rbac.conf`` is imported, the error
+  raises ``config.ConfigurationError`` (so does a dotted path given as the whole
+  ``OPERATORS`` or ``CEL_FUNCTIONS`` setting, or as a ``CEL_FUNCTIONS`` entry, that
+  cannot be imported; an unimportable dotted path in a policy setting or hook
+  raises ``ImportError``; a value that is not policy JSON, a ``ValueError`` or
+  ``TypeError``). Under Django, once ``scoped_rbac.conf`` is imported, the error
   is a subclass that is also ``ImproperlyConfigured``, so existing handlers still
   catch it.
+* ``SCOPED_RBAC`` that is none of its forms (``None``, a number, a list inside a
+  list) raises ``ConfigurationError`` up front. A dotted path inside a list that
+  cannot be imported now fails at the first read of the settings, not in
+  ``conf.scoped_rbac_settings()``. A tuple, or a callable or dotted path giving a
+  list, is accepted, and a list may hold mappings and callables as well as dotted
+  paths.
+* ``config.set_provider`` raises ``ConfigurationError`` (``ImproperlyConfigured``
+  under Django) when ``configure()`` already ran: configuring before
+  ``scoped_rbac.conf`` is imported used to hide ``SCOPED_RBAC`` without a word.
+  Call ``config.reset()`` first.
+* ``register_operator`` and ``register_cel_function`` take effect after the
+  settings were first read: the merged operators and CEL functions, the CEL
+  environment and the cache of checked role definitions are built again. A
+  ``policy.Expression`` compiles again when the CEL environment changes (settings
+  configured or provided since, or any registration since), in the new
+  environment. A broken ``CEL_FUNCTIONS`` now also raises on evaluating an
+  expression compiled earlier.
 * ``SCOPED_RBAC`` applies once ``scoped_rbac.conf`` is imported (installing the app
   does that): a process that imports only ``scoped_rbac.policy`` without the app
   no longer reads it.
-* ``iris.role_iri`` uses the builders the DRF ``serializers`` and the ninja ``api``
-  modules register when imported; with neither imported it returns ``None``.
-* The release flow is ``scripts/release.py``.
+* ``iris.role_iri`` uses the builders registered when the app is ready: the app
+  config registers DRF's, then ninja's, each only if installed (django-ninja is
+  detected by its distribution metadata; its builder imports nothing of ninja
+  until it serves a request). A process that never imported a front end's module
+  (a DRF app whose own serializers do not import ``scoped_rbac.serializers``)
+  still gets role IRIs for the requests that front end serves. With
+  no builder registered, ``role_iri`` returns ``None`` and logs a WARNING once per
+  process.
+* ``AccessError`` has no ``__getattr__``: ``message`` is a property that falls back
+  to the class's ``default_message`` (and can be set), and an ``AttributeError``
+  raised inside a ``reasons`` function propagates as itself.
+* The release flow is ``scripts/release.py``. A version must be a final ``X.Y.Z``
+  that is the next patch, minor or major of the higher of the target branch's
+  version and the latest final release on PyPI. ``needs-release`` exits 12 when the
+  package changed since the released version's tag without a version bump, and 1
+  when that version is on PyPI but has no ``v`` tag on origin (tags are read with
+  ``git ls-remote``); the GitLab release text starts "PyPI:". In CI, an MR opened
+  from the default branch no longer suppresses its branch pipeline (which
+  publishes), and ``version-check`` fetches from the target project, so a fork's
+  MR works.
 * ``scoped_rbac.__version__`` comes from the package's metadata.
 
 v0.13.2

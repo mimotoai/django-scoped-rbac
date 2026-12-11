@@ -113,7 +113,12 @@ def versions(*values):
         ("1.0.0", "0.3.0", ("0.2.0",)),
         ("0.3.0", "0.2.0", ()),  # nothing on PyPI yet
         ("0.3.1", "0.3.0", ("0.2.0", "0.3.0")),
-        ("1.0.0rc1", "0.9.0", ("0.9.0",)),
+        # base 0.13.2 (the target, or the latest on PyPI)
+        ("0.13.3", "0.13.2", ("0.13.2",)),
+        ("0.14.0", "0.13.2", ("0.13.2",)),
+        ("1.0.0", "0.13.2", ("0.13.2",)),
+        ("0.14.0", "0.13.0", ("0.13.2",)),
+        ("0.14.0", "0.13.2", ("0.13.2", "0.15.0rc1")),  # pre-releases are ignored
     ],
 )
 def test_bump_ok(new, target, released):
@@ -129,6 +134,18 @@ def test_bump_ok(new, target, released):
         ("0.2.9", "0.3.0", ("0.2.0",), "not higher than the target"),
         ("0.3.0", "0.2.0", ("0.2.0", "0.3.0"), "already on PyPI"),
         ("0.2.5", "0.2.0", ("0.3.0",), "not higher than the latest release"),
+        ("0.13.4", "0.13.2", ("0.13.2",), "0.13.3, 0.14.0 or 1.0.0"),
+        ("0.140.0", "0.13.2", ("0.13.2",), "0.13.3, 0.14.0 or 1.0.0"),
+        ("13.0.0", "0.13.2", ("0.13.2",), "0.13.3, 0.14.0 or 1.0.0"),
+        ("0.15.0", "0.13.2", ("0.13.2",), "0.13.3, 0.14.0 or 1.0.0"),
+        ("0.14.1", "0.13.2", ("0.13.2",), "0.13.3, 0.14.0 or 1.0.0"),
+        ("0.14.1", "0.13.0", ("0.13.2",), "0.13.3, 0.14.0 or 1.0.0"),  # PyPI leads
+        ("0.14.0rc1", "0.13.2", ("0.13.2",), "final release"),
+        ("0.14.0+x", "0.13.2", ("0.13.2",), "final release"),
+        ("0.14.0.post1", "0.13.2", ("0.13.2",), "final release"),
+        ("0.14.0.dev1", "0.13.2", ("0.13.2",), "final release"),
+        ("0.14", "0.13.2", ("0.13.2",), "final release"),
+        ("1!0.14.0", "0.13.2", ("0.13.2",), "final release"),
     ],
 )
 def test_bump_rejected(new, target, released, message):
@@ -153,6 +170,8 @@ def repo(monkeypatch):
         "head": pyproject("0.4.0", deps=["head-dep"]),
         "released": versions("0.2.0", "0.3.0"),
         "files": ["django_scoped_rbac-0.3.0.tar.gz", "django_scoped_rbac-0.3.0.whl"],
+        "tagged": pyproject("0.3.0", deps=["head-dep"]),  # at any tag's commit
+        "tags": {},  # tag -> commit it points at on origin
         "git": [],
         "refs": [],
     }
@@ -161,14 +180,21 @@ def repo(monkeypatch):
         state["git"].append(args)
         return "\n".join(state["changed"])
 
+    def fake_remote_tag_commit(tag):
+        return state["tags"].get(tag)
+
     def fake_pyproject_at(ref):
         state["refs"].append(ref)
-        return {None: state["head"], "BASE": state["base"], "TARGET": state["target"]}[
-            ref
-        ]
+        pyprojects = {
+            None: state["head"],
+            "BASE": state["base"],
+            "TARGET": state["target"],
+        }
+        return pyprojects.get(ref) or state["tagged"]
 
     monkeypatch.setattr(release, "git", fake_git)
     monkeypatch.setattr(release, "pyproject_at", fake_pyproject_at)
+    monkeypatch.setattr(release, "remote_tag_commit", fake_remote_tag_commit)
     monkeypatch.setattr(release, "released_versions", lambda: state["released"])
     monkeypatch.setattr(
         release,
@@ -236,15 +262,16 @@ def test_check_bump_accepts_a_valid_version_only_bump(repo, capsys):
 
 def test_needs_release(repo):
     assert release.main(["needs-release"]) == 0
-    repo["head"] = pyproject("0.3.0")
+    repo["head"] = repo["tagged"] = pyproject("0.3.0")
+    repo["changed"] = []
+    repo["tags"]["v0.3.0"] = "tagsha"
     assert release.main(["needs-release"]) == release.ALREADY_RELEASED
 
 
 def test_needs_release_fails_when_a_released_version_lacks_the_wheel(repo, capsys):
     repo["head"] = pyproject("0.3.0")
     repo["files"] = ["django_scoped_rbac-0.3.0.tar.gz"]
-    status = release.main(["needs-release"])
-    assert status not in (0, release.ALREADY_RELEASED)
+    assert release.main(["needs-release"]) == release.PARTIAL_RELEASE
     out = capsys.readouterr().out
     assert "wheel" in out and "missing" in out and "by hand" in out
 
@@ -252,8 +279,7 @@ def test_needs_release_fails_when_a_released_version_lacks_the_wheel(repo, capsy
 def test_needs_release_fails_when_a_released_version_lacks_the_sdist(repo, capsys):
     repo["head"] = pyproject("0.3.0")
     repo["files"] = ["django_scoped_rbac-0.3.0-py3-none-any.whl"]
-    status = release.main(["needs-release"])
-    assert status not in (0, release.ALREADY_RELEASED)
+    assert release.main(["needs-release"]) == release.PARTIAL_RELEASE
     assert "sdist" in capsys.readouterr().out
 
 
@@ -263,6 +289,52 @@ def test_needs_release_accepts_a_complete_release(repo):
         "django_scoped_rbac-0.3.0.tar.gz",
         "django_scoped_rbac-0.3.0-py3-none-any.whl",
     ]
+    repo["tagged"], repo["changed"] = repo["head"], []
+    repo["tags"]["v0.3.0"] = "tagsha"
+    assert release.main(["needs-release"]) == release.ALREADY_RELEASED
+
+
+def released_at_tag(repo):
+    repo["head"] = pyproject("0.3.0", deps=["head-dep"])
+    repo["tags"]["v0.3.0"] = "tagsha"
+    repo["changed"] = []
+
+
+def test_needs_release_refuses_a_released_version_without_a_tag(repo, capsys):
+    repo["head"] = pyproject("0.3.0")
+    assert release.main(["needs-release"]) == 1
+    out = " ".join(capsys.readouterr().out.split())
+    assert "v0.3.0" in out and "can't be verified" in out
+
+
+def test_needs_release_accepts_an_unchanged_package_since_the_tag(repo, capsys):
+    released_at_tag(repo)
+    repo["changed"] = ["docs/index.rst", "tests/test_x.py"]
+    assert release.main(["needs-release"]) == release.ALREADY_RELEASED
+    assert ("fetch", "-q", "origin", "tagsha") in repo["git"]
+    assert ("diff", "--name-only", "tagsha", "HEAD") in repo["git"]
+    assert "nothing to release" in capsys.readouterr().out
+
+
+def test_needs_release_refuses_a_package_change_since_the_tag(repo, capsys):
+    released_at_tag(repo)
+    repo["changed"] = ["src/scoped_rbac/policy.py"]
+    assert release.main(["needs-release"]) == release.UNRELEASED_CHANGES == 12
+    out = " ".join(capsys.readouterr().out.split())
+    assert "changed since v0.3.0" in out and "nothing would be published" in out
+
+
+def test_needs_release_refuses_a_published_pyproject_change_since_the_tag(repo):
+    released_at_tag(repo)
+    repo["tagged"] = pyproject("0.3.0", deps=["old-dep"])
+    repo["changed"] = ["pyproject.toml"]
+    assert release.main(["needs-release"]) == release.UNRELEASED_CHANGES
+
+
+def test_needs_release_ignores_version_and_dev_changes_since_the_tag(repo):
+    released_at_tag(repo)
+    repo["tagged"] = pyproject("0.2.9", deps=["head-dep"], dev=["old-dev"])
+    repo["changed"] = ["pyproject.toml", "uv.lock"]
     assert release.main(["needs-release"]) == release.ALREADY_RELEASED
 
 
@@ -292,14 +364,14 @@ def gitlab(repo, monkeypatch):
 def test_create_release_creates_tag_and_release(gitlab):
     calls, _ = gitlab
     assert release.main(["create-release"]) == 0
-    assert [c[:2] for c in calls[:2]] == [
-        ("GET", "/releases/v0.4.0"),
-        ("GET", "/repository/tags/v0.4.0"),
-    ]
+    assert [c[:2] for c in calls[:-1]] == [("GET", "/releases/v0.4.0")]
     method, path, body = calls[-1]
     assert (method, path) == ("POST", "/releases")
     assert body["tag_name"] == "v0.4.0" and body["ref"] == "abc123"
-    assert "https://pypi.org/project/django-scoped-rbac/0.4.0/" in body["description"]
+    assert body["description"] == (
+        "PyPI: https://pypi.org/project/django-scoped-rbac/0.4.0/\n\n"
+        "See CHANGELOG.rst for the changes."
+    )
 
 
 def test_create_release_is_idempotent_for_the_same_commit(gitlab):
@@ -317,18 +389,18 @@ def test_create_release_refuses_a_tag_on_another_commit(gitlab, capsys):
     assert "already exists for def456" in capsys.readouterr().out
 
 
-def test_create_release_refuses_a_stray_tag_on_another_commit(gitlab, capsys):
-    calls, existing = gitlab
-    existing["/repository/tags/v0.4.0"] = {"commit": {"id": "def456"}}
+def test_create_release_refuses_a_stray_tag_on_another_commit(gitlab, repo, capsys):
+    calls, _ = gitlab
+    repo["tags"]["v0.4.0"] = "def456"
     assert release.main(["create-release"]) == 1
     assert "POST" not in [c[0] for c in calls]
     out = capsys.readouterr().out
     assert "v0.4.0" in out and "def456" in out and "abc123" in out
 
 
-def test_create_release_accepts_a_tag_on_this_commit_without_a_release(gitlab):
-    calls, existing = gitlab
-    existing["/repository/tags/v0.4.0"] = {"commit": {"id": "abc123"}}
+def test_create_release_accepts_a_tag_on_this_commit_without_a_release(gitlab, repo):
+    calls, _ = gitlab
+    repo["tags"]["v0.4.0"] = "abc123"
     assert release.main(["create-release"]) == 0
     assert calls[-1][:2] == ("POST", "/releases")
 
@@ -343,16 +415,26 @@ def test_create_release_raises_other_api_errors(gitlab, monkeypatch):
     assert info.value.code == 403
 
 
-def test_create_release_raises_tag_lookup_errors(gitlab, monkeypatch):
+def test_create_release_propagates_a_failed_release_post(gitlab, monkeypatch, capsys):
     def fake(method, path, body=None):
-        if path.startswith("/repository/tags/"):
-            raise http_error(500)
-        raise http_error(404)
+        if method == "GET":
+            raise http_error(404)
+        raise http_error(409)
 
     monkeypatch.setattr(release, "gitlab", fake)
     with pytest.raises(urllib.error.HTTPError) as info:
         release.main(["create-release"])
-    assert info.value.code == 500
+    assert info.value.code == 409
+    assert "Created" not in capsys.readouterr().out
+
+
+def test_create_release_raises_tag_lookup_errors(gitlab, repo, monkeypatch):
+    def fail(tag):
+        raise RuntimeError("git ls-remote failed")
+
+    monkeypatch.setattr(release, "remote_tag_commit", fail)
+    with pytest.raises(RuntimeError, match="ls-remote"):
+        release.main(["create-release"])
 
 
 # --- network functions, with a fake urlopen -------------------------------------
@@ -492,6 +574,35 @@ def test_git_failure_includes_stderr(monkeypatch):
 
 def test_git_returns_stdout():
     assert release.git("--version").startswith("git version")
+
+
+def fake_ls_remote(monkeypatch, output):
+    calls = []
+
+    def fake(*args):
+        calls.append(args)
+        return output
+
+    monkeypatch.setattr(release, "git", fake)
+    return calls
+
+
+def test_remote_tag_commit_of_a_lightweight_tag(monkeypatch):
+    calls = fake_ls_remote(monkeypatch, "aaa111\trefs/tags/v1.0.0\n")
+    assert release.remote_tag_commit("v1.0.0") == "aaa111"
+    assert calls == [("ls-remote", "origin", "refs/tags/v1.0.0", "refs/tags/v1.0.0^{}")]
+
+
+def test_remote_tag_commit_peels_an_annotated_tag(monkeypatch):
+    fake_ls_remote(
+        monkeypatch, "tagobj\trefs/tags/v1.0.0\ncommit1\trefs/tags/v1.0.0^{}\n"
+    )
+    assert release.remote_tag_commit("v1.0.0") == "commit1"
+
+
+def test_remote_tag_commit_is_none_for_an_absent_tag(monkeypatch):
+    fake_ls_remote(monkeypatch, "")
+    assert release.remote_tag_commit("v1.0.0") is None
 
 
 def test_git_failure_message_without_a_repository(monkeypatch):

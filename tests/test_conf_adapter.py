@@ -179,3 +179,64 @@ def test_access_reexports_are_identical():
         for name in names:
             assert getattr(access, name) is getattr(mod, name)
     assert permissions.build_policy is engine.build_policy
+
+
+def test_set_provider_after_configure_is_improperly_configured(monkeypatch):
+    monkeypatch.setattr(config, "_provider", None)
+    config.configure({})
+    try:
+        with pytest.raises(ImproperlyConfigured, match="config.reset"):
+            config.set_provider(lambda: None)
+    finally:
+        config.reset()
+
+
+def _mapping_source():
+    return {"USER_IRI": _first}
+
+
+def _first(request, user):
+    return "a"
+
+
+def _second(request, user):
+    return "b"
+
+
+def _list_source():
+    return [{"USER_IRI": _first}, "tests.test_conf_adapter.SECOND_SOURCE"]
+
+
+SECOND_SOURCE = {"USER_IRI": _second}
+
+SOURCE_FORMS = [
+    {"USER_IRI": _first},
+    "tests.test_conf_adapter.SECOND_SOURCE",
+    _mapping_source,
+    [{"USER_IRI": _first}, "tests.test_conf_adapter.SECOND_SOURCE", _mapping_source],
+    ({"USER_IRI": _first}, SECOND_SOURCE),
+    _list_source,
+    "tests.test_conf_adapter._list_source",
+]
+
+
+@pytest.mark.parametrize("form", SOURCE_FORMS, ids=range(len(SOURCE_FORMS)))
+def test_django_and_configure_read_the_forms_alike(form, settings):
+    settings.SCOPED_RBAC = form
+    from_django = conf.scoped_rbac_settings()
+    assert config.current() is from_django
+    django_sources = from_django.sources
+    django_hook = from_django.hook("USER_IRI")
+    configured = config.configure(form)
+    try:
+        assert configured.sources == django_sources
+        assert configured.hook("USER_IRI") is django_hook
+    finally:
+        config.reset()
+
+
+@pytest.mark.parametrize("bad", [None, 42, [None], [[{}]], [{}, 42], ({}, None)])
+def test_django_rejects_a_bad_source_as_improperly_configured(bad, settings):
+    settings.SCOPED_RBAC = bad
+    with pytest.raises(ImproperlyConfigured, match="SCOPED_RBAC"):
+        conf.scoped_rbac_settings()

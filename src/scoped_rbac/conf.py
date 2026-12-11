@@ -13,7 +13,6 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.core.signals import setting_changed
 from django.utils.functional import LazyObject, Promise
-from django.utils.module_loading import import_string
 
 from . import config, contexts
 
@@ -253,25 +252,16 @@ setting_changed.connect(_settings_changed)
 def scoped_rbac_settings():
     global RESOLVED_SETTINGS
     if RESOLVED_SETTINGS is None:
-        retrieved_settings = getattr(settings, "SCOPED_RBAC", dict())
-        retrieved_settings = resolve_scoped_rbac_settings(retrieved_settings)
-        if not isinstance(retrieved_settings, list):
-            retrieved_settings = [retrieved_settings]
-        RESOLVED_SETTINGS = Settings(retrieved_settings)
+        RESOLVED_SETTINGS = Settings(
+            resolve_scoped_rbac_settings(getattr(settings, "SCOPED_RBAC", dict()))
+        )
     return RESOLVED_SETTINGS
 
 
 def resolve_scoped_rbac_settings(retrieved_settings):
-    if isinstance(retrieved_settings, str):
-        retrieved_settings = import_string(retrieved_settings)
-    if callable(retrieved_settings):
-        retrieved_settings = retrieved_settings()
-
-    if isinstance(retrieved_settings, list):
-        retrieved_settings = [import_string(source) for source in retrieved_settings]
-    else:
-        retrieved_settings = [retrieved_settings]
-    return retrieved_settings
+    """The list of sources of ``settings.SCOPED_RBAC``, in any of its forms (see
+    :func:`scoped_rbac.config.normalise_sources`, which this is)."""
+    return config.normalise_sources(retrieved_settings)
 
 
 # The lambda stays: it looks scoped_rbac_settings up when called, so

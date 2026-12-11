@@ -48,13 +48,14 @@ def _check(definition):
 CHECKED_POLICIES_SIZE = 1024
 
 _checked_policies: OrderedDict = OrderedDict()
+#: ``(settings, registry generation)`` the cached checks were made under.
 _checked_policies_config = None
 _checked_policies_lock = threading.Lock()
 
 
 def clear_checked_policies() -> None:
     """Forget every checked definition (tests; the cache clears itself when
-    ``config.current()`` changes)."""
+    ``config.current()`` or ``config.registry_generation()`` changes)."""
     with _checked_policies_lock:
         _checked_policies.clear()
 
@@ -103,11 +104,26 @@ def _check_reason(definition):
         return None, f"{type(error).__name__}: {error}"
 
 
+def _same(checked_under, other):
+    """Whether `checked_under` and `other`, ``(settings, generation)`` pairs (or
+    ``None``), are the same settings object at the same registry generation."""
+    return (
+        checked_under is not None
+        and checked_under[0] is other[0]
+        and checked_under[1] == other[1]
+    )
+
+
 def _checked(definition):
     """``(node, None)`` or ``(None, reason)`` for `definition`, from the cache when
     it was checked under the current settings."""
     global _checked_policies_config
-    current = config.current()
+    # The cache holds the checks made under these settings and registries: a
+    # register_operator or register_cel_function since may make a rejected
+    # definition valid. The generation is read before the check: a registration
+    # during the check leaves what it keeps out of date at once.
+    checked_under = (config.current(), config.registry_generation())
+    current = checked_under[0]
     # Resolved outside the check: a broken CEL_FUNCTIONS or OPERATORS setting is a
     # configuration error, not a definition rejected (or a role skipped).
     current.cel_environment  # noqa: B018
@@ -116,16 +132,16 @@ def _checked(definition):
     if key is None:
         return _check_reason(definition)
     with _checked_policies_lock:
-        if _checked_policies_config is not current:
+        if not _same(_checked_policies_config, checked_under):
             _checked_policies.clear()
-            _checked_policies_config = current
+            _checked_policies_config = checked_under
         found = _checked_policies.get(key)
         if found is not None:
             _checked_policies.move_to_end(key)
             return found
     found = _check_reason(definition)
     with _checked_policies_lock:
-        if _checked_policies_config is current:
+        if _same(_checked_policies_config, checked_under):
             _checked_policies[key] = found
             _checked_policies.move_to_end(key)
             while len(_checked_policies) > CHECKED_POLICIES_SIZE:
@@ -145,10 +161,11 @@ def checked_policy(definition):
     :attr:`Role.as_policy`.
 
     Checked once per content (its canonical JSON, see :func:`_cache_key`) and
-    kept, at most
-    :data:`CHECKED_POLICIES_SIZE` definitions, least recently used first out,
-    until the settings change. The node is shared: policies are immutable. A
-    configuration error (``ConfigurationError``) propagates.
+    kept, at most :data:`CHECKED_POLICIES_SIZE` definitions, least recently used
+    first out, until the settings change or an operator or CEL function is
+    registered (:func:`scoped_rbac.config.registry_generation`). The node is
+    shared: policies are immutable. A configuration error
+    (``ConfigurationError``) propagates.
     """
     return _checked(definition)[0]
 

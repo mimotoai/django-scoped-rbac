@@ -8,19 +8,23 @@ else the defaults.
 """
 
 import importlib
+import threading
 import warnings
 from collections.abc import Mapping
 
 
 class ConfigurationError(Exception):
     """A setting that cannot be used: a malformed ``OPERATORS``,
-    ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS``, including a dotted path in
-    ``OPERATORS`` or ``CEL_FUNCTIONS`` that cannot be imported. (A dotted path
+    ``CEL_FUNCTIONS`` or ``CONDITIONAL_LIST_MAX_ROWS``; a dotted path given as the
+    whole ``OPERATORS`` or ``CEL_FUNCTIONS`` setting, or as a ``CEL_FUNCTIONS``
+    entry, that cannot be imported; or sources that are not in one of the forms of
+    ``SCOPED_RBAC`` (see :func:`normalise_sources`). An ``OPERATORS`` entry given as
+    a string is not imported: it fails when the operator is used. (A dotted path
     that cannot be imported in a ``POLICY_FOR_*`` setting or a hook raises
-    ``ImportError``, and a value that is not policy JSON a ``ValueError``,
-    :class:`scoped_rbac.policy.PolicyJSONError`.) Inside a Django
-    process, once ``scoped_rbac.conf`` is imported, configuration errors are also
-    Django's ``ImproperlyConfigured``."""
+    ``ImportError``, and a value that is not policy JSON raises ``ValueError``
+    (:class:`scoped_rbac.policy.PolicyJSONError`) or ``TypeError``.) Inside a
+    Django process, once ``scoped_rbac.conf`` is imported, configuration errors are
+    also Django's ``ImproperlyConfigured``."""
 
 
 _error_class = ConfigurationError
@@ -115,34 +119,56 @@ class Settings:
             self._policy_for_staff = self.resolve_policy("POLICY_FOR_STAFF")
         return self._policy_for_staff
 
+    # The merged registries and the CEL environment are kept with the registry
+    # generation (:func:`registry_generation`) they were built at, as one
+    # ``(generation, value)`` pair assigned whole: readers see it complete. A
+    # :func:`register_operator` or :func:`register_cel_function` since makes them
+    # build again (a reader racing a registration may build twice). The
+    # generation is read before the registries, so a registration while building
+    # leaves a pair already out of date, never a new generation with old values.
+
     @property
     def cel_functions(self):
-        if self._cel_functions is None:
+        """The CEL extension functions, by name: the ``CEL_FUNCTIONS`` setting with
+        those of :func:`register_cel_function` (built again after one)."""
+        built = self._cel_functions
+        generation = _registry_generation
+        if built is None or built[0] != generation:
             merged = self.resolve_dict_setting("CEL_FUNCTIONS")
             merged.update(REGISTERED_CEL_FUNCTIONS)
-            self._cel_functions = merged  # assigned whole: readers see it complete
-        return self._cel_functions
+            built = self._cel_functions = (generation, merged)
+        return built[1]
 
     @property
     def cel_environment(self):
-        if self._cel_environment is None:
+        """The CEL environment with :attr:`cel_functions` registered: the same
+        object until a :func:`register_operator` or :func:`register_cel_function`
+        (policy expressions compiled in another are compiled again)."""
+        built = self._cel_environment
+        generation = _registry_generation
+        if built is None or built[0] != generation:
             from scoped_rbac.cel import new_environment
 
             try:
-                self._cel_environment = new_environment(self.cel_functions)
+                environment = new_environment(self.cel_functions)
             except (TypeError, ValueError, ImportError) as exc:
                 raise configuration_error(
                     f'SCOPED_RBAC["CEL_FUNCTIONS"] cannot be registered: {exc}'
                 ) from exc
-        return self._cel_environment
+            built = self._cel_environment = (generation, environment)
+        return built[1]
 
     @property
     def operators(self):
-        if self._operators is None:
+        """The policy operators, by name: the ``OPERATORS`` setting with those of
+        :func:`register_operator` (built again after one)."""
+        built = self._operators
+        generation = _registry_generation
+        if built is None or built[0] != generation:
             merged = self.resolve_dict_setting("OPERATORS")
             merged.update(REGISTERED_OPERATORS)
-            self._operators = merged  # assigned whole: readers see it complete
-        return self._operators
+            built = self._operators = (generation, merged)
+        return built[1]
 
     def hook(self, key):
         """The callable of setting `key` (the last source's value, else the
@@ -192,8 +218,11 @@ class Settings:
         return self._resolved_sources
 
     def resolve_source(self, source):
-        if isinstance(source, str):
-            source = import_string(source)
+        # A dotted path may name another (as ``SCOPED_RBAC = [path]`` always has,
+        # the first import being eager): follow it once more.
+        for _ in range(2):
+            if isinstance(source, str):
+                source = import_string(source)
         if callable(source):
             source = source()
         return source
@@ -245,18 +274,42 @@ class Settings:
         return result
 
 
+#: The CEL functions of :func:`register_cel_function`, by name.
 REGISTERED_CEL_FUNCTIONS = {}
+#: The operators of :func:`register_operator`, by name.
+REGISTERED_OPERATORS = {}
+#: Bumped by each registration (see :func:`registry_generation`), after the
+#: registry changed, under :data:`_registration_lock`.
+_registry_generation = 0
+_registration_lock = threading.Lock()
+
+
+def registry_generation():
+    """A number that changes with each :func:`register_operator` and
+    :func:`register_cel_function`: what was built from the registries at another
+    (:class:`Settings`' operators, CEL functions and environment, the checked
+    role definitions of :mod:`scoped_rbac.definitions`) is out of date. A change
+    made to ``REGISTERED_OPERATORS`` or ``REGISTERED_CEL_FUNCTIONS`` directly does
+    not change it."""
+    return _registry_generation
 
 
 def register_cel_function(name, func):
-    REGISTERED_CEL_FUNCTIONS[name] = func
-
-
-REGISTERED_OPERATORS = {}
+    """Add the CEL function `func` as `name` to the ``CEL_FUNCTIONS`` of every
+    :class:`Settings`, including those already read."""
+    global _registry_generation
+    with _registration_lock:
+        REGISTERED_CEL_FUNCTIONS[name] = func
+        _registry_generation += 1
 
 
 def register_operator(name, func):
-    REGISTERED_OPERATORS[name] = func
+    """Add the policy operator `func` as `name` to the ``OPERATORS`` of every
+    :class:`Settings`, including those already read."""
+    global _registry_generation
+    with _registration_lock:
+        REGISTERED_OPERATORS[name] = func
+        _registry_generation += 1
 
 
 #: The :class:`Settings` set by :func:`configure`, until :func:`reset`.
@@ -266,6 +319,31 @@ _default = None
 #: A callable returning the :class:`Settings` when none are configured (in a
 #: Django process, :func:`scoped_rbac.conf.scoped_rbac_settings`), or ``None``.
 _provider = None
+
+
+def normalise_sources(sources):
+    """The list of sources of `sources`, in any form of ``SCOPED_RBAC``: a mapping,
+    the dotted path of one, a callable returning one, or a list or tuple of these.
+    A dotted path or callable at the top is resolved at once (it may itself give a
+    list or tuple). Each source of the result is a ``Mapping``, a ``str`` (dotted
+    path) or a callable, left for :class:`Settings` to resolve when read; any other
+    value (``None``, a number, a nested list) is a configuration error naming it.
+    Used by :func:`configure` and by ``scoped_rbac.conf`` for
+    ``settings.SCOPED_RBAC``."""
+    original = sources
+    if isinstance(sources, str):
+        sources = import_string(sources)
+    if callable(sources) and not isinstance(sources, Mapping):
+        sources = sources()
+    sources = list(sources) if isinstance(sources, (list, tuple)) else [sources]
+    for source in sources:
+        if not isinstance(source, (Mapping, str)) and not callable(source):
+            raise configuration_error(
+                f"SCOPED_RBAC must be a mapping, the dotted path of one, a callable "
+                f"returning one, or a list or tuple of these; got {source!r}"
+                + (f" in {original!r}" if source is not original else "")
+            )
+    return sources
 
 
 def configure(sources):
@@ -281,11 +359,7 @@ def configure(sources):
     imported raises the ``ImportError``, here); everything else, including the
     paths and callables inside the mapping or list, is resolved when it is read."""
     global _configured
-    if isinstance(sources, str):
-        sources = import_string(sources)
-    if callable(sources):
-        sources = sources()
-    sources = list(sources) if isinstance(sources, (list, tuple)) else [sources]
+    sources = normalise_sources(sources)
     if _provider is not None:
         warnings.warn(
             "config.configure() replaces the SCOPED_RBAC setting: SCOPED_RBAC and "
@@ -311,8 +385,18 @@ def set_provider(provider):
     :func:`current` when nothing is configured; ``None`` for none. It must return
     the same :class:`Settings` object until the configuration changes: the cache of
     checked role definitions (:mod:`scoped_rbac.definitions`) is keyed on its
-    identity, and a new object clears it."""
+    identity (and :func:`registry_generation`), and a new object clears it. A
+    configuration set by :func:`configure` is an error (``ConfigurationError``):
+    :func:`configure` before the provider was installed (in Django, before
+    ``scoped_rbac.conf`` was imported) would silently ignore the provider's
+    ``SCOPED_RBAC``; call :func:`reset` first."""
     global _provider
+    if provider is not None and _configured is not None:
+        raise configuration_error(
+            "config.configure() was called before the provider was installed (for "
+            "Django, before scoped_rbac.conf was imported), so SCOPED_RBAC would be "
+            "silently ignored. Call config.reset() before installing the provider."
+        )
     _provider = provider
 
 

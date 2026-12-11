@@ -64,11 +64,16 @@ A PostToolUse hook ruff-formats Python files after each edit.
 - `problems.py` — RFC 9457 problem details and canonical validation codes shared by
   both front ends. `SCOPED_RBAC["UNIFORM_ERRORS"]` opts out per front end (DRF reads
   it per request; ninja at `install_error_handlers`/`crud_router` build time).
-- `iris.py` (user/role IRIs, `USER_IRI`/`USER_FROM_IRI`), `semantic.py` (registry of
-  JSON Schemas / JSON-LD contexts by resource-type IRI; data in `semantic_data/`),
+- `iris.py` (user/role IRIs, `USER_IRI`/`USER_FROM_IRI`; each installed front end's
+  role IRI builder is registered by `ScopedRbacConfig.ready()`, DRF's in
+  `serializers.py`, ninja's lazy one in `ninja_iri.py`, which imports ninja only
+  on its first request), `semantic.py` (registry of JSON Schemas / JSON-LD contexts
+  by resource-type IRI; data in `semantic_data/`),
   `semantic_urls.py` (plain Django views serving them; must be included once).
 - `checks.py` — `scoped_rbac.E001` (resource served by both front ends needs an
-  explicit schema) and `E002` (`semantic_urls` not in the URLconf).
+  explicit schema), `E002` (`semantic_urls` not in the URLconf) and `E003`
+  (`check_conditional_list_max_rows`: `CONDITIONAL_LIST_MAX_ROWS` must be a
+  positive int).
 - `ninja/` — `blocks.py` (`rbac_load`, `authorized_list`, `list_check`/`checked_list`
   (a list's `scrudful_list(**list_check(...))`: `before` is the check, before the
   throttles; `after_throttles` the filter and its cap, after them), `item_check`
@@ -96,10 +101,12 @@ A PostToolUse hook ruff-formats Python files after each edit.
 - `filters.py` — `RbacFilter` restricts querysets to `rbac_context__in` the user's
   contexts.
 - `conf.py` — the Django adapter of `config`: provides `settings.SCOPED_RBAC` to
-  `config.current()` (dict, dotted path, callable, or list of dotted paths, merged),
-  cached in `RESOLVED_SETTINGS`, which resets on `setting_changed`; registers
-  `DjangoConfigurationError` (also `ImproperlyConfigured`) as the error class and
-  Django's lazy types as one-context values.
+  `config.current()` (a mapping, dotted path, callable, or a list or tuple of
+  these, merged; the same forms as `config.configure()`, via
+  `config.normalise_sources`), cached in `RESOLVED_SETTINGS`, which resets on
+  `setting_changed`; registers `DjangoConfigurationError` (also
+  `ImproperlyConfigured`) as the error class and Django's lazy types as
+  one-context values.
 - `cel.py` — **public API** over Google's `cel-expr-python`: `compile_expression`,
   `is_true`, `new_environment`, `function_decl`, `InvalidExpression`. Used by
   `policy.Expression` and by the downstream `scrud-django` project — keep these
@@ -122,6 +129,7 @@ A PostToolUse hook ruff-formats Python files after each edit.
 - `tests/core` must not import Django (it also runs with Django not installed); it
   configures the engine through the `core_config` fixture (`tests/core/conftest.py`).
   `config.configure()` warns under Django; pytest's `filterwarnings` ignores that.
+  `config.set_provider()` raises if `configure()` ran first (call `config.reset()`).
 - Test Django settings live in `tests/conftest.py::pytest_configure`, not a module.
 - REST tests (`tests/test_rest.py`, `tests/test_multiple_contexts.py`) use safetydance
   0.5 scripted steps: `@test_context` (below the `pytest.mark`s), steps registered
