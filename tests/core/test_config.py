@@ -168,3 +168,93 @@ def test_configuration_errors_use_the_registered_class(monkeypatch):
     config.configure({"CONDITIONAL_LIST_MAX_ROWS": 0})
     with pytest.raises(Custom, match="CONDITIONAL_LIST_MAX_ROWS"):
         config.conditional_list_max_rows()
+
+
+def test_set_provider_after_configure_is_an_error(monkeypatch):
+    # configure() before the Django adapter is imported would silently drop
+    # SCOPED_RBAC: refuse, and leave the configuration alone.
+    monkeypatch.setattr(config, "_provider", None)
+    settings = config.configure({})
+    marker = config.Settings([{}])
+    with pytest.raises(config.ConfigurationError, match="config.reset"):
+        config.set_provider(lambda: marker)
+    assert config._provider is None and config.current() is settings
+
+
+def test_reset_then_set_provider_works(monkeypatch):
+    monkeypatch.setattr(config, "_provider", None)
+    config.configure({})
+    config.reset()
+    marker = config.Settings([{}])
+    config.set_provider(lambda: marker)
+    assert config.current() is marker
+
+
+def test_removing_the_provider_after_configure_is_allowed(monkeypatch):
+    monkeypatch.setattr(config, "_provider", None)
+    config.configure({})
+    config.set_provider(None)
+
+
+def _mapping_source():
+    return {"USER_IRI": _first}
+
+
+def _list_source():
+    return [{"USER_IRI": _first}, "tests.core.test_config.SECOND_SOURCE"]
+
+
+SECOND_SOURCE = {"USER_IRI": _second}
+
+SOURCE_FORMS = {
+    "dict": ({"USER_IRI": _first}, 1, _first),
+    "dotted path": ("tests.core.test_config.SECOND_SOURCE", 1, _second),
+    "callable": (_mapping_source, 1, _first),
+    "mixed list": (
+        [{"USER_IRI": _first}, "tests.core.test_config.SECOND_SOURCE", _mapping_source],
+        3,
+        _first,
+    ),
+    "tuple": (({"USER_IRI": _first}, SECOND_SOURCE), 2, _second),
+    "callable returning a list": (_list_source, 2, _second),
+    "path of a callable returning a list": (
+        "tests.core.test_config._list_source",
+        2,
+        _second,
+    ),
+}
+
+
+@pytest.mark.parametrize("form", SOURCE_FORMS)
+def test_every_form_of_sources_normalises_alike(form):
+    sources, count, winner = SOURCE_FORMS[form]
+    settings = config.configure(sources)
+    assert len(settings.sources) == count
+    assert config.user_iri_hook() is winner
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [None, 42, [None], [[{}]], [{}, 42], ({}, None), lambda: None, lambda: 42],
+    ids=[
+        "None",
+        "int",
+        "[None]",
+        "nested list",
+        "[{}, 42]",
+        "tuple",
+        "-> None",
+        "-> 42",
+    ],
+)
+def test_configure_rejects_a_source_that_is_not_a_mapping_path_or_callable(bad):
+    config.configure({"USER_IRI": _first})
+    before = config.current()
+    with pytest.raises(config.ConfigurationError, match="SCOPED_RBAC"):
+        config.configure(bad)
+    assert config.current() is before
+
+
+def test_the_error_names_the_bad_value():
+    with pytest.raises(config.ConfigurationError, match="42"):
+        config.configure([{}, 42])

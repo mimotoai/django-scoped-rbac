@@ -192,8 +192,11 @@ class Settings:
         return self._resolved_sources
 
     def resolve_source(self, source):
-        if isinstance(source, str):
-            source = import_string(source)
+        # A dotted path may name another (as ``SCOPED_RBAC = [path]`` always has,
+        # the first import being eager): follow it once more.
+        for _ in range(2):
+            if isinstance(source, str):
+                source = import_string(source)
         if callable(source):
             source = source()
         return source
@@ -268,6 +271,30 @@ _default = None
 _provider = None
 
 
+def normalise_sources(sources):
+    """The list of sources of `sources`, in any form of ``SCOPED_RBAC``: a mapping,
+    the dotted path of one, a callable returning one, or a list or tuple of these.
+    A dotted path or callable at the top is resolved at once (it may itself give a
+    list or tuple). Each source of the result is a ``Mapping``, a ``str`` (dotted
+    path) or a callable, left for :class:`Settings` to resolve when read; any other
+    value (``None``, a number, a nested list) is a configuration error naming it.
+    Used by :func:`configure` and by ``scoped_rbac.conf`` for ``settings.SCOPED_RBAC``."""
+    original = sources
+    if isinstance(sources, str):
+        sources = import_string(sources)
+    if callable(sources) and not isinstance(sources, Mapping):
+        sources = sources()
+    sources = list(sources) if isinstance(sources, (list, tuple)) else [sources]
+    for source in sources:
+        if not isinstance(source, (Mapping, str)) and not callable(source):
+            raise configuration_error(
+                f"SCOPED_RBAC must be a mapping, the dotted path of one, a callable "
+                f"returning one, or a list or tuple of these; got {source!r}"
+                + (f" in {original!r}" if source is not original else "")
+            )
+    return sources
+
+
 def configure(sources):
     """Configure the engine with `sources`, in the forms of ``SCOPED_RBAC``: a
     mapping of settings, the dotted path of one, a callable returning one, or a
@@ -281,11 +308,7 @@ def configure(sources):
     imported raises the ``ImportError``, here); everything else, including the
     paths and callables inside the mapping or list, is resolved when it is read."""
     global _configured
-    if isinstance(sources, str):
-        sources = import_string(sources)
-    if callable(sources):
-        sources = sources()
-    sources = list(sources) if isinstance(sources, (list, tuple)) else [sources]
+    sources = normalise_sources(sources)
     if _provider is not None:
         warnings.warn(
             "config.configure() replaces the SCOPED_RBAC setting: SCOPED_RBAC and "
@@ -311,8 +334,17 @@ def set_provider(provider):
     :func:`current` when nothing is configured; ``None`` for none. It must return
     the same :class:`Settings` object until the configuration changes: the cache of
     checked role definitions (:mod:`scoped_rbac.definitions`) is keyed on its
-    identity, and a new object clears it."""
+    identity, and a new object clears it. A configuration set by :func:`configure`
+    is an error (``ConfigurationError``): :func:`configure` before the provider
+    was installed (in Django, before ``scoped_rbac.conf`` was imported) would
+    silently ignore the provider's ``SCOPED_RBAC``; call :func:`reset` first."""
     global _provider
+    if provider is not None and _configured is not None:
+        raise configuration_error(
+            "config.configure() was called before the provider was installed (for "
+            "Django, before scoped_rbac.conf was imported), so SCOPED_RBAC would be "
+            "silently ignored. Call config.reset() before installing the provider."
+        )
     _provider = provider
 
 
