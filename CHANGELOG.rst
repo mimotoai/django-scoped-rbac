@@ -73,16 +73,18 @@ works and gives the same object, except these (not some private helpers of
   settings were first read: the merged operators and CEL functions, the CEL
   environment and the cache of checked role definitions are built again. A
   ``policy.Expression`` compiles again when the CEL environment changes (settings
-  configured or provided since, or a registration since): any registration makes
-  the existing ``Expression`` objects compile once more, in the new environment. A broken ``CEL_FUNCTIONS`` now also raises
-  on evaluating an expression compiled earlier.
+  configured or provided since, or any registration since), in the new
+  environment. A broken ``CEL_FUNCTIONS`` now also raises on evaluating an
+  expression compiled earlier.
 * ``SCOPED_RBAC`` applies once ``scoped_rbac.conf`` is imported (installing the app
   does that): a process that imports only ``scoped_rbac.policy`` without the app
   no longer reads it.
 * ``iris.role_iri`` uses the builders registered when the app is ready: the app
   config registers DRF's, then ninja's, each only if installed (django-ninja is
-  detected by its distribution metadata). A process that imports neither front
-  end's module (Celery, a management command) still writes a role's IRI. With
+  detected by its distribution metadata; its builder imports nothing of ninja
+  until it serves a request). A process that never imported a front end's module
+  (a DRF app whose own serializers do not import ``scoped_rbac.serializers``)
+  still gets role IRIs for the requests that front end serves. With
   no builder registered, ``role_iri`` returns ``None`` and logs a WARNING once per
   process.
 * ``AccessError`` has no ``__getattr__``: ``message`` is a property that falls back

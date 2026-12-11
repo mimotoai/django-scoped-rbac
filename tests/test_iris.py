@@ -1,5 +1,7 @@
 """Resource and user IRIs (`scoped_rbac.iris`)."""
 
+import os
+
 import pytest
 from django.urls import include, path
 from django.utils.timezone import now
@@ -359,3 +361,69 @@ def test_role_iri_dispatch_with_both_real_builders(monkeypatch):
 
     monkeypatch.setattr(serializers, "resource_reverse", lambda *a, **k: "drf-url")
     assert iris.role_iri(_Request(drf=True), 1) == "drf-url"
+
+
+def test_exactly_one_ninja_builder_whatever_the_import_order():
+    from scoped_rbac import ninja_iri
+    from scoped_rbac.ninja import api, role_iri
+
+    assert api._role_iri is ninja_iri._role_iri is role_iri._role_iri
+    assert iris.ROLE_IRI_BUILDERS.count(api._role_iri) == 1
+    assert iris.ROLE_IRI_BUILDERS.count(ninja_iri._role_iri) == 1
+
+
+def test_ninja_builder_declines_a_drf_request_without_importing_ninja(monkeypatch):
+    import builtins
+
+    from scoped_rbac import ninja_iri
+
+    real_import = builtins.__import__
+
+    def no_ninja(name, *args, **kwargs):
+        if name.startswith("scoped_rbac.ninja") or (
+            name == "ninja" or name.startswith("ninja.")
+        ):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_ninja)
+    assert ninja_iri._role_iri(_Request(drf=True), 1) is None
+
+
+def test_app_ready_imports_nothing_of_ninja_and_drf_still_gets_its_iri():
+    import subprocess
+    import sys
+    import textwrap
+
+    code = textwrap.dedent(
+        """
+        import sys
+        import django
+        from django.conf import settings
+        settings.configure(
+            SECRET_KEY="x",
+            DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3",
+                                   "NAME": ":memory:"}},
+            INSTALLED_APPS=[
+                "django.contrib.auth",
+                "django.contrib.contenttypes",
+                "rest_framework",
+                "scoped_rbac",
+            ],
+        )
+        django.setup()
+        from scoped_rbac import apps as scoped_apps, iris
+        assert scoped_apps._django_ninja_installed()
+        assert "scoped_rbac.ninja" not in sys.modules, "ready() imported ninja"
+        assert len(iris.ROLE_IRI_BUILDERS) == 2, iris.ROLE_IRI_BUILDERS
+        print("ok")
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"

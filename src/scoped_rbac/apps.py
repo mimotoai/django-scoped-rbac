@@ -33,17 +33,17 @@ class ScopedRbacConfig(AppConfig):
         checks.register(scoped_rbac_checks.check_semantic_urls_mounted)
         checks.register(scoped_rbac_checks.check_conditional_list_max_rows)
         # Each front end's Role IRI builder, DRF first (the order in which
-        # iris.role_iri asks them), so a process that imports neither front end's
-        # module (Celery, a management command) still writes a role's IRI. A front
-        # end that is not installed is skipped; one that is installed but fails to
-        # import is an error.
+        # iris.role_iri asks them), so a process that never imported a front end's
+        # module still gets role IRIs for the requests that front end serves. The
+        # ninja builder imports nothing of ninja until it serves a request. A front
+        # end that is not installed is skipped; DRF's, if installed, must import.
         has_drf = find_spec("rest_framework") is not None
         if has_drf:
             from .serializers import register_role_iri_builder as register_drf
 
             register_drf()
         if _django_ninja_installed():
-            from .ninja.role_iri import register_role_iri_builder as register_ninja
+            from .ninja_iri import register_role_iri_builder as register_ninja
 
             register_ninja()
         if not has_drf:

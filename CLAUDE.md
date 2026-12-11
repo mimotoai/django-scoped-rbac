@@ -66,8 +66,9 @@ A PostToolUse hook ruff-formats Python files after each edit.
   it per request; ninja at `install_error_handlers`/`crud_router` build time).
 - `iris.py` (user/role IRIs, `USER_IRI`/`USER_FROM_IRI`; each installed front end's
   role IRI builder is registered by `ScopedRbacConfig.ready()`, DRF's in
-  `serializers.py`, ninja's in `ninja/role_iri.py`), `semantic.py` (registry of
-  JSON Schemas / JSON-LD contexts by resource-type IRI; data in `semantic_data/`),
+  `serializers.py`, ninja's lazy one in `ninja_iri.py`, which imports ninja only
+  on its first request), `semantic.py` (registry of JSON Schemas / JSON-LD contexts
+  by resource-type IRI; data in `semantic_data/`),
   `semantic_urls.py` (plain Django views serving them; must be included once).
 - `checks.py` — `scoped_rbac.E001` (resource served by both front ends needs an
   explicit schema), `E002` (`semantic_urls` not in the URLconf) and `E003`
